@@ -276,6 +276,9 @@ model User {
   orderRequestsApproved  OrderRequest[]           @relation("OrderRequestApprovedBy")
   campaignsCreated       Campaign[]               @relation("CampaignCreatedBy")
   aiActionsDecided       AiActionApproval[]       @relation("AiActionDecidedBy")
+  cashSessionsOpened     CashSession[]            @relation("CashOpenedBy")
+  cashSessionsClosed     CashSession[]            @relation("CashClosedBy")
+  cashMovements          CashMovement[]           @relation("CashMovementBy")
 }
 
 // ============================================================
@@ -673,34 +676,34 @@ model Settings {
 
   // ----- Cardápio online -----
   /// Slogan que aparece no hero da landing pública.
-  siteSlogan          String?
+  siteSlogan              String?
   /// Número WhatsApp completo (E.164 ou só dígitos, ex: 5511999999999).
-  whatsappNumber      String?
+  whatsappNumber          String?
   /// Endereço completo (rua, número, complemento).
-  address             String?
+  address                 String?
   /// Bairro / Cidade.
-  addressNeighborhood String?
+  addressNeighborhood     String?
   /// Texto livre com horários (ex: "Sáb e Dom 11h às 17h").
-  openingHours        String?
+  openingHours            String?
   /// URL do Instagram (https://...).
-  instagramUrl        String?
+  instagramUrl            String?
   /// URL do Facebook (https://...).
-  facebookUrl         String?
+  facebookUrl             String?
   /// Link de convite do grupo de WhatsApp do empório (avisos de viagens).
   emporioWhatsappGroupUrl String?
   /// Habilita opção de retirada no checkout público.
-  pickupEnabled       Boolean  @default(true)
+  pickupEnabled           Boolean  @default(true)
   /// Habilita opção de delivery no checkout público.
-  deliveryEnabled     Boolean  @default(true)
+  deliveryEnabled         Boolean  @default(true)
   /// Texto livre sobre taxa/área de entrega (ex: "Taxa conforme distância — combinamos no WhatsApp").
-  deliveryFeeNote     String?
+  deliveryFeeNote         String?
   /// Chave manual "cozinha fechada": true = cardápio não aceita pedidos
   /// imediatos (encomendas e empório continuam abertos). Toggle no dashboard.
-  cardapioClosed        Boolean @default(false)
+  cardapioClosed          Boolean  @default(false)
   /// Mensagem opcional exibida no cardápio quando a cozinha está fechada.
-  cardapioClosedMessage String?
+  cardapioClosedMessage   String?
   /// Pedido mínimo opcional (em R$). Se null/0, sem mínimo.
-  minimumOrderValue   Decimal? @db.Decimal(10, 2)
+  minimumOrderValue       Decimal? @db.Decimal(10, 2)
 
   // ----- Promoção em destaque (hero da landing) -----
   /// Título da promoção exibido em destaque no hero. Se vazio, mostra logo.
@@ -762,40 +765,40 @@ model Settings {
   // ----- Horário da cozinha (agendamento no checkout) -----
   /// Liga a lógica de agendamento por horário da cozinha no checkout público.
   /// Desligado = comportamento antigo (pedido "pra agora" sem escolha de data).
-  kitchenScheduleEnabled Boolean @default(true)
+  kitchenScheduleEnabled    Boolean @default(true)
   /// Faixas de funcionamento da cozinha por dia da semana, em horário local
   /// (America/Sao_Paulo). JSON: { "SAB": {"open":"07:00","close":"14:00"},
   /// "DOM": {"open":"07:00","close":"13:00"} }. Dias ausentes = cozinha fechada.
   /// Itens com requiresKitchen=true só podem ser agendados nessas janelas.
-  kitchenHours Json?
+  kitchenHours              Json?
   /// Intervalo entre horários oferecidos ao cliente, em minutos (ex.: 60 = de
   /// hora em hora dentro da faixa do dia).
-  kitchenSlotStepMinutes Int @default(60)
+  kitchenSlotStepMinutes    Int     @default(60)
   /// Quantas semanas à frente de horários o checkout oferece.
-  kitchenScheduleWeeksAhead Int @default(4)
+  kitchenScheduleWeeksAhead Int     @default(4)
   /// Antecedência mínima (horas) entre agora e o horário escolhido — evita
   /// pedido pra um slot que começa em poucos minutos.
-  kitchenCutoffHours Int @default(2)
+  kitchenCutoffHours        Int     @default(2)
 
   // ----- Fiscal (NFC-e) -----
   /// Chave geral de emissão fiscal no PDV. Desligada = módulo dormante.
-  fiscalEnabled Boolean @default(false)
+  fiscalEnabled     Boolean           @default(false)
   /// SIMULADO (sem certificado), HOMOLOGACAO (testes SEFAZ) ou PRODUCAO.
   fiscalEnvironment FiscalEnvironment @default(SIMULADO)
   /// Série das NFC-e (padrão 1).
-  fiscalSeries Int @default(1)
+  fiscalSeries      Int               @default(1)
   /// Próximo nNF a usar — incrementado em transação a cada emissão.
-  fiscalNextNumber Int @default(1)
+  fiscalNextNumber  Int               @default(1)
   /// CFOP padrão quando o produto não define (5102 = venda de mercadoria).
-  fiscalDefaultCfop String @default("5102")
+  fiscalDefaultCfop String            @default("5102")
   /// NCM padrão quando o produto não define (obriga revisão!).
-  fiscalDefaultNcm String @default("21069090")
+  fiscalDefaultNcm  String            @default("21069090")
   /// ID do CSC na SEFAZ-SP (o token em si fica em env FISCAL_CSC).
-  fiscalCscId String?
+  fiscalCscId       String?
 
   // ----- Atendente IA (WhatsApp) -----
   /// Chave geral do atendente IA no WhatsApp. Desligada = webhook ignora tudo.
-  aiAttendantEnabled Boolean @default(false)
+  aiAttendantEnabled    Boolean @default(false)
   /// Modo teste: se preenchido (CSV de telefones com DDI, ex "5514999998888"),
   /// o atendente SÓ responde a esses números. Vazio = responde a todos.
   aiAttendantTestPhones String?
@@ -1083,8 +1086,8 @@ model Customer {
   sessions            CustomerSession[]
   raffleEntries       RaffleEntry[]
   onlinePayments      OnlinePayment[]
-  referralsMade       RaffleReferral[]     @relation("ReferrerReferrals")
-  referralsReceived   RaffleReferral[]     @relation("ReferredReferrals")
+  referralsMade       RaffleReferral[]           @relation("ReferrerReferrals")
+  referralsReceived   RaffleReferral[]           @relation("ReferredReferrals")
   orderRequests       OrderRequest[]
   campaignDeliveries  CampaignDelivery[]
   reviews             CustomerReview[]
@@ -1597,18 +1600,18 @@ model SaleItem {
 }
 
 model SalePayment {
-  id         String        @id @default(cuid())
-  saleId     String
-  method     PaymentMethod
-  amount     Decimal       @db.Decimal(14, 2)
+  id             String        @id @default(cuid())
+  saleId         String
+  method         PaymentMethod
+  amount         Decimal       @db.Decimal(14, 2)
   /// Snapshot da taxa aplicada no momento (fração 0..1).
-  feePercent Decimal       @default(0) @db.Decimal(5, 4)
-  feeAmount  Decimal       @default(0) @db.Decimal(14, 2)
-  netAmount  Decimal       @db.Decimal(14, 2)
+  feePercent     Decimal       @default(0) @db.Decimal(5, 4)
+  feeAmount      Decimal       @default(0) @db.Decimal(14, 2)
+  netAmount      Decimal       @db.Decimal(14, 2)
   /// Valor entregue pelo cliente (dinheiro). Troco = receivedAmount - amount.
-  receivedAmount Decimal?  @db.Decimal(14, 2)
-  notes      String?
-  createdAt  DateTime      @default(now())
+  receivedAmount Decimal?      @db.Decimal(14, 2)
+  notes          String?
+  createdAt      DateTime      @default(now())
 
   sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
 
@@ -1970,17 +1973,17 @@ model Campaign {
 /// da Home. Curadoria manual: Bruno escolhe quais entram (a rotina
 /// diária do GMN avisa das novas). Fase 2 futura: Google Places API.
 model GoogleReview {
-  id           String   @id @default(cuid())
+  id              String   @id @default(cuid())
   /// Nome do autor como aparece no Google (ex.: "Maria S.")
-  authorName   String
+  authorName      String
   /// 1 a 5 estrelas
-  rating       Int      @default(5)
-  text         String
+  rating          Int      @default(5)
+  text            String
   /// Rótulo livre de quando foi ("agosto de 2026", "há 2 dias") — opcional
   reviewedAtLabel String?
-  displayOrder Int      @default(0)
-  active       Boolean  @default(true)
-  createdAt    DateTime @default(now())
+  displayOrder    Int      @default(0)
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
 
   @@index([active, displayOrder])
 }
@@ -2127,4 +2130,61 @@ model AiActionApproval {
 
   @@index([status, proposedAt])
   @@index([expiresAt])
+}
+
+// ============================================================
+// CAIXA (fechamento diário — fundo de troco, sangria/suprimento, conferência)
+// ============================================================
+
+enum CashSessionStatus {
+  ABERTA // caixa do dia aberto, aceitando movimentos
+  FECHADA // conferido e encerrado (imutável)
+}
+
+enum CashMovementType {
+  SANGRIA // retirada de dinheiro da gaveta (saída) — ex.: depósito, pagamento
+  SUPRIMENTO // reforço de dinheiro na gaveta (entrada extra) — ex.: mais troco
+}
+
+model CashSession {
+  id           String            @id @default(cuid())
+  status       CashSessionStatus @default(ABERTA)
+  /// Fundo de troco com que o caixa abriu.
+  openingFloat Decimal           @db.Decimal(12, 2)
+  openedById   String
+  closedById   String?
+  openedAt     DateTime          @default(now())
+  closedAt     DateTime?
+  /// Snapshots gravados no fechamento:
+  /// Vendas em dinheiro concluídas no período.
+  cashSales    Decimal?          @db.Decimal(14, 2)
+  /// Esperado na gaveta = fundo + vendas dinheiro + suprimentos − sangrias.
+  expectedCash Decimal?          @db.Decimal(14, 2)
+  /// Dinheiro fisicamente contado no fechamento.
+  countedCash  Decimal?          @db.Decimal(14, 2)
+  /// countedCash − expectedCash (+ sobra / − falta).
+  difference   Decimal?          @db.Decimal(14, 2)
+  notes        String?
+
+  openedBy  User           @relation("CashOpenedBy", fields: [openedById], references: [id])
+  closedBy  User?          @relation("CashClosedBy", fields: [closedById], references: [id])
+  movements CashMovement[]
+
+  @@index([status, openedAt])
+}
+
+model CashMovement {
+  id          String           @id @default(cuid())
+  sessionId   String
+  type        CashMovementType
+  /// Sempre positivo; o type indica a direção.
+  amount      Decimal          @db.Decimal(12, 2)
+  reason      String
+  createdById String?
+  createdAt   DateTime         @default(now())
+
+  session   CashSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  createdBy User?       @relation("CashMovementBy", fields: [createdById], references: [id])
+
+  @@index([sessionId])
 }

@@ -36,6 +36,7 @@ import {
   Smartphone,
   FileText,
   Bot,
+  Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { UserRole } from "@prisma/client";
@@ -74,6 +75,7 @@ const NAV: NavSection[] = [
     section: "Operação",
     items: [
       { href: "/pdv",         label: "PDV (Caixa)", icon: Calculator },
+      { href: "/caixa",       label: "Fechamento de Caixa", icon: Wallet },
       { href: "/cozinha",     label: "Cozinha",     icon: ChefHat },
       { href: "/producao",    label: "Produção",    icon: ClipboardList, roles: ["ADMIN"] },
       { href: "/estoque",     label: "Estoque",     icon: Warehouse },
