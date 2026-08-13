@@ -168,7 +168,11 @@ export function Sidebar({ role }: { role: UserRole }) {
 
   return (
     <aside className="hidden md:flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white">
-      <div className="flex h-16 items-center gap-2 border-b border-slate-200 px-5">
+      <Link
+        href="/dashboard"
+        className="flex h-16 items-center gap-2 border-b border-slate-200 px-5 transition-colors hover:bg-slate-50"
+        title="Ir para a tela inicial"
+      >
         <div className="h-8 w-8 rounded-md bg-roxa-700 grid place-items-center text-white font-bold">
           C
         </div>
@@ -176,7 +180,7 @@ export function Sidebar({ role }: { role: UserRole }) {
           <p className="text-sm font-semibold text-slate-900 leading-tight">Casa Roxa</p>
           <p className="text-[11px] text-slate-500 leading-tight">Gestão</p>
         </div>
-      </div>
+      </Link>
 
       <nav className="flex-1 overflow-y-auto p-3">
         <div className="space-y-4">
