@@ -89,8 +89,16 @@ export function PublicFooter({ settings }: { settings: PublicSiteSettings }) {
           </div>
         </div>
 
-        <div className="mt-8 border-t border-roxa-800 pt-4 text-xs text-roxa-300">
-          © {new Date().getFullYear()} {settings.businessName}. Todos os direitos reservados.
+        <div className="mt-8 flex flex-col gap-2 border-t border-roxa-800 pt-4 text-xs text-roxa-300 sm:flex-row sm:items-center sm:justify-between">
+          <span>
+            © {new Date().getFullYear()} {settings.businessName}. Todos os direitos reservados.
+          </span>
+          <Link
+            href="/politica-de-devolucao"
+            className="hover:text-white"
+          >
+            Política de Trocas e Devoluções
+          </Link>
         </div>
       </div>
     </footer>
