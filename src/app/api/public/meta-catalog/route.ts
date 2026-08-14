@@ -52,6 +52,7 @@ export async function GET() {
       },
       select: {
         id: true,
+        slug: true,
         name: true,
         description: true,
         ingredientsPublic: true,
@@ -72,6 +73,7 @@ export async function GET() {
       },
       select: {
         id: true,
+        slug: true,
         name: true,
         description: true,
         ingredientsPublic: true,
@@ -111,7 +113,7 @@ export async function GET() {
         csvCell(p.status === "SOB_ENCOMENDA" ? "available for order" : "in stock"),
         csvCell("new"),
         csvCell(`${Number(p.salePrice ?? 0).toFixed(2)} BRL`),
-        csvCell(`${SITE}/cardapio/produto/${p.id}`),
+        csvCell(`${SITE}/cardapio/produto/${p.slug ?? p.id}`),
         csvCell(absUrl(p.imageUrl as string)),
         csvCell(BRAND),
         csvCell(CATEGORY_TYPE[p.category] ?? "Outros"),
@@ -131,7 +133,7 @@ export async function GET() {
         csvCell("in stock"),
         csvCell("new"),
         csvCell(`${Number(c.salePrice ?? 0).toFixed(2)} BRL`),
-        csvCell(`${SITE}/cardapio/combo/${c.id}`),
+        csvCell(`${SITE}/cardapio/combo/${c.slug ?? c.id}`),
         csvCell(absUrl(c.imageUrl as string)),
         csvCell(BRAND),
         csvCell("Combos"),
