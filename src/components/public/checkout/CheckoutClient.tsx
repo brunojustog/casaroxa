@@ -23,6 +23,12 @@ import {
 import Image from "next/image";
 import { useCart, cartKeyOf } from "@/components/public/cart/CartProvider";
 import { cartNeedsKitchen } from "@/lib/cart";
+import {
+  isDeliverableCep,
+  formatCep,
+  normalizeCep,
+  DELIVERY_AREA_LABEL,
+} from "@/lib/delivery-area";
 import type { KitchenDaySlots } from "@/lib/kitchen-schedule";
 import { trackBeginCheckout } from "@/lib/analytics-events";
 import { validateCouponAction } from "@/server/actions/coupons";
@@ -111,6 +117,8 @@ export function CheckoutClient({
   const [customerPhone, setCustomerPhone] = useState("");
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>(initialMode);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>("WHATSAPP");
+  const [cep, setCep] = useState("");
+  const [cepLoading, setCepLoading] = useState(false);
   const [address, setAddress] = useState("");
   const [addressNumber, setAddressNumber] = useState("");
   const [addressComplement, setAddressComplement] = useState("");
@@ -190,6 +198,36 @@ export function CheckoutClient({
     if (addressFromCustomer) setAddressFromCustomer(false);
   }
 
+  // Entrega só na área atendida (Jaú). Retirada não usa CEP.
+  const cepDigits = normalizeCep(cep);
+  const cepDeliverable = isDeliverableCep(cep);
+  const cepOutOfArea = cepDigits.length === 8 && !cepDeliverable;
+
+  // Busca endereço no ViaCEP quando o CEP fica completo (8 dígitos).
+  async function lookupCep(rawCep: string) {
+    const digits = normalizeCep(rawCep);
+    if (digits.length !== 8) return;
+    setCepLoading(true);
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+      const data = (await res.json()) as {
+        logradouro?: string;
+        bairro?: string;
+        localidade?: string;
+        erro?: boolean;
+      };
+      if (data && !data.erro) {
+        if (data.logradouro) setAddress(data.logradouro);
+        if (data.bairro) setNeighborhood(data.bairro);
+        markAddressEdited();
+      }
+    } catch {
+      /* ViaCEP fora do ar — cliente preenche à mão, sem travar */
+    } finally {
+      setCepLoading(false);
+    }
+  }
+
   // Tenta carregar sessão existente ao montar
   useEffect(() => {
     loadAuthedCustomer(false);
@@ -222,6 +260,7 @@ export function CheckoutClient({
         if (d.customerName) setCustomerName(d.customerName);
         if (d.customerPhone) setCustomerPhone(d.customerPhone);
         if (d.deliveryMode) setDeliveryMode(d.deliveryMode);
+        if (d.cep) setCep(d.cep);
         if (d.address) setAddress(d.address);
         if (d.addressNumber) setAddressNumber(d.addressNumber);
         if (d.addressComplement) setAddressComplement(d.addressComplement);
@@ -244,6 +283,7 @@ export function CheckoutClient({
           customerName,
           customerPhone,
           deliveryMode,
+          cep,
           address,
           addressNumber,
           addressComplement,
@@ -260,6 +300,7 @@ export function CheckoutClient({
     customerName,
     customerPhone,
     deliveryMode,
+    cep,
     address,
     addressNumber,
     addressComplement,
@@ -373,6 +414,8 @@ export function CheckoutClient({
     if (!customerName.trim() || !customerPhone.trim()) return false;
     if (deliveryMode === "DELIVERY") {
       if (!address.trim() || !neighborhood.trim()) return false;
+      // Entrega só na área atendida (Jaú).
+      if (!cepDeliverable) return false;
     }
     // Item de cozinha exige um horário agendado válido.
     if (needsKitchen) {
@@ -387,6 +430,7 @@ export function CheckoutClient({
     deliveryMode,
     address,
     neighborhood,
+    cepDeliverable,
     needsKitchen,
     hasSlots,
     scheduleSlot,
@@ -419,6 +463,7 @@ export function CheckoutClient({
             kind: "SEMANAL",
             kitchenScheduled: true,
             deliveryMode,
+            cep: deliveryMode === "DELIVERY" ? cep : undefined,
             address: deliveryMode === "DELIVERY" ? address : undefined,
             addressNumber: deliveryMode === "DELIVERY" ? addressNumber : undefined,
             addressComplement:
@@ -464,6 +509,7 @@ export function CheckoutClient({
           customerName,
           customerPhone,
           deliveryMode,
+          cep: deliveryMode === "DELIVERY" ? cep : undefined,
           address: deliveryMode === "DELIVERY" ? address : undefined,
           addressNumber: deliveryMode === "DELIVERY" ? addressNumber : undefined,
           addressComplement:
@@ -760,6 +806,43 @@ export function CheckoutClient({
                       finalizar.
                     </p>
                   </div>
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <Field label="CEP" required>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={cep}
+                    onChange={(e) => {
+                      const masked = formatCep(e.currentTarget.value);
+                      setCep(masked);
+                      markAddressEdited();
+                      if (normalizeCep(masked).length === 8) lookupCep(masked);
+                    }}
+                    className={`h-10 w-full rounded-md border bg-white px-3 text-sm focus:outline-none focus:ring-1 ${
+                      cepOutOfArea
+                        ? "border-red-400 focus:border-red-500 focus:ring-red-500"
+                        : "border-slate-300 focus:border-roxa-500 focus:ring-roxa-500"
+                    }`}
+                    placeholder="17200-000"
+                    maxLength={9}
+                  />
+                </Field>
+              </div>
+              {cepLoading && (
+                <p className="text-xs text-slate-500">Buscando endereço pelo CEP…</p>
+              )}
+              {cepOutOfArea && (
+                <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    No momento entregamos só em{" "}
+                    <strong>{DELIVERY_AREA_LABEL}</strong>. Você pode escolher{" "}
+                    <strong>Retirada</strong> ou informar um CEP de{" "}
+                    {DELIVERY_AREA_LABEL}.
+                  </span>
                 </div>
               )}
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">

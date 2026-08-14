@@ -391,6 +391,7 @@ function formatCustomerNotes(input: PublicOrderData): string {
       .join(", ");
     if (addr) lines.push(`Endereço: ${addr}`);
     if (input.neighborhood) lines.push(`Bairro: ${input.neighborhood}`);
+    if (input.cep) lines.push(`CEP: ${input.cep}`);
     if (input.reference) lines.push(`Referência: ${input.reference}`);
   }
   if (input.paymentHint) lines.push(`Pagamento sugerido: ${input.paymentHint}`);

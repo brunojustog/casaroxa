@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isDeliverableCep, DELIVERY_AREA_LABEL } from "@/lib/delivery-area";
 
 const requiredString = (field: string, max = 200) =>
   z
@@ -38,6 +39,7 @@ const baseSchema = z
     /** Retirada em ponto parceiro (força deliveryMode PICKUP no servidor). */
     pickupPointId: optionalString(60),
     deliveryMode: z.enum(["PICKUP", "DELIVERY"]),
+    cep: optionalString(9),
     address: optionalString(300),
     addressNumber: optionalString(40),
     addressComplement: optionalString(120),
@@ -83,8 +85,20 @@ const baseSchema = z
     }
   });
 
-/** Schema usado no fluxo público — exige antecedência mínima de N horas. */
-export const publicOrderRequestSchema = baseSchema;
+/**
+ * Schema usado no fluxo público. Além do base, limita ENTREGA à área atendida
+ * (CEP de Jaú). A retirada (inclusive ponto de Lençóis) não é afetada. O admin
+ * NÃO passa por essa trava (pode cadastrar entrega pra qualquer lugar).
+ */
+export const publicOrderRequestSchema = baseSchema.superRefine((data, ctx) => {
+  if (data.deliveryMode === "DELIVERY" && !isDeliverableCep(data.cep)) {
+    ctx.addIssue({
+      path: ["cep"],
+      code: z.ZodIssueCode.custom,
+      message: `No momento entregamos só em ${DELIVERY_AREA_LABEL}. Informe um CEP de ${DELIVERY_AREA_LABEL} ou escolha Retirada.`,
+    });
+  }
+});
 
 /** Schema usado pelo admin — admin pode criar pra qualquer data (sem leadTime). */
 export const adminOrderRequestSchema = baseSchema;

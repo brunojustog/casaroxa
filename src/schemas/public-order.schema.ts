@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isDeliverableCep, DELIVERY_AREA_LABEL } from "@/lib/delivery-area";
 
 const requiredString = (field: string, max = 200) =>
   z.string().trim().min(1, `${field} é obrigatório`).max(max);
@@ -22,6 +23,7 @@ export const publicOrderSchema = z
     customerName: requiredString("Nome", 120),
     customerPhone: requiredString("Telefone", 40),
     deliveryMode: z.enum(["PICKUP", "DELIVERY"]),
+    cep: optionalString(9),
     address: optionalString(300),
     addressNumber: optionalString(40),
     addressComplement: optionalString(120),
@@ -50,6 +52,13 @@ export const publicOrderSchema = z
           path: ["neighborhood"],
           code: z.ZodIssueCode.custom,
           message: "Bairro é obrigatório para delivery",
+        });
+      }
+      if (!isDeliverableCep(data.cep)) {
+        ctx.addIssue({
+          path: ["cep"],
+          code: z.ZodIssueCode.custom,
+          message: `No momento entregamos só em ${DELIVERY_AREA_LABEL}. Informe um CEP de ${DELIVERY_AREA_LABEL} ou escolha Retirada.`,
         });
       }
     }
