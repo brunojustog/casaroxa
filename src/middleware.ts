@@ -23,6 +23,7 @@ const PUBLIC_PREFIXES = [
   "/encomenda",
   "/avaliacao",
   "/meus-pedidos",
+  "/politica-de-devolucao",
   "/menu",
   "/_next",
 ];
@@ -58,6 +59,7 @@ const SITE_PREFIXES = [
   "/encomenda",
   "/avaliacao",
   "/meus-pedidos",
+  "/politica-de-devolucao",
   "/api/public",
   "/menu",
 ];
