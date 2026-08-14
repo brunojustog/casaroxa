@@ -65,47 +65,33 @@ function item(fields: Record<string, string>): string {
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const [products, combos] = await Promise.all([
-    prisma.product.findMany({
-      where: {
-        active: true,
-        showInMenu: true,
-        salePrice: { gt: 0 },
-        imageUrl: { not: null },
-      },
-      select: {
-        id: true,
-        slug: true,
-        name: true,
-        description: true,
-        ingredientsPublic: true,
-        portionLabel: true,
-        salePrice: true,
-        imageUrl: true,
-        status: true,
-        category: true,
-      },
-      orderBy: { name: "asc" },
-    }),
-    prisma.combo.findMany({
-      where: {
-        active: true,
-        showInMenu: true,
-        salePrice: { gt: 0 },
-        imageUrl: { not: null },
-      },
-      select: {
-        id: true,
-        slug: true,
-        name: true,
-        description: true,
-        ingredientsPublic: true,
-        salePrice: true,
-        imageUrl: true,
-      },
-      orderBy: { name: "asc" },
-    }),
-  ]);
+  // Só entram no feed do Google produtos que fazem sentido no Google Shopping:
+  // itens empacotados/transportáveis (empório + congelados). Comida quente
+  // preparada (assados, marmitas) e combos NÃO entram — o Merchant Center é
+  // pra produto físico enviável, não pra prato de restaurante (esses aparecem
+  // no Perfil da Empresa/Maps e no site).
+  const products = await prisma.product.findMany({
+    where: {
+      active: true,
+      showInMenu: true,
+      salePrice: { gt: 0 },
+      imageUrl: { not: null },
+      category: { in: ["EMPORIO", "CONGELADOS"] },
+    },
+    select: {
+      id: true,
+      slug: true,
+      name: true,
+      description: true,
+      ingredientsPublic: true,
+      portionLabel: true,
+      salePrice: true,
+      imageUrl: true,
+      status: true,
+      category: true,
+    },
+    orderBy: { name: "asc" },
+  });
 
   const items: string[] = [];
 
@@ -129,27 +115,6 @@ export async function GET() {
         google_product_category:
           GOOGLE_CATEGORY[p.category] ?? GOOGLE_CATEGORY_DEFAULT,
         product_type: PRODUCT_TYPE[p.category] ?? "Outros",
-      }),
-    );
-  }
-
-  for (const c of combos) {
-    const description =
-      c.description ?? c.ingredientsPublic ?? `${c.name} — combo da ${BRAND}.`;
-    items.push(
-      item({
-        id: c.id,
-        title: c.name,
-        description,
-        link: `${SITE}/cardapio/combo/${c.slug ?? c.id}`,
-        image_link: absUrl(c.imageUrl as string),
-        availability: "in_stock",
-        condition: "new",
-        price: `${Number(c.salePrice ?? 0).toFixed(2)} BRL`,
-        brand: BRAND,
-        identifier_exists: "no",
-        google_product_category: GOOGLE_CATEGORY_DEFAULT,
-        product_type: "Combos",
       }),
     );
   }
