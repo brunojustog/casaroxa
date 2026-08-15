@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Plus, Check } from "lucide-react";
 import { trackAddToCart } from "@/lib/analytics-events";
+import type { CartAddon } from "@/lib/cart";
 import { useCart } from "./CartProvider";
 
 export function AddToCartButton({
@@ -15,6 +16,7 @@ export function AddToCartButton({
     price: number;
     imageUrl: string | null;
     requiresKitchen: boolean;
+    addons?: CartAddon[];
   };
 }) {
   const { add } = useCart();

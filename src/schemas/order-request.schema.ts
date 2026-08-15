@@ -23,6 +23,15 @@ export const orderRequestItemSchema = z.object({
   comboId: z.string().min(1).optional().nullable(),
   /// Decimal permitido: produtos por kg aceitam 0,5 (= 500g), por exemplo.
   quantity: z.number().positive().min(0.05).max(200),
+  /** Acréscimos escolhidos (só combos). */
+  addons: z
+    .array(
+      z.object({
+        addonId: z.string().min(1),
+        quantity: z.number().int().min(1).max(20),
+      }),
+    )
+    .optional(),
 });
 
 const baseSchema = z

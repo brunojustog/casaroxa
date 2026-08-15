@@ -157,32 +157,58 @@ async function loadValidatedItems(
   const productMap = new Map(products.map((p) => [p.id, p]));
   const comboMap = new Map(combos.map((c) => [c.id, c]));
 
-  return items.map((it) => {
+  // Carrega os acréscimos escolhidos (validados: têm que pertencer ao combo).
+  const addonIds = items.flatMap((i) => (i.addons ?? []).map((a) => a.addonId));
+  const addonMap = new Map<
+    string,
+    { comboId: string; name: string; priceDelta: number; productId: string | null; qty: number }
+  >();
+  if (addonIds.length) {
+    const addons = await prisma.comboAddon.findMany({
+      where: { id: { in: addonIds }, active: true },
+      select: { id: true, comboId: true, name: true, priceDelta: true, productId: true, quantity: true },
+    });
+    for (const a of addons)
+      addonMap.set(a.id, { comboId: a.comboId, name: a.name, priceDelta: Number(a.priceDelta), productId: a.productId, qty: Number(a.quantity) });
+  }
+
+  const out: Array<{
+    productId: string | null;
+    comboId: string | null;
+    name: string;
+    quantity: number;
+    unitPriceCents: number;
+    availableDays?: string | null;
+  }> = [];
+
+  for (const it of items) {
     if (it.productId) {
       const p = productMap.get(it.productId);
       if (!p) throw new BusinessError("Item indisponível foi removido do cardápio.");
-      return {
-        productId: it.productId,
-        comboId: null,
-        name: p.name,
-        quantity: it.quantity,
-        unitPriceCents: Math.round(Number(p.salePrice ?? 0) * 100),
-        availableDays: p.availableDays,
-      };
-    }
-    if (it.comboId) {
+      out.push({ productId: it.productId, comboId: null, name: p.name, quantity: it.quantity, unitPriceCents: Math.round(Number(p.salePrice ?? 0) * 100), availableDays: p.availableDays });
+    } else if (it.comboId) {
       const c = comboMap.get(it.comboId);
       if (!c) throw new BusinessError("Combo indisponível foi removido do cardápio.");
-      return {
-        productId: null,
-        comboId: it.comboId,
-        name: c.name,
-        quantity: it.quantity,
-        unitPriceCents: Math.round(Number(c.salePrice ?? 0) * 100),
-      };
+      out.push({ productId: null, comboId: it.comboId, name: c.name, quantity: it.quantity, unitPriceCents: Math.round(Number(c.salePrice ?? 0) * 100) });
+      // Expande os acréscimos do combo em itens extras (produto + preço).
+      for (const sel of it.addons ?? []) {
+        const a = addonMap.get(sel.addonId);
+        if (!a || a.comboId !== it.comboId) throw new BusinessError("Acréscimo inválido para este combo.");
+        if (!a.productId) continue; // acréscimo sem produto associado: ignorado na encomenda
+        const productUnits = a.qty * sel.quantity * it.quantity;
+        const revenueCents = Math.round(a.priceDelta * 100) * sel.quantity * it.quantity;
+        out.push({
+          productId: a.productId, comboId: null,
+          name: `${a.name} (${c.name})`,
+          quantity: productUnits,
+          unitPriceCents: Math.round(revenueCents / productUnits),
+        });
+      }
+    } else {
+      throw new BusinessError("Item inválido.");
     }
-    throw new BusinessError("Item inválido.");
-  });
+  }
+  return out;
 }
 
 /**

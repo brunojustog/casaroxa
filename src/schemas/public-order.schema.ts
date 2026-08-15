@@ -12,10 +12,17 @@ const optionalString = (max = 500) =>
     .nullish()
     .transform((v) => (v && v.length > 0 ? v : null));
 
+export const orderAddonSchema = z.object({
+  addonId: z.string().min(1),
+  quantity: z.number().int().min(1).max(20),
+});
+
 export const publicOrderItemSchema = z.object({
   id: z.string().min(1),
   kind: z.enum(["PRODUTO", "COMBO"]),
   quantity: z.number().int().min(1).max(50),
+  /** Acréscimos escolhidos (só combos). */
+  addons: z.array(orderAddonSchema).optional(),
 });
 
 export const publicOrderSchema = z

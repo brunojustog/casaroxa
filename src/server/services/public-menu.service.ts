@@ -158,6 +158,16 @@ export async function getPublicMenuItem(
           product: { select: { name: true } },
         },
       },
+      addons: {
+        where: { active: true },
+        orderBy: [{ sortOrder: "asc" }, { priceDelta: "asc" }],
+        select: {
+          id: true,
+          name: true,
+          priceDelta: true,
+          maxQty: true,
+        },
+      },
     },
   });
   if (!c) return null;
@@ -186,6 +196,12 @@ export async function getPublicMenuItem(
     requiresKitchen: c.requiresKitchen,
     availableDays: null,
     availableDaysLabel: null,
+    addons: c.addons.map((a) => ({
+      id: a.id,
+      name: a.name,
+      priceDelta: Number(a.priceDelta),
+      maxQty: a.maxQty,
+    })),
   };
 }
 
@@ -219,6 +235,17 @@ export type PublicMenuItem = {
   availableDays: string | null;
   /** Rótulo pt-BR pronto do dia (ex.: "sábado") quando availableDays é fixo. */
   availableDaysLabel: string | null;
+  /** Acréscimos opcionais do combo (só na página de detalhe). */
+  addons?: PublicMenuAddon[];
+};
+
+export type PublicMenuAddon = {
+  id: string;
+  name: string;
+  /** Preço somado por unidade escolhida. */
+  priceDelta: number;
+  /** Máximo que o cliente pode somar. */
+  maxQty: number;
 };
 
 export type PublicMenuCategory = {

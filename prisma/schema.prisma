@@ -513,6 +513,7 @@ model Product {
 
   recipe             Recipe?
   comboItems         ComboItem[]
+  comboAddons        ComboAddon[]
   priceHistory       ProductPriceHistory[]
   saleItems          SaleItem[]
   salesEventProducts SalesEventProduct[]
@@ -625,9 +626,39 @@ model Combo {
   salesEventProducts SalesEventProduct[]
   orderRequestItems  OrderRequestItem[]
 
-  items ComboItem[]
+  items  ComboItem[]
+  addons ComboAddon[]
 
   @@index([showInMenu, active])
+}
+
+/// Acréscimo opcional de um combo (ex.: "+1 Frango Assado +R$54,90"). O cliente
+/// escolhe a quantidade na página do combo; cada unidade soma `priceDelta` no
+/// preço. Se `productId` estiver preenchido, cada unidade consome
+/// `quantity` do produto (baixa de estoque + custo real na venda). No pedido,
+/// cada acréscimo vira um SaleItem extra ligado a esse produto.
+model ComboAddon {
+  id         String   @id @default(cuid())
+  comboId    String
+  name       String
+  /// Preço somado por unidade de acréscimo (o que o cliente paga a mais).
+  priceDelta Decimal  @db.Decimal(12, 2)
+  /// Produto consumido por unidade (custo/estoque). Opcional — acréscimo pode
+  /// ser só um upcharge sem produto associado.
+  productId  String?
+  /// Quantidade do produto por unidade de acréscimo (ex.: 1 frango).
+  quantity   Decimal  @default(1) @db.Decimal(12, 4)
+  /// Máximo que o cliente pode somar desse acréscimo.
+  maxQty     Int      @default(5)
+  active     Boolean  @default(true)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  combo   Combo    @relation(fields: [comboId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([comboId, active])
 }
 
 model ComboItem {

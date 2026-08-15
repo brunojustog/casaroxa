@@ -21,6 +21,28 @@ export function MenuItemDetail({ item }: { item: PublicMenuItem }) {
   const mainPhoto = allPhotos[activePhoto] ?? null;
   const embed = youtubeEmbedUrl(item.youtubeUrl);
 
+  // Acréscimos do combo (quantidade escolhida por acréscimo).
+  const addons = item.addons ?? [];
+  const [addonQty, setAddonQty] = useState<Record<string, number>>({});
+  const bump = (id: string, max: number, delta: number) =>
+    setAddonQty((cur) => {
+      const next = Math.max(0, Math.min(max, (cur[id] ?? 0) + delta));
+      return { ...cur, [id]: next };
+    });
+  const addonsTotal = addons.reduce(
+    (s, a) => s + a.priceDelta * (addonQty[a.id] ?? 0),
+    0,
+  );
+  const finalPrice = item.price + addonsTotal;
+  const selectedAddons = addons
+    .filter((a) => (addonQty[a.id] ?? 0) > 0)
+    .map((a) => ({
+      addonId: a.id,
+      name: a.name,
+      priceDelta: a.priceDelta,
+      quantity: addonQty[a.id],
+    }));
+
   useEffect(() => {
     trackViewContent({ id: item.id, name: item.name, price: item.price });
   }, [item.id, item.name, item.price]);
@@ -128,10 +150,57 @@ export function MenuItemDetail({ item }: { item: PublicMenuItem }) {
             </div>
           )}
 
+          {!item.sobEncomenda && addons.length > 0 && (
+            <div className="space-y-2 rounded-lg border border-roxa-100 bg-white p-4">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-roxa-700">
+                Quer turbinar? Acréscimos
+              </h2>
+              {addons.map((a) => {
+                const q = addonQty[a.id] ?? 0;
+                return (
+                  <div key={a.id} className="flex items-center justify-between gap-3 py-1">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-800">{a.name}</p>
+                      <p className="text-xs text-roxa-700">+ {formatBRL(a.priceDelta)} cada</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => bump(a.id, a.maxQty, -1)}
+                        disabled={q === 0}
+                        className="grid h-8 w-8 place-items-center rounded-full border border-roxa-200 text-roxa-700 disabled:opacity-30"
+                        aria-label={`Menos ${a.name}`}
+                      >
+                        −
+                      </button>
+                      <span className="w-5 text-center text-sm font-semibold tabular-nums">{q}</span>
+                      <button
+                        type="button"
+                        onClick={() => bump(a.id, a.maxQty, +1)}
+                        disabled={q >= a.maxQty}
+                        className="grid h-8 w-8 place-items-center rounded-full border border-roxa-200 text-roxa-700 disabled:opacity-30"
+                        aria-label={`Mais ${a.name}`}
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-roxa-100 pt-5">
-            <span className="text-3xl font-bold tabular-nums text-roxa-700">
-              {formatBRL(item.price)}
-            </span>
+            <div className="flex flex-col">
+              <span className="text-3xl font-bold tabular-nums text-roxa-700">
+                {formatBRL(finalPrice)}
+              </span>
+              {addonsTotal > 0 && (
+                <span className="text-xs text-slate-500">
+                  {formatBRL(item.price)} + {formatBRL(addonsTotal)} de acréscimos
+                </span>
+              )}
+            </div>
             {item.sobEncomenda ? (
               <Link
                 href={item.category === "EMPORIO" ? "/emporio/encomenda" : "/encomenda"}
@@ -149,6 +218,7 @@ export function MenuItemDetail({ item }: { item: PublicMenuItem }) {
                   price: item.price,
                   imageUrl: item.imageUrl,
                   requiresKitchen: item.requiresKitchen,
+                  addons: selectedAddons,
                 }}
               />
             )}

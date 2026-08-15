@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ShoppingBag } from "lucide-react";
 import { AddToCartButton } from "./AddToCartButton";
+import type { CartAddon } from "@/lib/cart";
 import { useCart } from "./CartProvider";
 
 /**
@@ -20,6 +21,7 @@ export function MenuItemActions({
     price: number;
     imageUrl: string | null;
     requiresKitchen: boolean;
+    addons?: CartAddon[];
   };
 }) {
   const { count, hydrated } = useCart();

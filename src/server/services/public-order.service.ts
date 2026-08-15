@@ -98,8 +98,30 @@ export async function createPublicOrder(
   const productMap = new Map(products.map((p) => [p.id, p]));
   const comboMap = new Map(combos.map((c) => [c.id, c]));
 
+  // Acréscimos escolhidos (validados: têm que pertencer ao combo). Cada um
+  // vira um item extra de produto (preço + baixa de estoque via ficha).
+  const addonIds = input.items.flatMap((i) => (i.addons ?? []).map((a) => a.addonId));
+  const addonMap = new Map<
+    string,
+    { comboId: string; name: string; priceDelta: number; qty: number; product: { id: string; name: string; totalCost: unknown } | null }
+  >();
+  if (addonIds.length) {
+    const addons = await prisma.comboAddon.findMany({
+      where: { id: { in: addonIds }, active: true },
+      select: {
+        id: true, comboId: true, name: true, priceDelta: true, quantity: true,
+        product: { select: { id: true, name: true, totalCost: true } },
+      },
+    });
+    for (const a of addons)
+      addonMap.set(a.id, { comboId: a.comboId, name: a.name, priceDelta: Number(a.priceDelta), qty: Number(a.quantity), product: a.product });
+  }
+
+  type ValItem = { kind: "PRODUTO" | "COMBO"; id: string; name: string; quantity: number; unitPrice: number; unitCost: number };
+
   // 2. Valida que todos os items existem e estão disponíveis
-  const validatedItems = input.items.map((it) => {
+  const validatedItems: ValItem[] = [];
+  for (const it of input.items) {
     const ref = it.kind === "PRODUTO" ? productMap.get(it.id) : comboMap.get(it.id);
     if (!ref) {
       throw new PublicOrderError(
@@ -124,15 +146,36 @@ export async function createPublicOrder(
         );
       }
     }
-    return {
+    validatedItems.push({
       kind: it.kind,
       id: it.id,
       name: ref.name,
       quantity: it.quantity,
       unitPrice: Number(ref.salePrice ?? 0),
       unitCost: Number(ref.totalCost),
-    };
-  });
+    });
+
+    // Expande os acréscimos do combo em itens extras de produto.
+    if (it.kind === "COMBO") {
+      for (const sel of it.addons ?? []) {
+        const a = addonMap.get(sel.addonId);
+        if (!a || a.comboId !== it.id) {
+          throw new PublicOrderError("Acréscimo inválido para este combo. Atualize a página.");
+        }
+        if (!a.product) continue; // acréscimo sem produto: ignorado
+        const productUnits = a.qty * sel.quantity * it.quantity;
+        const revenue = a.priceDelta * sel.quantity * it.quantity;
+        validatedItems.push({
+          kind: "PRODUTO",
+          id: a.product.id,
+          name: `${a.name} (${ref.name})`,
+          quantity: productUnits,
+          unitPrice: revenue / productUnits,
+          unitCost: Number(a.product.totalCost),
+        });
+      }
+    }
+  }
 
   const totals = validatedItems.map((it) => ({
     ...it,

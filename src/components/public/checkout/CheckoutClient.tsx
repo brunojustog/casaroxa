@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import { useCart, cartKeyOf } from "@/components/public/cart/CartProvider";
-import { cartNeedsKitchen } from "@/lib/cart";
+import { cartNeedsKitchen, itemUnitPrice } from "@/lib/cart";
 import {
   isDeliverableCep,
   formatCep,
@@ -475,6 +475,9 @@ export function CheckoutClient({
               productId: i.kind === "PRODUTO" ? i.id : undefined,
               comboId: i.kind === "COMBO" ? i.id : undefined,
               quantity: i.quantity,
+              addons: i.addons
+                ?.filter((a) => a.quantity > 0)
+                .map((a) => ({ addonId: a.addonId, quantity: a.quantity })),
             })),
           }),
         });
@@ -523,6 +526,9 @@ export function CheckoutClient({
             id: i.id,
             kind: i.kind,
             quantity: i.quantity,
+            addons: i.addons
+              ?.filter((a) => a.quantity > 0)
+              .map((a) => ({ addonId: a.addonId, quantity: a.quantity })),
           })),
         }),
       });
@@ -623,7 +629,8 @@ export function CheckoutClient({
           <ul className="divide-y divide-roxa-50">
             {cart.items.map((it) => {
               const key = cartKeyOf(it);
-              const lineTotal = it.price * it.quantity;
+              const unit = itemUnitPrice(it);
+              const lineTotal = unit * it.quantity;
               return (
                 <li key={key} className="flex items-center gap-3 p-4">
                   <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-md bg-roxa-50">
@@ -644,7 +651,15 @@ export function CheckoutClient({
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="truncate font-medium text-slate-900">{it.name}</p>
-                    <p className="text-xs text-slate-500">{fmt(it.price)} cada</p>
+                    {it.addons && it.addons.length > 0 && (
+                      <p className="truncate text-[11px] text-roxa-600">
+                        {it.addons
+                          .filter((a) => a.quantity > 0)
+                          .map((a) => `${a.quantity}× ${a.name}`)
+                          .join(" · ")}
+                      </p>
+                    )}
+                    <p className="text-xs text-slate-500">{fmt(unit)} cada</p>
                   </div>
                   <div className="flex items-center gap-1 rounded-md border border-roxa-200">
                     <button
@@ -1240,7 +1255,7 @@ export function CheckoutClient({
         items={cart.items.map((i) => ({
           name: i.name,
           quantity: i.quantity,
-          totalPrice: i.price * i.quantity,
+          totalPrice: itemUnitPrice(i) * i.quantity,
         }))}
         subtotal={total}
         deliveryFee={deliveryFee}
