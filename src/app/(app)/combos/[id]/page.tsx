@@ -9,6 +9,10 @@ import {
   type EditorComboItem,
 } from "@/components/combos/ComboEditor";
 import {
+  ComboAddonsManager,
+  type EditorAddon,
+} from "@/components/combos/ComboAddonsManager";
+import {
   getActiveProductsForCombos,
   getComboById,
 } from "@/server/services/combo.service";
@@ -68,6 +72,21 @@ export default async function EditarComboPage({
     ? String(Number(combo.targetCmv) * 100)
     : "45";
 
+  const addonsForEditor: EditorAddon[] = combo.addons.map((a) => ({
+    id: a.id,
+    name: a.name,
+    priceDelta: Number(a.priceDelta),
+    productId: a.productId,
+    productName: a.product?.name ?? null,
+    quantity: Number(a.quantity),
+    maxQty: a.maxQty,
+    active: a.active,
+  }));
+  const addonProducts = Array.from(productMap.values()).map((p) => ({
+    id: p.id,
+    name: p.name,
+  }));
+
   return (
     <div className="space-y-5">
       <Link
@@ -111,6 +130,12 @@ export default async function EditarComboPage({
         initialYoutubeUrl={combo.youtubeUrl ?? ""}
         initialItems={initialItems}
         products={Array.from(productMap.values())}
+      />
+
+      <ComboAddonsManager
+        comboId={combo.id}
+        addons={addonsForEditor}
+        products={addonProducts}
       />
     </div>
   );

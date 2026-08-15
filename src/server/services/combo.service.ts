@@ -22,6 +22,7 @@ import type {
   ComboListFilters,
   SaveComboData,
 } from "@/schemas/combo.schema";
+import type { ComboAddonData } from "@/schemas/combo-addon.schema";
 
 // ---------- Listagem ----------
 
@@ -53,6 +54,10 @@ export function getComboById(id: string) {
       items: {
         include: { product: true },
         orderBy: { createdAt: "asc" },
+      },
+      addons: {
+        include: { product: { select: { name: true } } },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
       },
     },
   });
@@ -244,4 +249,67 @@ export async function duplicateCombo(id: string) {
     }
     return copy;
   });
+}
+
+// ---------- Acréscimos do combo (ComboAddon) ----------
+
+export function getComboAddons(comboId: string) {
+  return prisma.comboAddon.findMany({
+    where: { comboId },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    include: { product: { select: { name: true } } },
+  });
+}
+
+export async function createComboAddon(comboId: string, data: ComboAddonData) {
+  const combo = await prisma.combo.findUnique({
+    where: { id: comboId },
+    select: { id: true },
+  });
+  if (!combo) throw new BusinessError("Combo não encontrado.");
+  if (data.productId) {
+    const p = await prisma.product.findUnique({
+      where: { id: data.productId },
+      select: { id: true },
+    });
+    if (!p) throw new BusinessError("Produto do acréscimo não encontrado.");
+  }
+  const count = await prisma.comboAddon.count({ where: { comboId } });
+  return prisma.comboAddon.create({
+    data: {
+      comboId,
+      name: data.name,
+      priceDelta: data.priceDelta.toFixed(2),
+      productId: data.productId,
+      quantity: data.quantity.toFixed(4),
+      maxQty: data.maxQty,
+      active: data.active,
+      sortOrder: count,
+    },
+    select: { id: true },
+  });
+}
+
+export async function updateComboAddon(id: string, data: ComboAddonData) {
+  const addon = await prisma.comboAddon.findUnique({
+    where: { id },
+    select: { id: true },
+  });
+  if (!addon) throw new BusinessError("Acréscimo não encontrado.");
+  return prisma.comboAddon.update({
+    where: { id },
+    data: {
+      name: data.name,
+      priceDelta: data.priceDelta.toFixed(2),
+      productId: data.productId,
+      quantity: data.quantity.toFixed(4),
+      maxQty: data.maxQty,
+      active: data.active,
+    },
+    select: { id: true },
+  });
+}
+
+export async function deleteComboAddon(id: string) {
+  await prisma.comboAddon.delete({ where: { id } });
 }
