@@ -13,6 +13,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { OrderRequestActions } from "@/components/order-requests/OrderRequestActions";
+import { PrintEncomendaButton } from "@/components/order-requests/PrintEncomendaButton";
 import { getOrderRequestById } from "@/server/services/order-request.service";
 import { auth } from "@/server/auth";
 
@@ -86,12 +87,15 @@ export default async function EncomendaDetailPage({
         actions={<Badge tone={STATUS_TONE[req.status]}>{STATUS_LABEL[req.status]}</Badge>}
       />
 
-      <OrderRequestActions
-        id={req.id}
-        status={req.status}
-        hasDeposit={!!req.depositRequiredCents && req.depositRequiredCents > 0}
-        depositPaid={!!req.depositPaidAt}
-      />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <OrderRequestActions
+          id={req.id}
+          status={req.status}
+          hasDeposit={!!req.depositRequiredCents && req.depositRequiredCents > 0}
+          depositPaid={!!req.depositPaidAt}
+        />
+        <PrintEncomendaButton orderRequestId={req.id} />
+      </div>
 
       {req.status === "RECUSADA" && req.rejectionReason && (
         <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
