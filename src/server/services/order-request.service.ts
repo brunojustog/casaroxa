@@ -501,6 +501,87 @@ export async function createAdminOrderRequest(
   });
 }
 
+/**
+ * Edita uma encomenda ainda PENDENTE (antes de aprovar). Como não existe Sale
+ * vinculada nesse estágio, é seguro trocar cliente/data/modalidade/itens —
+ * os itens são recriados do zero (mesma expansão de acréscimos + taxa de
+ * entrega do fluxo de criação). Bloqueado após aprovação (aí já existe Sale).
+ * kind/supplyTripId/pickupPointId NÃO são alterados aqui (preserva empório/ponto).
+ */
+export async function updateAdminOrderRequest(
+  id: string,
+  input: AdminOrderRequestData,
+  _userId: string,
+) {
+  const existing = await prisma.orderRequest.findUnique({
+    where: { id },
+    select: { id: true, status: true },
+  });
+  if (!existing) throw new BusinessError("Encomenda não encontrada.");
+  if (existing.status !== "PENDENTE") {
+    throw new BusinessError(
+      "Só dá para editar encomendas pendentes (antes de aprovar).",
+    );
+  }
+
+  const items = await appendDeliveryFeeItem(
+    await loadValidatedItems(input.items),
+    input.deliveryMode,
+  );
+
+  return prisma.$transaction(async (tx) => {
+    let customerId: string | null = null;
+    try {
+      customerId = await upsertCustomerFromCheckout(tx, {
+        name: input.customerName,
+        phone: input.customerPhone,
+        address: input.deliveryMode === "DELIVERY" ? input.address : null,
+        addressNumber:
+          input.deliveryMode === "DELIVERY" ? input.addressNumber : null,
+        addressComplement:
+          input.deliveryMode === "DELIVERY" ? input.addressComplement : null,
+        neighborhood:
+          input.deliveryMode === "DELIVERY" ? input.neighborhood : null,
+        reference: input.deliveryMode === "DELIVERY" ? input.reference : null,
+      });
+    } catch {
+      customerId = null;
+    }
+
+    // Sem Sale vinculada (PENDENTE) — pode recriar os itens do zero.
+    await tx.orderRequestItem.deleteMany({ where: { orderRequestId: id } });
+
+    return tx.orderRequest.update({
+      where: { id },
+      data: {
+        customerName: input.customerName,
+        customerPhone: input.customerPhone,
+        customerId,
+        requestedFor: input.requestedFor,
+        deliveryMode: input.deliveryMode,
+        address: input.deliveryMode === "DELIVERY" ? input.address : null,
+        addressNumber:
+          input.deliveryMode === "DELIVERY" ? input.addressNumber : null,
+        addressComplement:
+          input.deliveryMode === "DELIVERY" ? input.addressComplement : null,
+        neighborhood:
+          input.deliveryMode === "DELIVERY" ? input.neighborhood : null,
+        reference: input.deliveryMode === "DELIVERY" ? input.reference : null,
+        notes: input.notes,
+        items: {
+          create: items.map((it) => ({
+            productId: it.productId,
+            comboId: it.comboId,
+            quantity: it.quantity,
+            unitPriceSnapshot: (it.unitPriceCents / 100).toFixed(2),
+          })),
+        },
+      },
+      select: { id: true, number: true },
+    });
+  });
+}
+
 // ---------- Aprovação / recusa ----------
 
 /**

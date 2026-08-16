@@ -15,7 +15,10 @@ import {
   adminOrderRequestSchema,
   type AdminOrderRequestData,
 } from "@/schemas/order-request.schema";
-import { createAdminOrderRequestAction } from "@/server/actions/order-requests";
+import {
+  createAdminOrderRequestAction,
+  updateAdminOrderRequestAction,
+} from "@/server/actions/order-requests";
 
 function toLocalInput(d: Date | null | undefined): string {
   if (!d) return "";
@@ -23,17 +26,44 @@ function toLocalInput(d: Date | null | undefined): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** Valores iniciais quando editando (form já preenchido com a encomenda). */
+export type OrderRequestFormInitial = {
+  customerName: string;
+  customerPhone: string;
+  /** datetime-local "YYYY-MM-DDTHH:mm" já em horário de Brasília. */
+  requestedFor: string;
+  deliveryMode: "PICKUP" | "DELIVERY";
+  address: string;
+  addressNumber: string;
+  addressComplement: string;
+  neighborhood: string;
+  reference: string;
+  notes: string;
+  items: Array<{
+    productId: string | null;
+    comboId: string | null;
+    quantity: number;
+  }>;
+};
+
 export function OrderRequestForm({
   catalog,
+  initial,
+  editId,
 }: {
   catalog: {
     products: Array<{ id: string; name: string; salePrice: number }>;
     combos: Array<{ id: string; name: string; salePrice: number }>;
   };
+  /** Presente = modo edição (form preenchido). */
+  initial?: OrderRequestFormInitial;
+  /** id da encomenda sendo editada (obrigatório no modo edição). */
+  editId?: string;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [serverError, setServerError] = useState<string | null>(null);
+  const isEdit = !!editId;
 
   const tomorrow18h = new Date();
   tomorrow18h.setDate(tomorrow18h.getDate() + 2);
@@ -41,7 +71,7 @@ export function OrderRequestForm({
 
   const form = useForm({
     resolver: zodResolver(adminOrderRequestSchema),
-    defaultValues: {
+    defaultValues: (initial ?? {
       customerName: "",
       customerPhone: "",
       requestedFor: toLocalInput(tomorrow18h),
@@ -53,7 +83,7 @@ export function OrderRequestForm({
       reference: "",
       notes: "",
       items: [{ productId: null, comboId: null, quantity: 1 }],
-    } as unknown as AdminOrderRequestData,
+    }) as unknown as AdminOrderRequestData,
   });
 
   const items = useFieldArray({ control: form.control, name: "items" });
@@ -62,12 +92,15 @@ export function OrderRequestForm({
   function onSubmit(data: AdminOrderRequestData) {
     setServerError(null);
     startTransition(async () => {
-      const res = await createAdminOrderRequestAction(data);
+      const res = isEdit
+        ? await updateAdminOrderRequestAction(editId!, data)
+        : await createAdminOrderRequestAction(data);
       if (!res.ok) {
         setServerError(res.error);
         return;
       }
       router.push(`/encomendas/${res.data!.id}`);
+      router.refresh();
     });
   }
 
@@ -185,10 +218,14 @@ export function OrderRequestForm({
       <div className="flex items-center gap-3">
         <Button type="submit" disabled={isPending}>
           <Save className="h-3.5 w-3.5" />
-          {isPending ? "Salvando…" : "Criar encomenda"}
+          {isPending
+            ? "Salvando…"
+            : isEdit
+              ? "Salvar alterações"
+              : "Criar encomenda"}
         </Button>
         <Link
-          href="/encomendas"
+          href={isEdit ? `/encomendas/${editId}` : "/encomendas"}
           className="text-sm text-slate-500 hover:text-slate-700"
         >
           Cancelar

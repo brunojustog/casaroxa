@@ -10,6 +10,7 @@ import {
 import {
   approveOrderRequest,
   createAdminOrderRequest,
+  updateAdminOrderRequest,
   markDepositPaid,
   rejectOrderRequest,
   setOrderRequestStatus,
@@ -42,6 +43,28 @@ export async function createAdminOrderRequestAction(
       );
     }
     return await createAdminOrderRequest(parsed.data, user.id);
+  });
+  if (result.ok) revalidate(result.data?.id);
+  return result;
+}
+
+export async function updateAdminOrderRequestAction(
+  id: string,
+  raw: unknown,
+): Promise<ActionResult<{ id: string; number: number }>> {
+  const result = await runAction(async () => {
+    const user = await requireRole("ADMIN");
+    const parsed = adminOrderRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      const first = parsed.error.errors[0];
+      const path = first?.path.join(".");
+      throw new BusinessError(
+        path
+          ? `${path}: ${first.message}`
+          : (first?.message ?? "Dados inválidos"),
+      );
+    }
+    return await updateAdminOrderRequest(id, parsed.data, user.id);
   });
   if (result.ok) revalidate(result.data?.id);
   return result;

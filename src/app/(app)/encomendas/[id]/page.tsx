@@ -8,6 +8,7 @@ import {
   Wallet,
   FileText,
   ShoppingBag,
+  Pencil,
 } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
@@ -94,7 +95,18 @@ export default async function EncomendaDetailPage({
           hasDeposit={!!req.depositRequiredCents && req.depositRequiredCents > 0}
           depositPaid={!!req.depositPaidAt}
         />
-        <PrintEncomendaButton orderRequestId={req.id} />
+        <div className="flex flex-wrap items-start gap-2">
+          {req.status === "PENDENTE" && (
+            <Link
+              href={`/encomendas/${req.id}/editar`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:border-roxa-400 hover:text-roxa-700"
+            >
+              <Pencil className="h-4 w-4" />
+              Editar dados
+            </Link>
+          )}
+          <PrintEncomendaButton orderRequestId={req.id} />
+        </div>
       </div>
 
       {req.status === "RECUSADA" && req.rejectionReason && (
