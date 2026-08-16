@@ -10,6 +10,8 @@ import {
 } from "@/server/services/public-menu.service";
 import { whatsappLink } from "@/lib/whatsapp";
 import { GoogleReviewsCarousel } from "@/components/public/GoogleReviewsCarousel";
+import { RaffleHomeBanner } from "@/components/public/RaffleHomeBanner";
+import { listOpenRaffles } from "@/server/services/raffle.service";
 
 export const dynamic = "force-dynamic";
 
@@ -31,12 +33,15 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function HomePage() {
-  const [menu, settings, emporio, googleReviews] = await Promise.all([
-    getPublicMenu(),
-    getSiteSettings(),
-    getEmporioMenu(),
-    listGoogleReviews(),
-  ]);
+  const [menu, settings, emporio, googleReviews, openRaffles] =
+    await Promise.all([
+      getPublicMenu(),
+      getSiteSettings(),
+      getEmporioMenu(),
+      listGoogleReviews(),
+      listOpenRaffles(),
+    ]);
+  const activeRaffle = openRaffles[0] ?? null;
 
   const wa = whatsappLink(
     settings.whatsappNumber,
@@ -98,6 +103,9 @@ export default async function HomePage() {
           </div>
         </div>
       </section>
+
+      {/* Sorteio da semana — aparece só quando há um sorteio ABERTO */}
+      {activeRaffle && <RaffleHomeBanner raffle={activeRaffle} />}
 
       {/* Prova social — avaliações do Google (some se não houver curadas) */}
       <GoogleReviewsCarousel reviews={googleReviews} />
