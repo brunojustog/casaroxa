@@ -98,6 +98,16 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, action: "ignored_not_json" });
   }
 
+  // [DIAGNÓSTICO TEMPORÁRIO — rastreio de origem] Loga o payload CRU de cada
+  // evento pra inspecionar se a wuzapi entrega dados de origem (referral/CTWA
+  // do Meta: externalAdReply, ctwaClid, sourceUrl…). Grep por "wa-webhook-RAW"
+  // no log do container. REMOVER depois de mapear os campos de origem.
+  try {
+    console.log("[wa-webhook-RAW]", JSON.stringify(body).slice(0, 5000));
+  } catch {
+    console.log("[wa-webhook-RAW] (payload não serializável)");
+  }
+
   // Só nos interessam eventos de mensagem (a wuzapi manda vários tipos).
   const type = (get(body, ["type"]) as string | undefined)?.toLowerCase?.();
   if (type && !type.includes("message")) {
