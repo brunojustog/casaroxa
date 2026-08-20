@@ -125,8 +125,12 @@ function extractReferral(body: unknown): WaReferral | null {
   const isAd = (src?.includes("ctwa") ?? false) || sourceType === "ad";
   const appTag = (app ?? "meta").toUpperCase().replace(/[^A-Z]/g, "");
   const origin = isAd ? `ANUNCIO_${appTag}` : "REFERRAL";
+  // Rótulo reconhecível: o texto do anúncio (body) distingue melhor que o
+  // "title", que costuma vir só com o nome da página.
   const title =
-    str(ear["title"]) ?? str(ear["body"])?.slice(0, 140) ?? null;
+    str(ear["body"])?.replace(/\s+/g, " ").slice(0, 120) ??
+    str(ear["title"]) ??
+    null;
 
   return {
     origin,
