@@ -260,18 +260,10 @@ export async function handleIncomingWaMessage(
       where: { id: 1 },
       select: { aiAttendantEnabled: true, aiAttendantTestPhones: true },
     });
-    if (!settings.aiAttendantEnabled) return { action: "disabled" };
-
-    // Modo teste: só responde aos números autorizados.
-    const testPhones = (settings.aiAttendantTestPhones ?? "")
-      .split(/[,;\s]+/)
-      .map((p) => p.replace(/\D/g, ""))
-      .filter((p) => p.length >= 10);
-    if (testPhones.length > 0 && !testPhones.some((p) => phone.endsWith(p) || p.endsWith(phone))) {
-      return { action: "not_in_test_list" };
-    }
-
-    // Conversa (vincula Customer por telefone quando existir)
+    // Conversa (vincula Customer por telefone quando existir).
+    // IMPORTANTE: gravamos SEMPRE — mesmo com a IA desligada ou fora do modo
+    // teste — pra não perder o histórico nem a ORIGEM (anúncio) do cliente.
+    // Os gates de RESPOSTA da IA vêm depois, já com a conversa registrada.
     const customer = await prisma.customer.findFirst({
       where: { phone: { endsWith: phone.slice(-10) } },
       select: { id: true, name: true },
@@ -316,6 +308,22 @@ export async function handleIncomingWaMessage(
     await prisma.waMessage.create({
       data: { conversationId: conv.id, role: "USER", content: text },
     });
+
+    // ---- Daqui pra baixo é a RESPOSTA da IA (conversa/origem já gravadas) ----
+    if (!settings.aiAttendantEnabled) return { action: "stored_disabled" };
+
+    // Modo teste: a IA só responde aos números autorizados (mas a conversa
+    // de qualquer número já foi registrada acima).
+    const testPhones = (settings.aiAttendantTestPhones ?? "")
+      .split(/[,;\s]+/)
+      .map((p) => p.replace(/\D/g, ""))
+      .filter((p) => p.length >= 10);
+    if (
+      testPhones.length > 0 &&
+      !testPhones.some((p) => phone.endsWith(p) || p.endsWith(phone))
+    ) {
+      return { action: "stored_not_in_test" };
+    }
 
     // Conversa entregue pra humano: IA fica quieta.
     if (conv.handedOff) return { action: "handed_off_silent" };
