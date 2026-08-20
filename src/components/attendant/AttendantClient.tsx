@@ -20,9 +20,31 @@ type Conv = {
   displayName: string | null;
   customerName: string | null;
   handedOff: boolean;
+  origin: string | null;
+  originApp: string | null;
+  originAdTitle: string | null;
+  originAdUrl: string | null;
   lastMessageAt: string;
   messages: Msg[];
 };
+type OriginSummary = {
+  total: number;
+  ads: number;
+  organic: number;
+  topAds: { title: string | null; adId: string | null; count: number }[];
+};
+
+/** Rótulo amigável da origem (📣 Anúncio Instagram / Direto). */
+function originLabel(origin: string | null, app: string | null): string | null {
+  if (!origin) return null;
+  if (origin.startsWith("ANUNCIO")) {
+    const plat = app
+      ? app.charAt(0).toUpperCase() + app.slice(1)
+      : origin.replace("ANUNCIO_", "");
+    return `📣 Anúncio ${plat}`;
+  }
+  return origin;
+}
 
 export function AttendantClient({
   enabled,
@@ -30,6 +52,7 @@ export function AttendantClient({
   webhookConfigured,
   usageCount30d,
   usageCostUsd30d,
+  originSummary,
   conversations,
 }: {
   enabled: boolean;
@@ -37,6 +60,7 @@ export function AttendantClient({
   webhookConfigured: boolean;
   usageCount30d: number;
   usageCostUsd30d: number;
+  originSummary: OriginSummary;
   conversations: Conv[];
 }) {
   const router = useRouter();
@@ -164,6 +188,57 @@ export function AttendantClient({
         </Card>
       </div>
 
+      {/* Origem das conversas */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">De onde vêm as conversas</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid grid-cols-3 gap-3 text-center">
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-2xl font-bold tabular-nums text-slate-900">
+                {originSummary.total}
+              </p>
+              <p className="text-xs text-slate-500">conversas</p>
+            </div>
+            <div className="rounded-lg bg-roxa-50 p-3">
+              <p className="text-2xl font-bold tabular-nums text-roxa-700">
+                {originSummary.ads}
+              </p>
+              <p className="text-xs text-slate-500">📣 de anúncio</p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-2xl font-bold tabular-nums text-slate-900">
+                {originSummary.organic}
+              </p>
+              <p className="text-xs text-slate-500">diretas/orgânicas</p>
+            </div>
+          </div>
+          {originSummary.topAds.length > 0 && (
+            <div>
+              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Anúncios que mais trouxeram contato
+              </p>
+              <ul className="space-y-1">
+                {originSummary.topAds.map((a, i) => (
+                  <li
+                    key={`${a.adId ?? i}`}
+                    className="flex items-center justify-between gap-2 text-sm"
+                  >
+                    <span className="min-w-0 truncate text-slate-700">
+                      {a.title ?? `Anúncio ${a.adId ?? "?"}`}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-roxa-100 px-2 py-0.5 text-xs font-semibold text-roxa-700">
+                      {a.count}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Conversas */}
       <Card>
         <CardHeader>
@@ -198,6 +273,18 @@ export function AttendantClient({
                       <Badge tone="warning">com humano</Badge>
                     ) : (
                       <Badge tone="success">com a IA</Badge>
+                    )}
+                    {originLabel(c.origin, c.originApp) && (
+                      <span
+                        className="inline-flex items-center rounded-full bg-roxa-100 px-2 py-0.5 text-[11px] font-semibold text-roxa-700"
+                        title={
+                          c.originAdTitle
+                            ? `Anúncio: ${c.originAdTitle}${c.originAdUrl ? `\n${c.originAdUrl}` : ""}`
+                            : undefined
+                        }
+                      >
+                        {originLabel(c.origin, c.originApp)}
+                      </span>
                     )}
                     <span className="ml-auto text-xs text-slate-400">
                       {new Date(c.lastMessageAt).toLocaleString("pt-BR", {

@@ -1,12 +1,15 @@
 import { PageHeader } from "@/components/layout/PageHeader";
 import { AttendantClient } from "@/components/attendant/AttendantClient";
-import { listWaConversations } from "@/server/ai/attendant.service";
+import {
+  listWaConversations,
+  getWaOriginSummary,
+} from "@/server/ai/attendant.service";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
 export default async function AtendentePage() {
-  const [settings, conversations, usage] = await Promise.all([
+  const [settings, conversations, usage, originSummary] = await Promise.all([
     prisma.settings.findUniqueOrThrow({
       where: { id: 1 },
       select: { aiAttendantEnabled: true, aiAttendantTestPhones: true },
@@ -20,6 +23,7 @@ export default async function AtendentePage() {
       _sum: { estimatedCostUsd: true },
       _count: true,
     }),
+    getWaOriginSummary(),
   ]);
 
   return (
@@ -34,12 +38,17 @@ export default async function AtendentePage() {
         webhookConfigured={Boolean(process.env.WA_WEBHOOK_TOKEN)}
         usageCount30d={usage._count}
         usageCostUsd30d={Number(usage._sum.estimatedCostUsd ?? 0)}
+        originSummary={originSummary}
         conversations={conversations.map((c) => ({
           id: c.id,
           phone: c.phone,
           displayName: c.displayName,
           customerName: c.customer?.name ?? null,
           handedOff: c.handedOff,
+          origin: c.origin,
+          originApp: c.originApp,
+          originAdTitle: c.originAdTitle,
+          originAdUrl: c.originAdUrl,
           lastMessageAt: c.lastMessageAt.toISOString(),
           messages: c.messages
             .slice()

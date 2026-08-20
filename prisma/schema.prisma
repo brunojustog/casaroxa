@@ -858,6 +858,20 @@ model WaConversation {
   displayName   String?
   /// Cliente vinculado (match por telefone, quando existir).
   customerId    String?
+  /// Origem da conversa (rastreio). Preenchida quando chega referral de anúncio
+  /// Click-to-WhatsApp do Meta. null = direto/orgânico (contato salvo, digitou o
+  /// número, etc.). Ex.: "ANUNCIO_INSTAGRAM", "ANUNCIO_FACEBOOK", "ANUNCIO_META".
+  origin        String?
+  /// Plataforma do anúncio (instagram/facebook), quando informada.
+  originApp     String?
+  /// ID do anúncio no Meta (externalAdReply.sourceID) — casa com o Gerenciador de Anúncios.
+  originAdId    String?
+  /// Título/resumo do anúncio que trouxe o contato.
+  originAdTitle String?
+  /// URL do post/anúncio de origem.
+  originAdUrl   String?
+  /// Click ID do Meta (ctwaClid) — pra atribuição via CAPI no futuro.
+  ctwaClid      String?
   /// true = IA saiu de cena (cliente pediu humano ou admin assumiu).
   handedOff     Boolean   @default(false)
   handedOffAt   DateTime?

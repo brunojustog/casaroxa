@@ -79,6 +79,65 @@ function parseWuzapiPayload(body: unknown): {
   return { phone, text, displayName, isGroup, fromMe };
 }
 
+/** Referral de origem (anúncio Click-to-WhatsApp do Meta), quando presente. */
+export type WaReferral = {
+  origin: string;
+  originApp: string | null;
+  originAdId: string | null;
+  originAdTitle: string | null;
+  originAdUrl: string | null;
+  ctwaClid: string | null;
+};
+
+/** Busca recursiva pelo objeto que carrega o bloco de origem (contextInfo). */
+function deepFindAdContext(node: unknown, depth = 0): AnyObj | null {
+  if (!node || typeof node !== "object" || depth > 8) return null;
+  const obj = node as AnyObj;
+  if ("externalAdReply" in obj || "entryPointConversionSource" in obj) return obj;
+  for (const key of Object.keys(obj)) {
+    const found = deepFindAdContext(obj[key], depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Extrai a origem de anúncio da mensagem. O WhatsApp anexa `externalAdReply` +
+ * `entryPointConversion*` quando o contato clicou num anúncio Click-to-WhatsApp.
+ * Retorna null quando é conversa direta/orgânica.
+ */
+function extractReferral(body: unknown): WaReferral | null {
+  const event = (get(body, ["event"]) ?? body) as AnyObj;
+  const message = (get(event, ["Message"]) ??
+    get(event, ["message"]) ??
+    get(event, ["RawMessage"])) as AnyObj | undefined;
+  const ctx = deepFindAdContext(message) ?? deepFindAdContext(event);
+  if (!ctx) return null;
+
+  const ear = (ctx["externalAdReply"] ?? {}) as AnyObj;
+  const src = str(ctx["entryPointConversionSource"]); // "ctwa_ad"
+  const sourceType = str(ear["sourceType"]); // "ad"
+  const app =
+    str(ctx["entryPointConversionApp"]) ?? str(ear["sourceApp"]) ?? null; // "instagram"/"facebook"
+  const adId = str(ear["sourceID"]) ?? str(ear["sourceId"]);
+  if (!src && !sourceType && !adId) return null; // sem sinal de anúncio
+
+  const isAd = (src?.includes("ctwa") ?? false) || sourceType === "ad";
+  const appTag = (app ?? "meta").toUpperCase().replace(/[^A-Z]/g, "");
+  const origin = isAd ? `ANUNCIO_${appTag}` : "REFERRAL";
+  const title =
+    str(ear["title"]) ?? str(ear["body"])?.slice(0, 140) ?? null;
+
+  return {
+    origin,
+    originApp: app,
+    originAdId: adId ?? null,
+    originAdTitle: title,
+    originAdUrl: str(ear["sourceURL"]) ?? str(ear["sourceUrl"]) ?? null,
+    ctwaClid: str(ear["ctwaClid"]) ?? null,
+  };
+}
+
 export async function POST(request: Request) {
   const secret = process.env.WA_WEBHOOK_TOKEN;
   if (!secret) {
@@ -98,16 +157,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, action: "ignored_not_json" });
   }
 
-  // [DIAGNÓSTICO TEMPORÁRIO — rastreio de origem] Loga o payload CRU de cada
-  // evento pra inspecionar se a wuzapi entrega dados de origem (referral/CTWA
-  // do Meta: externalAdReply, ctwaClid, sourceUrl…). Grep por "wa-webhook-RAW"
-  // no log do container. REMOVER depois de mapear os campos de origem.
-  try {
-    console.log("[wa-webhook-RAW]", JSON.stringify(body).slice(0, 5000));
-  } catch {
-    console.log("[wa-webhook-RAW] (payload não serializável)");
-  }
-
   // Só nos interessam eventos de mensagem (a wuzapi manda vários tipos).
   const type = (get(body, ["type"]) as string | undefined)?.toLowerCase?.();
   if (type && !type.includes("message")) {
@@ -120,17 +169,20 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, action: "ignored_unparsed" });
   }
 
+  const referral = extractReferral(body);
+
   const result = await handleIncomingWaMessage({
     phone: parsed.phone,
     text: parsed.text,
     displayName: parsed.displayName,
     isGroup: parsed.isGroup,
     fromMe: parsed.fromMe,
+    referral,
   });
 
   // Observabilidade: cada decisão fica no log do container.
   console.log(
-    `[wa-webhook] ${result.action} phone=${parsed.phone} nome="${parsed.displayName ?? ""}"`,
+    `[wa-webhook] ${result.action} phone=${parsed.phone} nome="${parsed.displayName ?? ""}"${referral ? ` origem=${referral.origin}` : ""}`,
   );
 
   return NextResponse.json({ ok: true, ...result, reply: undefined });

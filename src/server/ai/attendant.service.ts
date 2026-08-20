@@ -220,12 +220,23 @@ function normalizePhone(raw: string): string {
 const HANDOFF_PATTERNS =
   /(falar|conversar)\s+com\s+(um\s+)?(atendente|humano|pessoa|alguem|alguém)|quero\s+(um\s+)?atendente|atendente\s+humano/i;
 
+export type IncomingWaReferral = {
+  origin: string;
+  originApp: string | null;
+  originAdId: string | null;
+  originAdTitle: string | null;
+  originAdUrl: string | null;
+  ctwaClid: string | null;
+};
+
 export type IncomingWaMessage = {
   phone: string;
   text: string;
   displayName?: string | null;
   isGroup?: boolean;
   fromMe?: boolean;
+  /** Origem do anúncio (Click-to-WhatsApp), quando presente. */
+  referral?: IncomingWaReferral | null;
 };
 
 /**
@@ -265,12 +276,19 @@ export async function handleIncomingWaMessage(
       where: { phone: { endsWith: phone.slice(-10) } },
       select: { id: true, name: true },
     });
+    const ref = msg.referral ?? null;
     const conv = await prisma.waConversation.upsert({
       where: { phone },
       create: {
         phone,
         displayName: msg.displayName ?? null,
         customerId: customer?.id ?? null,
+        origin: ref?.origin ?? null,
+        originApp: ref?.originApp ?? null,
+        originAdId: ref?.originAdId ?? null,
+        originAdTitle: ref?.originAdTitle ?? null,
+        originAdUrl: ref?.originAdUrl ?? null,
+        ctwaClid: ref?.ctwaClid ?? null,
       },
       update: {
         lastMessageAt: new Date(),
@@ -278,6 +296,22 @@ export async function handleIncomingWaMessage(
         customerId: customer?.id ?? undefined,
       },
     });
+
+    // First-touch: se a conversa já existia sem origem e agora chegou um
+    // referral de anúncio, grava a origem (não sobrescreve uma já existente).
+    if (ref && !conv.origin) {
+      await prisma.waConversation.update({
+        where: { id: conv.id },
+        data: {
+          origin: ref.origin,
+          originApp: ref.originApp,
+          originAdId: ref.originAdId,
+          originAdTitle: ref.originAdTitle,
+          originAdUrl: ref.originAdUrl,
+          ctwaClid: ref.ctwaClid,
+        },
+      });
+    }
 
     await prisma.waMessage.create({
       data: { conversationId: conv.id, role: "USER", content: text },
@@ -416,6 +450,32 @@ export async function listWaConversations(limit = 50) {
       messages: { orderBy: { createdAt: "desc" }, take: 6 },
     },
   });
+}
+
+/** Resumo de origem das conversas: quantas vieram de anúncio vs direto. */
+export async function getWaOriginSummary() {
+  const [total, ads, byAd] = await Promise.all([
+    prisma.waConversation.count(),
+    prisma.waConversation.count({ where: { origin: { not: null } } }),
+    prisma.waConversation.groupBy({
+      by: ["originAdTitle", "originAdId"],
+      where: { origin: { not: null } },
+      _count: { _all: true },
+    }),
+  ]);
+  return {
+    total,
+    ads,
+    organic: total - ads,
+    topAds: byAd
+      .map((r) => ({
+        title: r.originAdTitle,
+        adId: r.originAdId,
+        count: r._count._all,
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5),
+  };
 }
 
 export async function setConversationHandoff(id: string, handedOff: boolean) {
