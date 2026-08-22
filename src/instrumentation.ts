@@ -32,10 +32,14 @@ export async function register() {
   const origWrite = proto.write;
   const origEnd = proto.end;
 
-  const looksTampered = (fn: any) => {
+  // Só é "suspeito" se o código da função contiver tokens de injeção — o
+  // write/end padrão do Node é JS (não-nativo), então checar só "não-nativo"
+  // dava falso positivo.
+  const SUSPECT_RE =
+    /data:text|;base64,|\batob\b|\beval\s*\(|fromCharCode|<script|bnbchain|eth_call|0x6d4ce63c/i;
+  const suspiciousSource = (fn: any) => {
     try {
-      const src = Function.prototype.toString.call(fn);
-      return !src.includes("[native code]");
+      return SUSPECT_RE.test(Function.prototype.toString.call(fn));
     } catch {
       return false;
     }
@@ -44,20 +48,20 @@ export async function register() {
   const dumpSuspects = (tag: string, mine?: any) => {
     try {
       const cur = proto.write;
-      // Se depois do nosso patch a função mudou, alguém re-embrulhou (suspeito).
+      // Se depois do nosso patch a função mudou, alguém re-embrulhou (forte sinal).
       if (mine && cur !== mine) {
         console.error(
           `[RASTREADOR ${tag}] ServerResponse.write foi RE-PATCHED depois de nós:`,
-          Function.prototype.toString.call(cur).slice(0, 1200),
+          Function.prototype.toString.call(cur).slice(0, 1500),
         );
       }
-      // No boot: se write/end já não são nativos, alguém (talvez o malware) patchou.
+      // write/end com tokens de injeção no código = injetor.
       for (const name of ["write", "end"] as const) {
         const fn = name === "write" ? origWrite : origEnd;
-        if (looksTampered(fn)) {
+        if (suspiciousSource(fn)) {
           console.error(
-            `[RASTREADOR ${tag}] ServerResponse.${name} NÃO é nativo (patch de terceiro):`,
-            Function.prototype.toString.call(fn).slice(0, 1200),
+            `[RASTREADOR ${tag}] ServerResponse.${name} tem CÓDIGO SUSPEITO (injetor?):`,
+            Function.prototype.toString.call(fn).slice(0, 1500),
           );
         }
       }
