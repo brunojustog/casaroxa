@@ -108,6 +108,49 @@ export async function listOpenRaffles() {
   });
 }
 
+/**
+ * Lista pública de sorteios pra página /sorteios: o(s) aberto(s) + os já
+ * realizados (com ganhador), do mais recente pro mais antigo. Ignora
+ * rascunhos/cancelados/testes.
+ */
+export async function listRafflesPublic() {
+  return prisma.raffle.findMany({
+    where: {
+      status: {
+        in: [RaffleStatus.OPEN, RaffleStatus.CLOSED, RaffleStatus.DRAWN],
+      },
+    },
+    orderBy: { drawAt: "desc" }, // aberto (sorteio futuro) primeiro, depois passados
+    select: {
+      id: true,
+      name: true,
+      status: true,
+      imageUrl: true,
+      opensAt: true,
+      closesAt: true,
+      drawAt: true,
+      drawnAt: true,
+      ticketPriceCents: true,
+      appOnly: true,
+      _count: { select: { entries: { where: { confirmed: true } } } },
+      prizes: {
+        orderBy: { position: "asc" },
+        select: {
+          position: true,
+          description: true,
+          drawnAt: true,
+          winnerEntry: {
+            select: {
+              number: true,
+              customer: { select: { name: true } },
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
 export async function getRaffleForPublic(id: string) {
   return prisma.raffle.findFirst({
     where: { id },
