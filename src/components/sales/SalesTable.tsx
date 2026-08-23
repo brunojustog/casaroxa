@@ -60,6 +60,7 @@ export function SalesTable({ rows }: { rows: SalesTableRow[] }) {
           <TH className="text-center">Itens</TH>
           <TH className="text-right">Bruto</TH>
           <TH className="text-right">Líquido</TH>
+          <TH>Pagamento</TH>
           <TH>Status</TH>
           <TH className="w-10"> </TH>
         </TR>
@@ -88,6 +89,24 @@ export function SalesTable({ rows }: { rows: SalesTableRow[] }) {
                 {formatBRL(s.liquido)}
               </TD>
               <TD>
+                {s.payments.length === 0 ? (
+                  <span className="text-xs text-slate-400">—</span>
+                ) : (
+                  <span className="flex flex-wrap gap-1">
+                    {Array.from(new Set(s.payments.map((p) => p.label))).map(
+                      (label) => (
+                        <span
+                          key={label}
+                          className="inline-block whitespace-nowrap rounded bg-roxa-50 px-1.5 py-0.5 text-[11px] font-medium text-roxa-700"
+                        >
+                          {label}
+                        </span>
+                      ),
+                    )}
+                  </span>
+                )}
+              </TD>
+              <TD>
                 <Badge tone={s.tone}>{s.statusLabel}</Badge>
               </TD>
               <TD onClick={(e) => e.stopPropagation()}>
@@ -98,7 +117,7 @@ export function SalesTable({ rows }: { rows: SalesTableRow[] }) {
             </TR>,
             isOpen ? (
               <TR key={`${s.id}-detail`} className="bg-slate-50/70">
-                <TD colSpan={10} className="px-6 py-3">
+                <TD colSpan={11} className="px-6 py-3">
                   {s.items.length === 0 ? (
                     <p className="text-xs text-slate-500">Venda sem itens.</p>
                   ) : (
