@@ -2,3 +2,6 @@
 Dockerfile text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+# lockfile como bytes literais → sha256 determinístico em blob/checkout/archive
+# (build-once/deploy-same: o artefato precisa de um único sha canônico do lock)
+package-lock.json -text
