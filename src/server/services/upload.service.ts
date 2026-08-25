@@ -66,7 +66,10 @@ export async function saveUploadedImage(file: File): Promise<UploadedImage> {
   // Processa: rotaciona conforme EXIF, redimensiona dentro de 1200x1200,
   // converte pra WebP. Resultado típico: 50-300 KB.
   let processed: Buffer;
-  let metadata: sharp.OutputInfo;
+  // sharp 0.35 mudou o export de tipos (não dá mais pra usar `sharp.OutputInfo`
+  // via import default). Só width/height são usados → tipo estrutural mínimo,
+  // compatível com sharp 0.34 e 0.35.
+  let metadata: { width: number; height: number };
   try {
     const result = await sharp(buffer)
       .rotate() // respeita orientação EXIF
