@@ -1,0 +1,24 @@
+# Staging ISOLADO — nunca aponta pro banco/serviços de produção.
+# Porta 5544 (dev usa 5432, outro projeto usa 5433) · volume e DB próprios.
+# Sobe com:  docker compose -f docker-compose.staging.yml up -d
+services:
+  postgres-staging:
+    image: postgres:16-alpine
+    container_name: casa-roxa-staging-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: staging
+      POSTGRES_PASSWORD: staging
+      POSTGRES_DB: casa_roxa_staging
+    ports:
+      - "5544:5432"
+    volumes:
+      - casa_roxa_staging_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U staging -d casa_roxa_staging"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  casa_roxa_staging_pgdata:
