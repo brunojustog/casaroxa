@@ -75,3 +75,53 @@ Asaas → WhatsApp/WuzAPI → Anthropic → ASAAS_WEBHOOK_TOKEN → CRON_TOKEN �
 - Trocar **um de cada vez**, verificando antes do próximo.
 - Invalidar o antigo **só depois** de confirmar o novo funcionando.
 - Registrar data/hora de cada rotação (sem o valor) para trilha de auditoria.
+
+---
+
+## Passo a passo operacional (PREPARADO — NÃO executar ainda)
+> Executar só com o OK do Bruno, **um segredo por vez**, com **health check depois de cada troca**.
+> Recarregar env = `cd /opt/casaroxa && docker compose up -d app` (recria o app com o novo `app.env`).
+
+### Health check padrão (rodar após CADA rotação)
+```bash
+docker ps --filter name=casaroxa-app --format '{{.Status}}'                 # Up
+docker logs --tail=20 casaroxa-app-1 2>&1 | grep -E "Ready|FAXINEIRO|error" # Ready + faxineiro, sem erro
+curl -s -o /dev/null -w '%{http_code}\n' https://gestao.casaroxa.com.br/login   # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://casaroxa.com.br/               # 200
+```
++ o teste específico do serviço rotacionado (ver cada item abaixo). Se qualquer um falhar → reverter a var no `app.env` e `up -d app`.
+
+### Ordem e teste específico
+1. **Asaas** → gerar nova key no painel → `app.env` → `up -d app` → health + criar 1 cobrança sandbox → **revogar antiga**.
+2. **WhatsApp/WuzAPI** → rotacionar token/instância → `app.env` → `up -d app` → health + enviar 1 msg de teste → invalidar antigo.
+3. **Anthropic** → nova key no console → `app.env` → `up -d app` → health + 1 msg no `/assistente` → **revogar antiga** + reforçar limite de gasto.
+4. **ASAAS_WEBHOOK_TOKEN** (dois lados) → novo token no painel Asaas **e** no `app.env` → `up -d app` → health + evento sandbox aceito / POST sem token 401.
+5. **CRON_TOKEN** (dois lados) → novo no `app.env` **e** no agendador que chama `/api/cron/*` → `up -d app` → health + 1 chamada de cron autenticada 200 / sem token 401/503.
+
+### 6. PostgreSQL — via NOVA ROLE (preferido; hoje a app usa o superuser `postgres`)
+> Melhora a segurança: a app deixa de usar superuser. **Sem valores no doc.**
+```sql
+-- no casaroxa-postgres-1 (psql -U postgres -d casa_roxa):
+CREATE ROLE casaroxa_app LOGIN PASSWORD '<NOVO>';                 -- nova credencial
+GRANT CONNECT ON DATABASE casa_roxa TO casaroxa_app;
+GRANT USAGE, CREATE ON SCHEMA public TO casaroxa_app;
+GRANT ALL PRIVILEGES ON ALL TABLES    IN SCHEMA public TO casaroxa_app;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO casaroxa_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES    TO casaroxa_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO casaroxa_app;
+```
+Depois:
+1. Atualizar `DATABASE_URL` no `app.env` para a **nova role** → `up -d app`.
+2. **Validar:** app conecta (`Ready`), migrate/queries ok, health check verde, `prisma migrate status` ok.
+3. Só então **revogar/derrubar** a credencial antiga (ou trocar a senha do `postgres` e removê-lo do `DATABASE_URL`). Atualizar backups/scripts que usavam a credencial antiga.
+> Fazer numa janela curta e coordenada (app perde o banco se os lados divergirem).
+
+### 7. AUTH_SECRET — POR ÚLTIMO
+> **Invalida TODAS as sessões** — todos re-logam. Fazer fora do pico.
+```bash
+openssl rand -base64 32     # gerar novo (não exibir/registrar o valor)
+```
+→ substituir `AUTH_SECRET` no `app.env` → `up -d app` → health + **login novo funciona** + sessão antiga rejeitada.
+
+### Trilha de auditoria (registrar por rotação, SEM o valor)
+`data/hora | segredo | provedor | resultado do health check | antigo revogado (s/n)`

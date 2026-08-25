@@ -93,6 +93,7 @@ A imagem em execução (`casa-roxa-gestao:vendas-pgto`, imageID `sha256:36312699
 - **AUTH-06** · Least-privilege: OPERADOR pode `toggleCardapio`, `emitNfce`, **hard-delete de cliente** (`settings.ts:23`, `fiscal.ts:24`, `customers.ts:73` — só `requireAuth`). Decisão de negócio + preferir soft-delete.
 - **AUTH-07** · Senha fraca (`min(8)`, sem complexidade/hibp).
 - **AUTH-08** · Host-routing incompleto: `caixa`,`cozinha`,`fiscal`,`metricas`,`pdv`,`atendente` fora de `ADMIN_PREFIXES`; `noindex` só no admin host. Superfície/indexação (protegido por login). **Correção:** default-deny (tudo não-público = admin).
+- **AUTH-09** · `AUTH_URL` interno vazando (`/api/auth/providers` retorna `signinUrl`/`callbackUrl` com `https://0.0.0.0:3000/...` em vez do domínio público). Observado no deploy 2026-08-25 (não é regressão — pré-existente). Login pela origem do navegador funciona; impacto é cosmético/limpeza de metadados de auth. **Correção (depois):** setar `AUTH_URL`/`NEXTAUTH_URL` para `https://gestao.casaroxa.com.br` no `app.env`. **Prioridade baixa/média. NÃO corrigir agora.**
 - **PAY-06** · OTP com `Math.random()` (`otp.service.ts:31-37`) — trocar por `crypto.randomInt`. Mitigado por bcrypt+5 tentativas+TTL.
 - **PAY-08** · `referral/set-cookie` é oráculo de existência de Customer — resposta genérica.
 - **AI-06** · Anti-loop do WhatsApp depende só de `fromMe` (parser tolerante). Ignorar também self-phone.
@@ -101,8 +102,8 @@ A imagem em execução (`casa-roxa-gestao:vendas-pgto`, imageID `sha256:36312699
 
 ---
 
-# SUPPLY-01 · P0-candidato · Incidente EtherHiding — raiz não identificada · OPEN
-Ver `03-SUPPLY-CHAIN-INCIDENT.md`. Estado: contido (faxineiro + vigia), mas **origem do injetor runtime não localizada** (fileless/obfuscado). Fase 0 em andamento.
+# SUPPLY-01 · P0-candidato · Incidente EtherHiding — raiz não identificada · MITIGATED / UNDER OBSERVATION
+Ver `03-SUPPLY-CHAIN-INCIDENT.md`. Estado: **build limpo (deps auditadas + lock limpo + proveniência) no ar em produção desde 2026-08-25T19:34:30Z** (imagem `release-20260825-322e573`, deps sem CVE, `.next`/`node_modules`/resposta pública sem assinatura do injetor). Contido por faxineiro + vigia. **A raiz do injetor runtime continua NÃO localizada (fileless/obfuscado) — NÃO marcar FIXED.** Critério de cura: **N dias sem detecção do rastreador**. Qualquer nova detecção → protocolo P0 de preservação (HTML cru, timestamp, stack, logs, `require.cache`, container, Image ID, commit, lock hash) ANTES de qualquer limpeza/rollback.
 
 ---
 
