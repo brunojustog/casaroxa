@@ -625,53 +625,91 @@ async function computeIngredientConsumption(
   return consumption;
 }
 
+/**
+ * Abstração ÚNICA e IDEMPOTENTE de conclusão de venda (balcão e online).
+ *
+ * Roda SEMPRE dentro de uma transação (recebe o `tx`). NÃO faz I/O externo
+ * (WhatsApp/push) — isso é responsabilidade de quem chama, FORA da transação.
+ *
+ * Comportamento explícito:
+ *  - **status**: claim atômico ABERTA→CONCLUIDA via `updateMany` condicional
+ *    (DATA-001/006). Só um concorrente vence; o perdedor não repete efeitos.
+ *  - **closedById**: opcional — balcão passa o operador; online passa `null`.
+ *  - **estoque**: baixa SAIDA por ingrediente (só o vencedor do claim).
+ *  - **totais**: `recomputeSaleTotals`.
+ *  - **fidelidade**: `applyEarnForSale` (idempotente por saleId).
+ *  - **idempotente**: se a venda não está mais ABERTA, retorna `concluded:false`
+ *    sem repetir nada (chamada dupla/concorrente é segura).
+ *
+ * Retorna `{ concluded, closed, loyalty }`. `loyalty.redeemedCouponCode` sinaliza
+ * ao chamador que deve notificar o resgate (fora da transação).
+ */
+export async function concludeSaleCore(
+  tx: Prisma.TransactionClient,
+  saleId: string,
+  opts: { byUserId?: string | null } = {},
+): Promise<{
+  concluded: boolean;
+  closed: Awaited<ReturnType<typeof tx.sale.findUniqueOrThrow>>;
+  loyalty: Awaited<ReturnType<typeof applyEarnForSale>> | null;
+}> {
+  const sale = await tx.sale.findUnique({
+    where: { id: saleId },
+    include: { _count: { select: { items: true } } },
+  });
+  if (!sale) throw new BusinessError("Venda não encontrada.");
+  if (sale.status !== SaleStatus.ABERTA) {
+    // Idempotente: já concluída/cancelada → não repete efeitos.
+    return { concluded: false, closed: sale, loyalty: null };
+  }
+  if (sale._count.items === 0) {
+    throw new BusinessError("Adicione ao menos 1 item antes de concluir.");
+  }
+
+  // DATA-001/006: reivindica a transição de forma atômica. Sob corrida, só um
+  // UPDATE casa `status=ABERTA` (count 1); os demais recebem count 0 e saem
+  // sem baixar estoque nem creditar fidelidade.
+  const claim = await tx.sale.updateMany({
+    where: { id: saleId, status: SaleStatus.ABERTA },
+    data: {
+      status: SaleStatus.CONCLUIDA,
+      closedAt: new Date(),
+      closedById: opts.byUserId ?? null,
+    },
+  });
+  if (claim.count === 0) {
+    const current = await tx.sale.findUniqueOrThrow({ where: { id: saleId } });
+    return { concluded: false, closed: current, loyalty: null };
+  }
+
+  // Vencedor do claim: baixa estoque + recomputa totais + fidelidade.
+  const consumption = await computeIngredientConsumption(tx, saleId);
+  for (const [ingredientId, qty] of consumption.entries()) {
+    const qtyDecimal = toDecimal(qty);
+    if (qtyDecimal.lte(0)) continue;
+    await tx.stockMovement.create({
+      data: {
+        ingredientId,
+        type: StockMovementType.SAIDA,
+        quantity: qtyDecimal.toFixed(4),
+        referenceType: REFERENCE_TYPE_SALE,
+        referenceId: saleId,
+        userId: opts.byUserId ?? null,
+      },
+    });
+  }
+  await recomputeSaleTotals(tx, saleId);
+  const loyaltyResult = await applyEarnForSale(tx, saleId);
+  const closed = await tx.sale.findUniqueOrThrow({ where: { id: saleId } });
+  return { concluded: true, closed, loyalty: loyaltyResult };
+}
+
 export async function concludeSale(saleId: string, userId: string) {
   // Roda a transação primeiro (atômica) e depois dispara o WhatsApp fora —
   // I/O externo nunca dentro de transação, pra não prender locks.
-  const { closed, loyalty } = await prisma.$transaction(async (tx) => {
-    const sale = await tx.sale.findUnique({
-      where: { id: saleId },
-      include: { _count: { select: { items: true } } },
-    });
-    if (!sale) throw new BusinessError("Venda não encontrada.");
-    if (sale.status !== SaleStatus.ABERTA) {
-      throw new BusinessError("Apenas vendas em aberto podem ser concluídas.");
-    }
-    if (sale._count.items === 0) {
-      throw new BusinessError("Adicione ao menos 1 item antes de concluir.");
-    }
-
-    const consumption = await computeIngredientConsumption(tx, saleId);
-    for (const [ingredientId, qty] of consumption.entries()) {
-      const qtyDecimal = toDecimal(qty);
-      if (qtyDecimal.lte(0)) continue;
-      await tx.stockMovement.create({
-        data: {
-          ingredientId,
-          type: StockMovementType.SAIDA,
-          quantity: qtyDecimal.toFixed(4),
-          referenceType: REFERENCE_TYPE_SALE,
-          referenceId: saleId,
-          userId,
-        },
-      });
-    }
-
-    await recomputeSaleTotals(tx, saleId);
-    const closedSale = await tx.sale.update({
-      where: { id: saleId },
-      data: {
-        status: SaleStatus.CONCLUIDA,
-        closedAt: new Date(),
-        closedById: userId,
-      },
-    });
-    // Cartão fidelidade: dispara EARN (e resgate automático se atingir
-    // o limiar). Idempotente — se a venda já foi creditada antes,
-    // a função detecta e ignora.
-    const loyaltyResult = await applyEarnForSale(tx, saleId);
-    return { closed: closedSale, loyalty: loyaltyResult };
-  });
+  const { closed, loyalty } = await prisma.$transaction((tx) =>
+    concludeSaleCore(tx, saleId, { byUserId: userId }),
+  );
 
   // Se gerou cupom de resgate fidelidade e a config ligada, avisa cliente.
   if (loyalty?.redeemedCouponCode && closed.customerId) {

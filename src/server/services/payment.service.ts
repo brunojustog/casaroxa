@@ -41,6 +41,7 @@ import {
   confirmRaffleEntriesFromPayment,
   releasePendingRaffleEntries,
 } from "./raffle.service";
+import { concludeSaleCore } from "./sales.service";
 import { isValidCpfOrCnpj } from "@/lib/cpf-cnpj";
 
 /** Erro vindo do Asaas significa que o CPF/CNPJ é ruim de verdade. */
@@ -752,48 +753,92 @@ export async function handlePaymentWebhook(payload: {
     return { processed: false, reason: "Payload sem payment.id" };
   }
 
-  const local = await prisma.onlinePayment.findUnique({
-    where: { asaasPaymentId },
-    include: {
-      sale: { include: { customer: true } },
-      raffleEntries: { select: { id: true, confirmed: true } },
-      orderRequest: { select: { id: true, number: true, customerName: true, customerPhone: true } },
-    },
-  });
-  if (!local) {
-    return { processed: false, reason: "Payment não encontrado localmente" };
-  }
-
   const newStatus = mapAsaasStatus(payload.payment?.status ?? "");
-  const wasReceived =
-    local.status === "RECEIVED" || local.status === "CONFIRMED";
-  const isReceivedNow =
-    (newStatus === "RECEIVED" || newStatus === "CONFIRMED") && !wasReceived;
-  const isExpiredNow =
-    (newStatus === "OVERDUE" || newStatus === "CANCELLED") &&
-    local.status !== "OVERDUE" &&
-    local.status !== "CANCELLED";
+  const isReceivedStatus = newStatus === "RECEIVED" || newStatus === "CONFIRMED";
+  const isExpiredStatus = newStatus === "OVERDUE" || newStatus === "CANCELLED";
 
-  await prisma.onlinePayment.update({
-    where: { id: local.id },
-    data: {
-      status: newStatus,
-      paidAt: isReceivedNow ? new Date() : local.paidAt,
-      lastEventRaw: payload as unknown as Prisma.InputJsonValue,
-    },
-  });
+  // Transação: reivindica o recebimento de forma atômica (DATA-006) e conclui a
+  // venda pela abstração única (DATA-007). Sem I/O externo aqui dentro.
+  const outcome = await prisma.$transaction(async (tx) => {
+    const local = await tx.onlinePayment.findUnique({
+      where: { asaasPaymentId },
+      include: {
+        sale: { include: { customer: true } },
+        raffleEntries: { select: { id: true, confirmed: true } },
+        orderRequest: {
+          select: { id: true, number: true, customerName: true, customerPhone: true },
+        },
+      },
+    });
+    if (!local) {
+      return { processed: false as const, reason: "Payment não encontrado localmente" };
+    }
 
-  if (isReceivedNow) {
-    if (local.sale) {
-      if (local.sale.status === SaleStatus.ABERTA) {
-        await prisma.sale.update({
-          where: { id: local.sale.id },
-          data: {
-            status: SaleStatus.CONCLUIDA,
-            closedAt: new Date(),
-          },
+    // DATA-006: só o PRIMEIRO webhook (sequencial ou concorrente) casa a
+    // transição para recebido. Duplicatas → count 0 → isReceivedNow false.
+    let isReceivedNow = false;
+    if (isReceivedStatus) {
+      const claim = await tx.onlinePayment.updateMany({
+        where: { id: local.id, status: { notIn: ["RECEIVED", "CONFIRMED"] } },
+        data: {
+          status: newStatus,
+          paidAt: new Date(),
+          lastEventRaw: payload as unknown as Prisma.InputJsonValue,
+        },
+      });
+      isReceivedNow = claim.count === 1;
+      if (!isReceivedNow) {
+        await tx.onlinePayment.update({
+          where: { id: local.id },
+          data: { lastEventRaw: payload as unknown as Prisma.InputJsonValue },
         });
       }
+    } else {
+      await tx.onlinePayment.update({
+        where: { id: local.id },
+        data: {
+          status: newStatus,
+          lastEventRaw: payload as unknown as Prisma.InputJsonValue,
+        },
+      });
+    }
+
+    const isExpiredNow =
+      isExpiredStatus &&
+      local.status !== "OVERDUE" &&
+      local.status !== "CANCELLED";
+
+    // Conclusão da venda online pela MESMA abstração do balcão (baixa estoque +
+    // fidelidade + totais). closedById = null (não há operador). Idempotente.
+    let concludeLoyalty:
+      | Awaited<ReturnType<typeof concludeSaleCore>>["loyalty"]
+      | null = null;
+    if (isReceivedNow && local.sale) {
+      const core = await concludeSaleCore(tx, local.sale.id, {});
+      concludeLoyalty = core.loyalty;
+    } else if (isReceivedNow && local.orderRequest) {
+      await tx.orderRequest.update({
+        where: { id: local.orderRequest.id },
+        data: { depositPaidAt: new Date() },
+      });
+    }
+
+    return {
+      processed: true as const,
+      isReceivedNow,
+      isExpiredNow,
+      local,
+      concludeLoyalty,
+    };
+  });
+
+  if (!outcome.processed) return outcome;
+
+  // ---- I/O externo e efeitos não-transacionais, FORA da transação ----
+  const { local, isReceivedNow, isExpiredNow, concludeLoyalty } = outcome;
+  if (isReceivedNow) {
+    if (local.sale) {
+      // PAYMENT_RECEIVED — responsabilidade do fluxo de pagamento.
       if (local.sale.customer?.phone) {
         sendText({
           phone: local.sale.customer.phone,
@@ -804,15 +849,24 @@ export async function handlePaymentWebhook(payload: {
           saleId: local.sale.id,
         }).catch((e) => console.error("[payment-webhook] whatsapp:", e));
       }
+      // Paridade com o balcão: resgate de fidelidade gerado na conclusão.
+      if (
+        concludeLoyalty?.redeemedCouponCode &&
+        local.sale.customerId &&
+        local.sale.customer?.phone
+      ) {
+        sendText({
+          phone: local.sale.customer.phone,
+          message: `🎉 Você atingiu 100 pontos no cartão fidelidade da Casa Roxa e ganhou um cupom de R$ 10: *${concludeLoyalty.redeemedCouponCode}* (válido por 30 dias).`,
+          event: "LOYALTY_REDEEM",
+          toggleField: "whatsappNotifyLoyaltyRedeem",
+          customerId: local.sale.customerId,
+          saleId: local.sale.id,
+        }).catch((e) => console.error("[payment-webhook] whatsapp loyalty:", e));
+      }
     } else if (local.raffleId && local.raffleEntries.length > 0) {
       await confirmRaffleEntriesFromPayment(local.id);
     } else if (local.orderRequest) {
-      // Marca sinal como pago
-      await prisma.orderRequest.update({
-        where: { id: local.orderRequest.id },
-        data: { depositPaidAt: new Date() },
-      });
-      // Notifica o cliente
       sendText({
         phone: local.orderRequest.customerPhone,
         message: `✅ *Sinal recebido!*\n\nObrigado, ${local.orderRequest.customerName.split(/\s+/)[0]}! Confirmamos o sinal da encomenda ER-${local.orderRequest.number}. Já estamos planejando a produção.`,
