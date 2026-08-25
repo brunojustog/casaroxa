@@ -148,6 +148,19 @@ export async function confirmPurchase(id: string, userId?: string) {
   }
 
   return prisma.$transaction(async (tx) => {
+    // DATA-002: reivindica a transição RASCUNHO→CONFIRMADA de forma atômica
+    // ANTES de qualquer movimento. Duas confirmações concorrentes: só uma casa
+    // (a outra recebe count 0) → evita ENTRADA de estoque em dobro.
+    const claim = await tx.purchase.updateMany({
+      where: { id: purchase.id, status: "RASCUNHO" },
+      data: { status: "CONFIRMADA", confirmedAt: new Date() },
+    });
+    if (claim.count === 0) {
+      throw new BusinessError(
+        "Compra já foi confirmada ou não está mais em rascunho.",
+      );
+    }
+
     // 1. Para cada item, cria StockMovement ENTRADA
     for (const item of purchase.items) {
       await tx.stockMovement.create({
@@ -198,15 +211,7 @@ export async function confirmPurchase(id: string, userId?: string) {
       }
     }
 
-    // 3. Marca compra como confirmada
-    await tx.purchase.update({
-      where: { id: purchase.id },
-      data: {
-        status: "CONFIRMADA",
-        confirmedAt: new Date(),
-      },
-    });
-
+    // (status já foi reivindicado atomicamente no início da transação)
     return purchase.id;
   });
 }
