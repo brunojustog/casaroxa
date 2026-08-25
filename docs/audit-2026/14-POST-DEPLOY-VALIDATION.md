@@ -29,16 +29,18 @@ Pagamento: `OnlinePayment=cmt93zti4000sphi5be25htbt` · `asaasPaymentId=pay_02p7
 | `closedById` | **nulo** — esperado para online (sem operador) ✅ |
 | **DATA-007 · estoque** | `StockMovement` (`referenceType=SALE`) e quantidades **corresponderam exatamente ao modelo de estoque esperado para os itens, sem duplicidade** (item: Bolacha Leite Ninho c/ Goiaba 150g, 1 un → 1 baixa coerente). Antes do fix, venda online paga **não** baixava estoque. |
 | **DATA-007 · fidelidade** | **1 EARN** (9 pontos), cliente vinculado. Antes do fix, online **não** creditava fidelidade. |
-| **DATA-006 · webhook** | **exatamente 1** OnlinePayment para a venda; **1** baixa e **1** EARN → webhook processado **uma única vez**, sem duplicação concorrente. |
+| **DATA-006 · webhook (operação normal)** | **exatamente 1** OnlinePayment para a venda; **1** baixa e **1** EARN → webhook processado **uma única vez, sem duplicidade**. Isto confirma o **funcionamento normal em produção**. A **resistência à concorrência** (webhooks simultâneos) foi comprovada pelo **teste concorrente em staging** (`data-006-webhook-concurrent.test.ts`) — **não** provocamos concorrência artificial em produção. |
 | Erros nos logs | Nenhum |
 
-**Conclusão:** a venda online concluiu uma única vez pelo caminho unificado (`concludeSaleCore`), com baixa de estoque coerente com o modelo esperado e crédito de fidelidade únicos, e o webhook foi processado 1×. **DATA-006 e DATA-007: PASS em produção.**
+**Conclusão:** a venda online concluiu uma única vez pelo caminho unificado (`concludeSaleCore`), com baixa de estoque coerente com o modelo esperado e crédito de fidelidade únicos. **DATA-007: validação produtiva completa (PASS).** **DATA-006: operação normal em produção confirmada sem duplicidade** (resistência à corrida validada em staging).
 
 ---
 
 ## Resumo
-| Finding | Validação produtiva | Venda |
+| Finding | Validação | Onde |
 |---|---|---|
-| DATA-001 | **PASS** (balcão) | #103 |
-| DATA-006 | **PASS** (webhook idempotente) | #104 |
-| DATA-007 | **PASS** (online baixa estoque + fidelidade) | #104 |
+| DATA-001 | **PASS** — balcão, conclusão atômica sem baixa dupla | produção (venda #103) |
+| DATA-007 | **PASS** — online baixa estoque + fidelidade (caminho unificado) | produção (venda #104) |
+| DATA-006 | **Operação normal confirmada sem duplicidade** em produção (#104); **resistência à concorrência** validada em **staging** (teste concorrente) | prod #104 + staging |
+
+> **LOTE 1 encerrado operacionalmente** (DATA-001..007): correções no ar em produção, migração aplicada, e validação produtiva das rotas críticas (balcão + online) concluída. DATA-002/003/004/005 continuam cobertos pelos testes de integração verdes no gate de release.
