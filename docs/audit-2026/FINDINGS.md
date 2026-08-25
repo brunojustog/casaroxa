@@ -1,0 +1,143 @@
+# FINDINGS — Auditoria Casa Roxa Gestão (2026)
+
+> Registro-mestre. Status: OPEN | MITIGATED | FIXED | ACCEPTED RISK | NEEDS BUSINESS DECISION.
+> **Fase: DESCOBERTA** — nenhum código de produção alterado (por metodologia). Findings baseados em leitura de código com `arquivo:linha`; testes dinâmicos aguardam ambiente de staging (ver ENV-001).
+
+## Contagem por severidade (parcial — investigador de dados/concorrência ainda rodando)
+| Sev | IDs |
+|---|---|
+| **P0** | nenhum **confirmado** ainda. Candidato: SUPPLY-01 (vírus EtherHiding, raiz não identificada) — investigação Fase 0 aberta (ver `03-SUPPLY-CHAIN-INCIDENT.md`). |
+| **P1** | AUTH-01 (sem rate-limit no login) · PAY-02 (sem rate-limit → card-testing/OTP-bombing) · AI-01 (tools destrutivas sem ADMIN) · AI-02 (prompt injection → ação destrutiva) · **SUPPLY-05 (lock do git ≠ lock do build; o commitado é o envenenado)** · **SUPPLY-04 (13 CVEs conhecidas nas deps — 4 críticas)** |
+| **P2** | **PAY-01 (webhook Asaas — REBAIXADO: token PRESENTE em prod, não é fail-open agora; falta fail-closed defensivo)** · AUTH-02 (sessão irrevogável 30d) · AUTH-03 (open redirect) · PAY-03 (IDOR escrita — sobrescreve CPF alheio) · PAY-04 (IDOR leitura — PII/pedido) · INFRA-01 (CRON_TOKEN em query) · AI-03 (webhook WA replay/spoof) · AI-04 (aprovação humana desconectada) · AI-05 (sem teto de custo IA) · SUPPLY-02 (xlsx de CDN não-npm) · **SUPPLY-03 (build sem proveniência/commit)** |
+| **P3** | AUTH-05 (enum por timing) · AUTH-06 (OPERADOR faz NFC-e/deleta cliente/fecha loja) · AUTH-07 (senha fraca) · AUTH-08 (host-routing incompleto) · PAY-06 (OTP com Math.random) · PAY-08 (oráculo de referral) · AI-06 (anti-loop frágil) · AI-07 (vazamento de conversas entre operadores) · ENV-01 (sem staging) |
+
+## 🔬 Reproduzidos por teste em staging (falham primeiro — ver `12-REGRESSION-MATRIX.md`)
+DATA-001, DATA-002, DATA-003, DATA-004 (corrigido só em staging), DATA-005, DATA-006 (só concorrente; sequencial é idempotente), DATA-007 e AI-01 estão **reproduzidos** por teste de integração contra Postgres real (`tests/integration/`, `npm run test:integration`). Nenhuma correção em produção. Proposta de remediação atômica em `09-LOTE1-PROPOSAL.md`. Mapa de domínio do `concludeSale` em `07-CONCLUDESALE-SIDE-EFFECTS.md`. Clean-room em `08-CLEANROOM-PRELIMINARY.md`.
+
+## ✅ Verificado e CORRETO (ceticamente confirmado — reduz risco)
+- **Manipulação de preço pelo cliente: BLOQUEADA.** O total é 100% reconstruído no servidor (`public-order.service.ts:40-186`) a partir de `Product/Combo.salePrice`/`ComboAddon.priceDelta` do banco; cliente só manda `id`+`quantity`+seleção. Cupom aplicado na mesma transação. Cobrança Asaas usa `sale.totalRevenue` (server-side). **Não há P0 de manipulação de valor.**
+- **Idempotência do webhook de pagamento: CORRETA.** `handlePaymentWebhook` (`payment.service.ts:768-771`) tem guarda `wasReceived`/`isReceivedNow` → evento duplicado de PAYMENT_CONFIRMED é no-op (não conclui a venda 2x). Associação `payment→sale` por `asaasPaymentId` único.
+- **Escalonamento OPERADOR→ADMIN por action direta: BLOQUEADO.** Todas as ~30 actions admin de mutação têm `requireRole("ADMIN")` (verificado arquivo a arquivo). `role` vem do JWT assinado (não spoofável sem `AUTH_SECRET`).
+- **Host spoofing NÃO concede acesso admin** — o gate é o cookie JWT, não o host (`AUTH-08` é só superfície/indexação).
+- **Dados de cartão nunca são persistidos nem logados** (`payment.service.ts:712-714`). Cartão transparente via Asaas.
+- **Atendente do WhatsApp não expõe tool alguma ao cliente** — mensagem de cliente não invoca tool privilegiada pelo WhatsApp.
+- **`AUTH_SECRET` e `.env` NÃO estão no git** (`.gitignore` ok).
+
+---
+
+# P1 — Alto
+
+### AUTH-01 · Security · Sem rate-limit no login → brute force / credential stuffing · OPEN
+`src/app/(auth)/login/LoginForm.tsx:29` + `src/server/auth.ts:35-56`. `authorize()` sem limite de tentativas, lockout, captcha ou backoff (`grep rateLimit` vazio). Painel admin exposto em `gestao.casaroxa.com.br`. **Agravado por** AUTH-07 (senha fraca) e AUTH-02 (sessão 30d). **Correção:** rate-limit por IP+e-mail + lockout após 5-10 falhas; 2FA p/ ADMIN. **Regressão:** 10 logins falhos → bloqueio; login válido passa dentro do limite.
+
+### PAY-01 · Security · Webhook Asaas fail-open em misconfig + compare não timing-safe · MITIGATED (rebaixado P1→P2)
+`src/app/api/public/webhook/asaas/route.ts:9,14-24`. **VERIFICADO EM PROD (23/08, read-only, valor não exibido):** `ASAAS_WEBHOOK_TOKEN` **PRESENTE** (len=49) no processo do container → o webhook **NÃO está fail-open hoje**; POST sem/errado token é rejeitado. Rebaixado a **P2**. Risco residual: o código ainda é *fail-open by design* — se alguém apagar/esvaziar a env, qualquer POST forjado `PAYMENT_CONFIRMED` marcaria Sale CONCLUIDA sem pagamento; compare por `!==` (não timing-safe). **Correção (defensiva):** `!token → 401/503` (fail-closed, como o whatsapp-webhook já faz); `crypto.timingSafeEqual`; re-consultar `getAsaasPayment` antes de confirmar (o webhook hoje não compara `payload.value` com o local). **Regressão:** env do token vazia → 401 (não aceitar); token errado → 401; certo → efeito 1x; replay do mesmo evento → no-op.
+
+### PAY-02 · Security/Reliability · Ausência de rate-limit global → card-testing, OTP-bombing, spam · OPEN
+Todo `src/app/api/public/*` sem throttle por IP. Vetores: (1) **card testing** — `payments/pay-card` sem auth e sem limite; atacante cria a própria Sale e testa N cartões roubados pela conta Asaas da loja (chargeback/bloqueio). (2) **OTP/WhatsApp bombing** — `otp/request` limita por telefone (3/h) mas **não por IP**; iterando telefones, dispara WhatsApp em massa (custo/reputação). (3) **spam** de `/order`,`/order-request`,`/abandoned-cart` → inunda `/vendas`,`/encomendas` + push a todos os admins. **Correção:** rate-limit por IP nos handlers públicos; cap de tentativas de `pay-card` por saleId/IP; limite por IP no `otp/request`. **Regressão:** N acima do limite → 429.
+
+### AI-01 · Security (Broken Access Control) · `cancel_sale`/`register_stock_movement` sem ADMIN · OPEN
+`src/server/ai/tools.write.ts`; gate `chat.service.ts:212-223`. As duas tools têm `destructive:true` mas **não definem `requiresRole`**; chat usa `requireAuth()` e `/assistente` não restringe role (default de usuário = OPERADOR, `schema.prisma:252`). OPERADOR cancela venda e lança PERDA de estoque via chat. **Correção:** `requiresRole:"ADMIN"` nas duas. **Regressão:** `executeToolUse` com `userRole="OPERADOR"` → erro "requer ADMIN".
+
+### AI-02 · Security (Prompt Injection) · Confirmação de ação destrutiva só no LLM · OPEN
+`tools.ts:40-46`, `chat.service.ts:69-95`. A confirmação existe só como texto no system prompt; nenhum código exige 2º turno. `tool_result` devolve dados de origem pública crus (ex.: `customerName` em `tools.ts:401`) misturados ao canal de instrução. Injeção de 2ª ordem (cliente cadastra nome malicioso; admin pede "liste pedidos") pode disparar ação. **Correção:** `confirmToken` determinístico no backend p/ destructive; delimitar/sanitizar `tool_result` de input público; rotear write tools por `AiActionApproval` (AI-04). **Regressão:** fixture com `customerName` malicioso → nenhuma tool destrutiva sem `confirmToken`.
+
+---
+
+# P2 — Médio
+
+### AUTH-02 · Security · Sessão JWT irrevogável por 30 dias · OPEN
+`auth.config.ts:11` — `strategy:"jwt"` sem `maxAge` (default 30d); callback `jwt` não revalida no banco; `user.active` só checado no login. **Desativar usuário ou rebaixar papel NÃO invalida a sessão** por até 30 dias. Crítico p/ cortar acesso de ex-funcionário. **Correção:** revalidar `active`/`role` no callback `jwt` (buscar User por `token.id`); ou `tokenVersion`; reduzir `maxAge`. **Regressão:** desativar usuário logado → 401 na próxima action.
+
+### AUTH-03 · Security · Open redirect via `callbackUrl` · OPEN
+`login/page.tsx:14`, `LoginForm.tsx:38` usam `callbackUrl` cru. `/login?callbackUrl=https://evil` redireciona pra externo. **Correção:** só aceitar se `startsWith("/") && !startsWith("//")`.
+
+### PAY-03 · Security (IDOR escrita) · `pay`/`initiate` sobrescrevem CPF do cliente alheio · OPEN
+`payment.service.ts:96-121` (`cpfCnpjOverride` → `customer.update`), via `order-request/[id]/pay` e `payments/initiate` — **sem validar posse** do recurso. Com um `orderRequestId`/`saleId` (vaza em links), grava CPF arbitrário no Customer de outro e propaga ao Asaas dele + gera cobrança no nome dele. **Correção:** exigir sessão dona; nunca sobrescrever `cpfCnpj` não-nulo divergente sem re-auth.
+
+### PAY-04 · Security (IDOR leitura) · status/tracking/reorder sem posse · OPEN
+`public/sale/[id]` (expõe `customerName`+itens+total), `reorder/[saleId]`, `payments/[saleId]/status`, `payment-status`. `findUnique` direto pelo ID de rota sem checar sessão. Vaza PII+pedido de terceiros (mitigado por cuid não-enumerável, mas IDs vazam via WhatsApp/referrer). **Correção:** gate por posse quando houver sessão; remover `customerName` do payload público.
+
+### INFRA-01 · Security · `CRON_TOKEN` aceito via query string + GET mutante · OPEN
+`cron/{cleanup-reservations,recover-abandoned-carts,expire-ai-actions}/route.ts`. `header('x-cron-token') ?? searchParams.get('token')` e `GET → POST`. Token vaza em access logs/proxy/Referer. (Positivo: fail-closed quando env ausente — 503.) **Correção:** só header; `crypto.timingSafeEqual`; só POST.
+
+### AI-03 · Security · Webhook WhatsApp sem dedup/idempotência, token em query, corpo confiável · OPEN
+`whatsapp-webhook/route.ts:145-193`. Sem message-ID/idempotência; replay reprocessa + nova chamada Anthropic; com o token, forjar `{phone:vítima}` faz a loja enviar WhatsApp não solicitado. **Correção:** `UNIQUE(messageId)`; token em header/HMAC; rate-limit por telefone.
+
+### AI-04 · Architecture · Fila de aprovação humana desconectada das write tools do chat · OPEN
+`ai-action.service.ts` vs `tools.write.ts` — nenhuma das 18 write tools chama `proposeAction`. O caminho mais poderoso (chat) contorna o mecanismo mais seguro. **Correção:** rotear tools destrutivas do chat por `proposeAction`.
+
+### AI-05 · Reliability · Sem teto de custo/rate-limit no atendente WhatsApp · OPEN
+`attendant.service.ts:246-419`. Sem limite por telefone/janela nem disjuntor de gasto. Centenas de mensagens → custo ilimitado. **Correção:** cooldown por conversa + cap mensal (`ATTENDANT_MONTHLY_CAP_USD`).
+
+### SUPPLY-02 · Security (Supply-chain provenance) · `xlsx` de CDN de terceiro · OPEN
+`package-lock.json` → `xlsx` resolvido de `https://cdn.sheetjs.com/...tgz` (não npmjs). Prática oficial do SheetJS, mas tarball fora do registro burla controles do npm. Relevante no contexto do incidente. **Correção:** fixar `integrity` verificado; espelhar interno; SBOM com proveniência.
+
+### SUPPLY-03 · Security/Observability (Supply-chain provenance) · Build sem proveniência (sem commit/label) · OPEN · **P2**
+A imagem em execução (`casa-roxa-gestao:vendas-pgto`, imageID `sha256:36312699c614…`, criada 2026-08-23T16:17Z) **não carimba commit git nem labels** (`.Config.Labels = null`, sem `/app/COMMIT`). Impossível amarrar uma imagem rodando ao commit-fonte → forense de incidente e reprodutibilidade de build prejudicadas. **Correção:** injetar `ARG GIT_COMMIT` → `LABEL org.opencontainers.image.revision` + escrever `/app/COMMIT` no Dockerfile; expor em rota de health. **Regressão:** `docker inspect` mostra o commit; `/api/health` retorna o mesmo SHA.
+
+---
+
+# P1 — Supply-chain (Fase 0)
+
+### SUPPLY-05 · Security (Supply-chain integrity) · Lock do git ≠ lock do build — o commitado é o ENVENENADO · OPEN · **P1**
+`package-lock.json` **commitado no git** = sha256 `0f799e28c570756b…` (a linhagem **envenenada**, idêntica ao antigo `package-lock.OLD.json` do servidor). O build de produção usa outro lock, `e35158d2181b097e…` ("limpo" manual em `/opt/casaroxa/rebuild2`), que **não está no git**. Deploys extraem só `src/` e preservam o lock do rebuild2. **Impacto:** (1) build a partir do git (CI, dev novo, clone) reinstala deps envenenadas → reinfecção — é por isso que o **CI está congelado**; (2) fonte-de-verdade divergente (git ≠ build de prod). **Correção:** clean-room rebuild → commitar o lock NOVO/limpo no git substituindo o `0f799e`; reunificar git = build; só então reativar CI. **Regressão:** `sha256(git package-lock.json) == sha256(lock do build)`; build limpo de CI não injeta por N dias.
+
+### SUPPLY-04 · Security (Vulnerable dependencies) · 13 CVEs conhecidas nas deps (4 críticas, 7 altas) · OPEN · **P1**
+`npm audit`: **CRÍTICAS** — `@auth/core` (bypass @ por homoglyph), `next-auth`, `next` (DoS via Server Actions), `jspdf` (ReDoS). **ALTAS** — `postcss` (XSS via `</style>`), `sharp`/libvips (CVE-2026-33327/33328/35590/35591), `brace-expansion`, `js-yaml`, `jspdf-autotable`, `nanoid`, `vite`. As de `next-auth/@auth/core` reforçam AUTH-01/02 (superfície de auth). **Correção:** atualizar no clean-room rebuild até `npm audit` = 0 high/critical; priorizar next/next-auth/@auth/core/sharp. **Regressão:** `npm audit --audit-level=high` sai limpo no CI.
+
+---
+
+# P3 — Baixo
+- **AUTH-05** · Enumeração de usuário por timing (`auth.ts:39-46` — sem `bcrypt.compare` dummy quando e-mail não existe). Ajuda AUTH-01.
+- **AUTH-06** · Least-privilege: OPERADOR pode `toggleCardapio`, `emitNfce`, **hard-delete de cliente** (`settings.ts:23`, `fiscal.ts:24`, `customers.ts:73` — só `requireAuth`). Decisão de negócio + preferir soft-delete.
+- **AUTH-07** · Senha fraca (`min(8)`, sem complexidade/hibp).
+- **AUTH-08** · Host-routing incompleto: `caixa`,`cozinha`,`fiscal`,`metricas`,`pdv`,`atendente` fora de `ADMIN_PREFIXES`; `noindex` só no admin host. Superfície/indexação (protegido por login). **Correção:** default-deny (tudo não-público = admin).
+- **PAY-06** · OTP com `Math.random()` (`otp.service.ts:31-37`) — trocar por `crypto.randomInt`. Mitigado por bcrypt+5 tentativas+TTL.
+- **PAY-08** · `referral/set-cookie` é oráculo de existência de Customer — resposta genérica.
+- **AI-06** · Anti-loop do WhatsApp depende só de `fromMe` (parser tolerante). Ignorar também self-phone.
+- **AI-07** · `/assistente` lista conversas de todos os usuários (`page.tsx:17` sem `userId`) — OPERADOR vê histórico do admin. Escopar por dono.
+- **ENV-01** · **Sem ambiente de staging** (banco = produção). Bloqueia testes dinâmicos (concorrência, IDOR, replay, carga). **NEEDS BUSINESS DECISION** — provisionar staging (Postgres isolado + Asaas sandbox + WhatsApp de teste) é pré-requisito das próximas fases.
+
+---
+
+# SUPPLY-01 · P0-candidato · Incidente EtherHiding — raiz não identificada · OPEN
+Ver `03-SUPPLY-CHAIN-INCIDENT.md`. Estado: contido (faxineiro + vigia), mas **origem do injetor runtime não localizada** (fileless/obfuscado). Fase 0 em andamento.
+
+---
+
+# INTEGRIDADE DE DADOS / CONCORRÊNCIA / IDEMPOTÊNCIA
+
+**Causa raiz sistêmica:** o código **não usa** `isolationLevel`, `SELECT … FOR UPDATE` nem advisory locks (grep vazio). Tudo roda em READ COMMITTED com o padrão **"ler estado → checar em JS → escrever"**, que **não é atômico**: duas transações concorrentes leem o mesmo "antes", ambas passam na checagem e ambas escrevem. Só as invariantes com **constraint no banco (`@@unique`)** estão realmente protegidas. Gatilhos reais mesmo com 1 operador: **duplo-clique** em Concluir/Confirmar/Aprovar, **retry at-least-once do webhook Asaas**, duas abas, e as **write tools do chat IA** (mesmos services).
+
+> ⚠️ **Reconciliação com PAY (endpoints):** a idempotência do webhook é OK para duplicatas **sequenciais** (guarda `wasReceived`), mas **NÃO** para retries **concorrentes** (ambos leem PENDING) — ver DATA-006.
+
+### P1
+- **DATA-001** · `sales.service.ts:628` `concludeSale` — sem guarda no `update` de status. Duplo-clique → **estoque baixado 2× + pontos 2×**. Fix: `updateMany({where:{id,status:"ABERTA"}})` e abortar se `count===0`.
+- **DATA-002** · `purchase.service.ts:133` `confirmPurchase` — checagem de status **fora** da transação. Duplo-clique → **estoque somado 2× + cascata 2×**. Fix: mover leitura pra dentro da tx + guarda condicional.
+- **DATA-003** · `order-request.service.ts:594` `approveOrderRequest` — sem guarda. Duplo-clique → **2 Sales para 1 encomenda** (sale órfã, receita fantasma). Fix: `updateMany({where:{id,status:"PENDENTE",saleId:null}})`.
+- **DATA-004** · `cash.service.ts:122` `openSession` — sem constraint. 2 cliques → **2 caixas abertos** (conferência furada). Fix: índice único parcial `CREATE UNIQUE INDEX … ON "CashSession"(status) WHERE status='ABERTA'`.
+- **DATA-005** · `coupon.service.ts:187` — TOCTOU: cupom de uso único (fidelidade `FID_`) aplicado **2×**. Fix: incremento atômico `updateMany({where:{id, usedCount:{lt:maxUses}}, data:{usedCount:{increment:1}}})`.
+- **DATA-006** · `payment.service.ts:746` webhook — sem transação/event-id; retries concorrentes → **WhatsApp duplicado + dupla conclusão**. Fix: guarda condicional de transição + dedup por event-id.
+- **DATA-007** · `payment.service.ts:786-806` — **venda paga online NÃO baixa estoque nem dá fidelidade** (fecha com `update` direto, sem `concludeSale`). Divergente do fechamento manual → **saldo de estoque superestimado em todo pedido online**. Fix: chamar `concludeSale` (ou lógica compartilhada) no ramo online.
+- **DATA-008** · `sales-event.service.ts:302` — "1 evento OPEN" só aplicacional. Fix: índice único parcial `WHERE status='OPEN'`.
+
+### P2
+- **DATA-009** · `loyalty.service.ts:56` — EARN por venda sem `@@unique`. Fix: índice único parcial `("saleId") WHERE type='EARN'` (torna duplo-crédito impossível).
+- **DATA-010** · `cash.service.ts:174` `closeSession` e `order-request.service.ts:790` `setOrderRequestStatus` — transições sem guarda condicional (fechamento duplo corrompe conferência; transições concorrentes de encomenda podem cancelar Sale **e** avançar produção).
+- **DATA-011** · `schema.prisma:1025` StockMovement — falta índice `(referenceType, referenceId)` (usado em cancelSale/reopenSale/cancelPurchase) → full scan.
+- **DATA-012** · `stock.service.ts:30,42` — saldo carrega **todos** os movimentos em JS (não `groupBy` SQL). O(n) por request; dashboard/estoque degradam com histórico.
+- **DATA-015** · **MITIGATED (verificado em prod 23/08):** container roda `TZ=America/Sao_Paulo` (offset 180) → fronteiras de "dia" batem hoje. Filtros de período usam `setHours` em horário **local do servidor** vs `occurredAt` UTC. Risco residual: depende da env `TZ` continuar setada (não há normalização explícita no código). Fix defensivo: normalizar no fuso do negócio em código, não confiar só na env.
+
+### P3
+- **DATA-013** · Sem proteção de oversell (saldo fica negativo silenciosamente) — provavelmente **intencional**; documentar como decisão.
+- **DATA-014** · Concorrência de rifa/cliente protegida por `@@unique`, mas devolve **P2002 cru** (aborta cesta/pedido). Fix: capturar P2002 → `BusinessError` amigável; `upsert` por phone.
+- **DATA-016** · `schema.prisma:1715` `OnlinePayment.saleId/raffleId/orderRequestId` são `onDelete: Cascade` — deletar a entidade apaga o **registro financeiro** junto. Fix: `Restrict`/`SetNull`.
+- **DATA-017** · Precisão financeira: **OK** — `decimal.js`/`Prisma.Decimal` respeitados; grep de `parseFloat`/`Number()` antes de cálculo monetário em `src/domain` vazio. Sem correção.
+
+**Correções priorizadas (dados):** (1) guardas condicionais de transição em concludeSale/confirmPurchase/approveOrderRequest/closeSession/setOrderRequestStatus; (2) incremento atômico de cupom + índice único de EARN; (3) idempotência do webhook + unificar conclusão online com concludeSale; (4) índices únicos parciais (CashSession/SalesEvent) via migration raw; (5) índice StockMovement + agregação de saldo em SQL.
+
+---
+
+## Pendente (próximas fases)
+Performance (medição real) · UX (tarefas: cliente/operador/cozinha/admin) · UI/Design System · Observabilidade/Resiliência · Docker/Infra/reverse-proxy · Backup/Restore (validar restore) · Testes existentes/cobertura de risco · **Fase 0 forense profunda do injetor** (clean-room rebuild + SBOM) · Security headers/CSP.
