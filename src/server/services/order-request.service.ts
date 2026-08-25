@@ -618,6 +618,25 @@ export async function approveOrderRequest(
       throw new BusinessError("Encomenda já tem Sale vinculada.");
     }
 
+    // DATA-003: reivindica a transição PENDENTE→APROVADA de forma atômica ANTES
+    // de criar a Sale. Duas aprovações concorrentes: só uma casa (count 1); a
+    // outra recebe count 0 e aborta a transação (sem criar venda órfã).
+    const claim = await tx.orderRequest.updateMany({
+      where: { id, status: "PENDENTE", saleId: null },
+      data: {
+        status: "APROVADA",
+        approvedAt: new Date(),
+        approvedById: userId,
+        depositRequiredCents: input.depositRequiredCents ?? null,
+        adminNotes: input.adminNotes ?? null,
+      },
+    });
+    if (claim.count === 0) {
+      throw new BusinessError(
+        "Encomenda já foi aprovada por outra operação.",
+      );
+    }
+
     // Notes da Sale com snapshot dos dados do cliente
     const notes = formatSaleNotes(req);
 
@@ -665,14 +684,11 @@ export async function approveOrderRequest(
       },
     });
 
+    // status/approvedAt/etc. já foram reivindicados atomicamente acima;
+    // aqui só vinculamos a Sale recém-criada.
     const updated = await tx.orderRequest.update({
       where: { id },
       data: {
-        status: "APROVADA",
-        approvedAt: new Date(),
-        approvedById: userId,
-        depositRequiredCents: input.depositRequiredCents ?? null,
-        adminNotes: input.adminNotes ?? null,
         saleId: sale.id,
       },
       select: {
