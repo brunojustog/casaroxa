@@ -18,10 +18,27 @@ Verificações **read-only** sobre transações **reais** de produção.
 
 **Conclusão:** a venda concluiu uma única vez, com baixas de estoque coerentes com o modelo esperado e sem duplicação — comportamento garantido pelo DATA-001. **Primeira validação produtiva do fluxo de balcão: PASS.**
 
-## DATA-006 / DATA-007 — pagamento online · PENDENTE
-Aguardando o **primeiro pagamento online real** para validar read-only:
-- OnlinePayment (status / `paidAt` / `asaasPaymentId`);
-- Sale CONCLUIDA + `closedAt` + `closedById` **nulo** (esperado para online);
-- exatamente uma baixa de estoque coerente com o modelo dos itens;
-- exatamente um EARN de fidelidade quando aplicável (com cliente);
-- webhook processado **1×**, sem duplicação concorrente.
+## DATA-006 / DATA-007 — pagamento online de ponta a ponta · **PASS**
+**Venda #104** · `saleId=cmt93zri0000ophi544wc7vx6` · fonte SITE · criada 20:20:00Z · fechada 20:20:36Z.
+Pagamento: `OnlinePayment=cmt93zti4000sphi5be25htbt` · `asaasPaymentId=pay_02p7ma7bbzwrmjf5`.
+
+| Critério | Observado |
+|---|---|
+| OnlinePayment | status **RECEIVED**, `paidAt` 20:20:36Z, `asaasPaymentId` presente |
+| Sale | **CONCLUIDA** via webhook (`closedAt` = `paidAt` = 20:20:36Z) |
+| `closedById` | **nulo** — esperado para online (sem operador) ✅ |
+| **DATA-007 · estoque** | `StockMovement` (`referenceType=SALE`) e quantidades **corresponderam exatamente ao modelo de estoque esperado para os itens, sem duplicidade** (item: Bolacha Leite Ninho c/ Goiaba 150g, 1 un → 1 baixa coerente). Antes do fix, venda online paga **não** baixava estoque. |
+| **DATA-007 · fidelidade** | **1 EARN** (9 pontos), cliente vinculado. Antes do fix, online **não** creditava fidelidade. |
+| **DATA-006 · webhook** | **exatamente 1** OnlinePayment para a venda; **1** baixa e **1** EARN → webhook processado **uma única vez**, sem duplicação concorrente. |
+| Erros nos logs | Nenhum |
+
+**Conclusão:** a venda online concluiu uma única vez pelo caminho unificado (`concludeSaleCore`), com baixa de estoque coerente com o modelo esperado e crédito de fidelidade únicos, e o webhook foi processado 1×. **DATA-006 e DATA-007: PASS em produção.**
+
+---
+
+## Resumo
+| Finding | Validação produtiva | Venda |
+|---|---|---|
+| DATA-001 | **PASS** (balcão) | #103 |
+| DATA-006 | **PASS** (webhook idempotente) | #104 |
+| DATA-007 | **PASS** (online baixa estoque + fidelidade) | #104 |
