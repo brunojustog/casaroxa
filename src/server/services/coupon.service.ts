@@ -224,10 +224,23 @@ export async function applyCouponInTransaction(
     discount = Math.min(value, subtotal);
   }
 
-  await tx.coupon.update({
-    where: { id: coupon.id },
-    data: { usedCount: { increment: 1 } },
-  });
+  // DATA-005: incremento CONDICIONAL atômico. Sob corrida, o UPDATE ... WHERE
+  // usedCount < maxUses só casa uma vez (EvalPlanQual re-avalia após o lock),
+  // então dois usos concorrentes do mesmo cupom de uso único → só 1 vence.
+  if (coupon.maxUses !== null) {
+    const claim = await tx.coupon.updateMany({
+      where: { id: coupon.id, usedCount: { lt: coupon.maxUses } },
+      data: { usedCount: { increment: 1 } },
+    });
+    if (claim.count === 0) {
+      throw new BusinessError("Cupom atingiu o limite de usos.");
+    }
+  } else {
+    await tx.coupon.update({
+      where: { id: coupon.id },
+      data: { usedCount: { increment: 1 } },
+    });
+  }
 
   return {
     couponId: coupon.id,
