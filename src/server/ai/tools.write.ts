@@ -255,6 +255,7 @@ const cancelSaleTool: ToolDefinition = {
     "Cancela um pedido. DESTRUTIVO — se o pedido já estava concluído, gera AJUSTE no estoque pra reverter as saídas. SEMPRE peça confirmação explícita ao usuário antes de chamar.",
   readOnly: false,
   destructive: true,
+  requiresRole: "ADMIN", // AI-01: cancelar venda é destrutivo → só ADMIN
   async run(input, ctx) {
     const { saleId, saleNumber, reason } = input as {
       saleId?: string;
@@ -301,6 +302,7 @@ const registerStockMovementTool: ToolDefinition = {
     "Lança um movimento de estoque manual: ENTRADA (chegou produto), SAIDA (consumo manual fora de venda), PERDA (estragou/quebrou) ou AJUSTE (correção positiva). Quantidade SEMPRE positiva — o tipo determina o sinal. PERDA e SAIDA são DESTRUTIVOS — peça confirmação se a quantidade for relevante.",
   readOnly: false,
   destructive: true,
+  requiresRole: "ADMIN", // AI-01: mexer no estoque é destrutivo → só ADMIN
   async run(input, ctx) {
     const { ingredientId, name, type, quantity, unitCost, lotNumber, expiryDate, notes } =
       input as {
