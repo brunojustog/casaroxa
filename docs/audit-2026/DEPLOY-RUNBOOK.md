@@ -98,23 +98,44 @@ docker run --rm --entrypoint sh casa-roxa-gestao:release-2026-08-25 -c 'cat /app
 - Qualquer divergência de commit/lock/label → **ABORTAR** (artefato não é o RC aprovado).
 - *(Obs.: a imagem foi buildada com attestations; se o `{{.Id}}` for apresentado via manifest-list, os labels + `/app/COMMIT` + lock-sha são a verificação autoritativa.)*
 
-## 13. Migration (aplicada pelo entrypoint, idempotente)
-- Ao subir, o entrypoint roda `prisma migrate deploy` → aplica **apenas** `20260825000001_data004_cashsession_one_open` (`CREATE UNIQUE INDEX IF NOT EXISTS`). Idempotente.
-- **Fallback manual** (se `migrate deploy` falhar por histórico): aplicar o índice direto e marcar como aplicado —
+## 13. Migration (caminho normal = container one-shot com a imagem RC)
+Aplicar a migration ANTES da troca, de forma determinística e verificada, usando a **própria imagem RC**:
 ```bash
-docker exec <postgres-prod> psql -U <user> -d <db> -c \
-  'CREATE UNIQUE INDEX IF NOT EXISTS "ux_cashsession_one_open" ON "CashSession"((status)) WHERE status='"'"'ABERTA'"'"';'
+# one-shot: NÃO sobe a app, só roda migrate deploy contra o banco de prod
+docker run --rm --entrypoint npx \
+  --network casaroxa_internal --env-file /opt/casaroxa/app.env \
+  casa-roxa-gestao:release-20260825-322e573 prisma migrate deploy
 ```
-- Seed roda no boot e é idempotente (upsert) — comportamento igual ao atual.
+Verificar (GATES — ABORTA se falhar):
+```bash
+# 1) migration registrada
+docker exec <postgres-prod> psql -U <user> -d <db> -tAc \
+  "SELECT migration_name FROM _prisma_migrations WHERE migration_name='20260825000001_data004_cashsession_one_open';"
+# 2) índice existe
+docker exec <postgres-prod> psql -U <user> -d <db> -tAc \
+  "SELECT indexname FROM pg_indexes WHERE indexname='ux_cashsession_one_open';"
+```
+- **NÃO executar SQL manual automaticamente.** O `CREATE UNIQUE INDEX` manual fica documentado **apenas para diagnóstico/emergência** e exige **nova decisão** se o `migrate deploy` falhar:
+  `CREATE UNIQUE INDEX IF NOT EXISTS "ux_cashsession_one_open" ON "CashSession"((status)) WHERE status='ABERTA';`
+- O entrypoint da app roda `migrate deploy` no boot também — como já foi aplicado no one-shot, será **no-op**. Seed é idempotente (upsert).
 
-## 14. Troca de imagem SEM rebuild
+## 14. Troca de imagem SEM rebuild (tags IMUTÁVEIS)
+Antes da troca, criar tags imutáveis (rollback e release) — **não** usar `vendas-pgto` como única referência:
 ```bash
-cp /opt/casaroxa/docker-compose.yml /opt/casaroxa/docker-compose.yml.bak-2026-08-25   # backup p/ rollback
-sed -i 's#image: casa-roxa-gestao:vendas-pgto#image: casa-roxa-gestao:release-2026-08-25#' \
-  /opt/casaroxa/docker-compose.yml
-docker compose -f /opt/casaroxa/docker-compose.yml up -d app     # recria SÓ o app; sem build (serviço não tem build:)
+# preserva a imagem atual com tag imutável de rollback
+docker tag casa-roxa-gestao:vendas-pgto casa-roxa-gestao:rollback-20260823-36312699
+# tag imutável da release (a partir do ID carregado no §11)
+docker tag sha256:c54efce6c272b6f7389efc9b39d90481258adddce0710a0f10736e614714b632 \
+  casa-roxa-gestao:release-20260825-322e573
 ```
-> Confirmar que o `docker compose` não reconstrói (o serviço `app` usa `image:`, não `build:`).
+Trocar o compose para a tag release explícita:
+```bash
+cp /opt/casaroxa/docker-compose.yml /opt/casaroxa/docker-compose.yml.bak-20260825
+sed -i 's#image: casa-roxa-gestao:vendas-pgto#image: casa-roxa-gestao:release-20260825-322e573#' \
+  /opt/casaroxa/docker-compose.yml
+docker compose -f /opt/casaroxa/docker-compose.yml up -d app     # recria SÓ o app; sem build (serviço usa image:)
+```
+> Confirmar que o `docker compose` não reconstrói (serviço `app` usa `image:`, não `build:`).
 
 ## 15. Health checks (ABORTA/rollback se falhar)
 ```bash
@@ -159,16 +180,18 @@ Abortar (não trocar imagem) ou fazer rollback imediato se QUALQUER um:
 - Log `[FAXINEIRO] … ativo` ausente no boot.
 
 ## 20. Rollback (SEM restore automático do banco)
+**Preservar logs/evidências ANTES de reverter.** Depois:
 ```bash
-# volta a imagem anterior (build-once: mesma imagem que já rodava)
-cp /opt/casaroxa/docker-compose.yml.bak-2026-08-25 /opt/casaroxa/docker-compose.yml
-# (ou) sed -i 's#image: casa-roxa-gestao:release-2026-08-25#image: casa-roxa-gestao:vendas-pgto#' docker-compose.yml
+# volta para a tag imutável de rollback
+cp /opt/casaroxa/docker-compose.yml.bak-20260825 /opt/casaroxa/docker-compose.yml
+# (ou) sed -i 's#image: casa-roxa-gestao:release-20260825-322e573#image: casa-roxa-gestao:rollback-20260823-36312699#' docker-compose.yml
 docker compose -f /opt/casaroxa/docker-compose.yml up -d app
 docker ps --filter name=casaroxa-app --format '{{.Status}}'
+docker inspect casaroxa-app-1 --format '{{.Image}}'   # deve ser sha256:36312699c614…
 ```
-- **NÃO restaurar `pg_dump`** — apagaria transações feitas após o deploy. O dump de §8 é só para desastre irreversível, e mesmo assim com decisão manual.
-- `DROP INDEX IF EXISTS "ux_cashsession_one_open";` **apenas** se o índice estiver causando rejeição indevida de abertura de caixa (não por padrão — a imagem antiga convive com o índice sem problema).
-- Confirmar que voltou ao image ID `sha256:36312699c614…`.
+- **NÃO restaurar `pg_dump`** automaticamente — apagaria transações feitas após o deploy. O dump de §8 é só para desastre irreversível, com decisão manual.
+- **NÃO** remover o índice automaticamente. `DROP INDEX IF EXISTS "ux_cashsession_one_open";` **apenas** se o índice estiver causando rejeição indevida de abertura de caixa (a imagem antiga convive com o índice sem problema).
+- **Se o motivo do rollback for nova detecção EtherHiding:** primeiro preservar HTML cru, stack, logs, `require.cache` e o container (§ protocolo P0), **sem** limpeza adicional que mascare a evidência; só então reverter a app.
 
 ---
 
