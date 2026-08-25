@@ -120,17 +120,20 @@ export async function listClosedSessionsView(limit = 30) {
 // ---------- Abrir ----------
 
 export async function openSession(data: CashOpenData, userId: string) {
-  return prisma.$transaction(async (tx) => {
-    const existing = await tx.cashSession.findFirst({
-      where: { status: CashSessionStatus.ABERTA },
-      select: { id: true },
-    });
-    if (existing) {
-      throw new BusinessError(
-        "Já existe um caixa aberto. Feche o atual antes de abrir outro.",
-      );
-    }
-    return tx.cashSession.create({
+  // Fast-path amigável: se já houver caixa aberto, avisa sem tentar inserir.
+  const existing = await prisma.cashSession.findFirst({
+    where: { status: CashSessionStatus.ABERTA },
+    select: { id: true },
+  });
+  if (existing) {
+    throw new BusinessError(
+      "Já existe um caixa aberto. Feche o atual antes de abrir outro.",
+    );
+  }
+  // Garantia real (DATA-004): índice único parcial WHERE status='ABERTA'.
+  // Sob corrida, dois inserts simultâneos → o perdedor recebe P2002.
+  try {
+    return await prisma.cashSession.create({
       data: {
         openingFloat: roundMoney(data.openingFloat).toString(),
         notes: data.notes,
@@ -139,7 +142,17 @@ export async function openSession(data: CashOpenData, userId: string) {
       },
       select: { id: true },
     });
-  });
+  } catch (e) {
+    if (
+      e instanceof Prisma.PrismaClientKnownRequestError &&
+      e.code === "P2002"
+    ) {
+      throw new BusinessError(
+        "Já existe um caixa aberto. Feche o atual antes de abrir outro.",
+      );
+    }
+    throw e;
+  }
 }
 
 // ---------- Sangria / Suprimento ----------
