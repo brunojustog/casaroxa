@@ -8,7 +8,7 @@
 | Ordem | ID | Estado |
 |---|---|---|
 | 1 | PAY-03 | ✅ **FIXED (staging)** |
-| 2 | PAY-01 | ⏳ |
+| 2 | PAY-01 | ✅ **FIXED (staging)** |
 | 3 | AUTH-02 | ⏳ |
 | 4 | PAY-04 | ⏳ |
 | 5 | AUTH-01 + PAY-02 | ⏳ |
@@ -33,3 +33,26 @@ Bruno pediu, para guest checkout, um **access token opaco associado ao recurso, 
 - Teste: `tests/security/pay-03-idor-cpf-override.test.ts` — **3/3 verde**: (a) terceiro com CPF divergente → rejeitado, CPF de B intacto; (b) cliente autenticado não-dono → negado, CPF do dono intacto; (c) dono preenche CPF quando nulo (fill-if-null) → ok.
 - Regressões: tsc 0 · lint 0 · unit 32/32 · integração 10/10.
 - Arquivos: `src/server/services/payment.service.ts`, `src/app/api/public/order-request/[id]/pay/route.ts`, `src/app/api/public/payments/initiate/route.ts`.
+
+---
+
+## 2. PAY-01 — Webhook Asaas fail-open + compare · FIXED (staging)
+
+### Antes → Depois
+- **Antes:** validação dentro de `if (expectedToken)` → sem env, qualquer POST era aceito; compare `!==` (não timing-safe). POST forjado `PAYMENT_CONFIRMED` concluía a venda.
+- **Depois (`webhook/asaas/route.ts`), FAIL-CLOSED:**
+  - env ausente/vazia → **503** (não processa; sem "modo dev" em prod), com log de erro.
+  - header/token ausente → **401**; token errado → **401**; token correto → processa.
+  - Comparação **timing-safe**: `crypto.timingSafeEqual` sobre **digests SHA-256** (tamanho fixo → constante no tempo, sem vazar comprimento).
+  - Idempotência concorrente do **DATA-006** intacta (`handlePaymentWebhook` não alterado).
+
+### Decisão arquitetural — reconsulta obrigatória ao Asaas (avaliada, NÃO adicionada agora)
+Bruno pediu para avaliar o impacto de disponibilidade antes de tornar a reconsulta ao Asaas obrigatória em todo webhook. **Decisão: NÃO tornar obrigatória agora.** Motivos:
+- **Disponibilidade/retry:** consultar o Asaas de forma síncrona em cada webhook acopla a conclusão da venda à latência/uptime da API deles. Se o Asaas estiver lento/instável, o webhook falharia → vendas legítimas não confirmadas → Asaas re-tentando → risco operacional.
+- **Já mitigado:** o token **fail-closed** impede POST forjado; a **idempotência DATA-006** impede efeito duplicado. O ganho marginal da reconsulta é defesa-em-profundidade, não correção de um furo aberto.
+- **Recomendação:** adicionar a reconsulta como verificação **assíncrona/best-effort** (confirmar `getAsaasPayment` fora do caminho crítico e sinalizar divergências) ou atrás de um flag, num incremento dedicado — sem bloquear a conclusão. Fica documentado como próximo passo, fora deste lote.
+
+### Evidência
+- Teste: `tests/security/pay-01-webhook-fail-open.test.ts` — **6/6 verde**: sem env → 503 + venda ABERTA + sendText 0; env vazia → 503; sem env com token → 503; env+token errado → 401; env+token certo → conclui 1x; replay → conclui/notifica 1x.
+- Regressões: tsc 0 · lint 0 · unit 32/32 · integração 10/10.
+- Arquivo: `src/app/api/public/webhook/asaas/route.ts`.

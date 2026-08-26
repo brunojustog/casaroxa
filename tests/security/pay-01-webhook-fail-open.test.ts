@@ -190,46 +190,41 @@ describe("PAY-01 · webhook Asaas fail-open + compare não timing-safe", () => {
   // -------------------------------------------------------------------------
   // RED — fail-open: SEM env, POST forjado é aceito e conclui a venda.
   // -------------------------------------------------------------------------
-  it("RED · SEM ASAAS_WEBHOOK_TOKEN: POST forjado PAYMENT_CONFIRMED SEM token é aceito e CONCLUI a venda", async () => {
-    delete process.env.ASAAS_WEBHOOK_TOKEN; // env apagada = "modo dev" em prod
+  it("FAIL-CLOSED · SEM ASAAS_WEBHOOK_TOKEN: POST forjado é RECUSADO (503) e a venda NÃO conclui", async () => {
+    delete process.env.ASAAS_WEBHOOK_TOKEN; // env apagada
 
     const { asaasPaymentId, saleId } = await makePayableSale();
 
     // Atacante: POST forjado, SEM header de token.
     const res = await POST(webhookRequest(forgedConfirmed(asaasPaymentId)));
-    const json = (await res.json()) as { ok?: boolean; processed?: boolean };
 
-    // --- Comportamento ATUAL (o bug), documentado: aceita e processa. ---
-    expect(res.status).toBe(200);
-    expect(json.processed).toBe(true);
+    // Fail-closed: sem token configurado → 503 (não processa).
+    expect(res.status).toBe(503);
     const saleAfter = await prisma.sale.findUniqueOrThrow({
       where: { id: saleId },
     });
-    expect(saleAfter.status).toBe("CONCLUIDA"); // venda "paga" SEM pagamento
-
-    // --- Comportamento DESEJADO (fail-closed): sem token → rejeita com 401. ---
-    // HOJE FALHA (o handler retornou 200 acima). Esta é a evidência (red).
-    expect(res.status).toBe(401);
+    expect(saleAfter.status).toBe("ABERTA"); // continua NÃO paga
+    expect(vi.mocked(sendText).mock.calls.length).toBe(0);
   });
 
   // -------------------------------------------------------------------------
   // RED — variante: env VAZIA ("") também é fail-open (trim() vira falsy).
   // -------------------------------------------------------------------------
-  it("RED · ASAAS_WEBHOOK_TOKEN VAZIO (\"\"): POST forjado sem token ainda é aceito", async () => {
-    process.env.ASAAS_WEBHOOK_TOKEN = ""; // "".trim() === "" → falsy → gate pulado
+  it("FAIL-CLOSED · ASAAS_WEBHOOK_TOKEN VAZIO (\"\"): POST forjado é RECUSADO (503)", async () => {
+    process.env.ASAAS_WEBHOOK_TOKEN = ""; // "".trim() === "" → sem token efetivo
 
     const { asaasPaymentId } = await makePayableSale();
 
     const res = await POST(webhookRequest(forgedConfirmed(asaasPaymentId)));
 
-    // Atual: aceita (200). Desejado: 401 quando não há token efetivo → red.
-    expect(res.status).toBe(401);
+    // env vazia = sem token efetivo → 503 (fail-closed).
+    expect(res.status).toBe(503);
   });
 
   // -------------------------------------------------------------------------
   // RED — variante: SEM env, até token ERRADO passa (o gate nem roda).
   // -------------------------------------------------------------------------
-  it("RED · SEM env: token ERRADO também passa (a comparação nunca executa)", async () => {
+  it("FAIL-CLOSED · SEM env: mesmo com token no header, RECUSA (503) — não há token configurado", async () => {
     delete process.env.ASAAS_WEBHOOK_TOKEN;
 
     const { asaasPaymentId } = await makePayableSale();
@@ -238,8 +233,8 @@ describe("PAY-01 · webhook Asaas fail-open + compare não timing-safe", () => {
       webhookRequest(forgedConfirmed(asaasPaymentId), "qualquer-token-errado"),
     );
 
-    // Atual: aceita (200) porque o `if (expectedToken)` é falso. Desejado: 401.
-    expect(res.status).toBe(401);
+    // Sem env configurada → 503 antes de qualquer comparação.
+    expect(res.status).toBe(503);
   });
 
   // -------------------------------------------------------------------------
@@ -280,5 +275,28 @@ describe("PAY-01 · webhook Asaas fail-open + compare não timing-safe", () => {
     });
     expect(saleAfter.status).toBe("CONCLUIDA");
     expect(vi.mocked(sendText).mock.calls.length).toBe(1);
+  });
+
+  // -------------------------------------------------------------------------
+  // CONTROLE (green) — replay do mesmo evento (token certo) → conclui 1x.
+  // (idempotência do DATA-006 preservada; o fail-closed não a afeta.)
+  // -------------------------------------------------------------------------
+  it("OK · replay do MESMO evento com token certo → conclui/notifica 1x", async () => {
+    process.env.ASAAS_WEBHOOK_TOKEN = "pay01-correct-token";
+    const { asaasPaymentId, saleId } = await makePayableSale();
+
+    await POST(
+      webhookRequest(forgedConfirmed(asaasPaymentId), "pay01-correct-token"),
+    );
+    // Replay (novo Request, mesmo evento):
+    await POST(
+      webhookRequest(forgedConfirmed(asaasPaymentId), "pay01-correct-token"),
+    );
+
+    const saleAfter = await prisma.sale.findUniqueOrThrow({
+      where: { id: saleId },
+    });
+    expect(saleAfter.status).toBe("CONCLUIDA");
+    expect(vi.mocked(sendText).mock.calls.length).toBe(1); // 1x apesar do replay
   });
 });

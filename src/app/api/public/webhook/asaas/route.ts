@@ -1,26 +1,47 @@
 import { NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { handlePaymentWebhook } from "@/server/services/payment.service";
 
 /**
  * Webhook do Asaas — chamado quando status de uma cobrança muda.
  *
- * Validação: o Asaas envia o header `asaas-access-token` com um token
- * configurado no painel deles. Comparamos com env ASAAS_WEBHOOK_TOKEN.
- * Sem token configurado, aceitamos qualquer chamada (modo dev).
+ * Validação (PAY-01, FAIL-CLOSED): o Asaas envia o header `asaas-access-token`
+ * com um token configurado no painel deles, comparado com env
+ * ASAAS_WEBHOOK_TOKEN. Regras:
+ *   - env ausente/vazia  → 503 (não processa; sem "modo dev" em prod);
+ *   - header ausente     → 401;
+ *   - token errado       → 401;
+ *   - token correto      → processa.
+ * Comparação em tempo constante (timing-safe) via digest SHA-256.
  *
- * Sempre retorna 200 OK quando processou (mesmo que tenha ignorado),
- * pra evitar que Asaas fique re-tentando. 400/401 só pra erro real.
+ * A idempotência concorrente (DATA-006) fica em `handlePaymentWebhook`.
  */
+function tokensMatch(received: string, expected: string): boolean {
+  // Compara digests de tamanho fixo → constante no tempo e sem vazar comprimento.
+  const a = crypto.createHash("sha256").update(received, "utf8").digest();
+  const b = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 export async function POST(req: Request) {
   const expectedToken = process.env.ASAAS_WEBHOOK_TOKEN?.trim();
-  if (expectedToken) {
-    const received = req.headers.get("asaas-access-token")?.trim();
-    if (received !== expectedToken) {
-      return NextResponse.json(
-        { ok: false, error: "Token de webhook inválido." },
-        { status: 401 },
-      );
-    }
+  // FAIL-CLOSED: sem token configurado, NÃO processa (evita aceitar POST forjado
+  // se a env for apagada/esvaziada). 503 = webhook não configurado.
+  if (!expectedToken) {
+    console.error(
+      "[webhook/asaas] ASAAS_WEBHOOK_TOKEN ausente/vazio — recusando (fail-closed).",
+    );
+    return NextResponse.json(
+      { ok: false, error: "Webhook não configurado." },
+      { status: 503 },
+    );
+  }
+  const received = req.headers.get("asaas-access-token")?.trim();
+  if (!received || !tokensMatch(received, expectedToken)) {
+    return NextResponse.json(
+      { ok: false, error: "Token de webhook inválido." },
+      { status: 401 },
+    );
   }
 
   const body = (await req.json().catch(() => null)) as {
