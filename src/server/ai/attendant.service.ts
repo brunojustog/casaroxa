@@ -211,7 +211,7 @@ REGRAS DE OURO:
 
 // ---------- núcleo ----------
 
-function normalizePhone(raw: string): string {
+export function normalizePhone(raw: string): string {
   let p = raw.replace(/\D/g, "");
   if (p.length === 10 || p.length === 11) p = `55${p}`;
   return p;

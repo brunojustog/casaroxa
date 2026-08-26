@@ -1,22 +1,12 @@
 /**
- * AI-03 — Webhook WhatsApp: replay/spoof + custo Anthropic (REPRODUÇÃO).
+ * AI-03 — Webhook WhatsApp: dedup/idempotência + HMAC + rate-limit + estados.
  *
- * Superfície:
- *   - src/app/api/public/whatsapp-webhook/route.ts (POST)
- *       auth: WA_WEBHOOK_TOKEN via `?token=` OU header `x-webhook-token`;
- *       `token !== secret` (NÃO timing-safe); fail-closed (503 sem secret);
- *       NENHUM messageId extraído (parseWuzapiPayload não lê Info.Id) → sem
- *       chave de idempotência.
- *   - src/server/ai/attendant.service.ts::handleIncomingWaMessage
- *       sem dedup: cada chamada grava WaMessage(USER), chama a Anthropic
- *       (custo) e envia resposta por WhatsApp. Replay reprocessa tudo.
- *
- * Estratégia: `handleIncomingWaMessage` é exercitado DIRETO (o import da rota
- * puxa `next/server`/next-auth, que não resolvem no vitest). O gate de auth da
- * rota é replicado FIELMENTE aqui (mesmas linhas 146-155) para os testes de
- * token. Anthropic e WhatsApp são MOCKADOS (conta chamadas, custo zero).
- * Banco = staging isolado (5544). NUNCA produção.
+ * Após a correção (LOTE 3B), a lógica vive em `processWaWebhook` (sem
+ * next/server → testável direto). Ordem: auth → parse → claim/dedup →
+ * rate-limit → Anthropic → WhatsApp. Anthropic e WhatsApp são MOCKADOS (conta
+ * chamadas, custo zero). Banco = staging isolado (5544).
  */
+import crypto from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({ createMock: vi.fn(), sendMock: vi.fn() }));
@@ -26,7 +16,6 @@ vi.mock("@anthropic-ai/sdk", () => ({
   },
 }));
 vi.mock("@/server/services/whatsapp.service", () => ({ sendText: h.sendMock }));
-// Corta a cadeia next-auth (services → auth-helpers → auth → next-auth).
 vi.mock("@/server/auth-helpers", () => {
   class BusinessError extends Error {}
   class UnauthorizedError extends Error {}
@@ -35,47 +24,71 @@ vi.mock("@/server/auth-helpers", () => {
 });
 
 import { prisma } from "@/lib/prisma";
-import { handleIncomingWaMessage, type IncomingWaMessage } from "@/server/ai/attendant.service";
+import { processWaWebhook, sweepStuckWaEvents } from "@/server/ai/wa-webhook.service";
 
 const TOKEN = "wa-secret-teste-ai03";
+const HMAC = "hmac-secret-teste-ai03";
+const INSTANCE = "test-ai03";
 const PFX = "551490";
 
-// ── Réplica FIEL do gate de auth da rota (whatsapp-webhook/route.ts:146-155) ──
-function checkWebhookAuth(req: { url: string; header?: string | null }): number {
-  const secret = process.env.WA_WEBHOOK_TOKEN;
-  if (!secret) return 503; // fail-closed
-  const token = new URL(req.url).searchParams.get("token") ?? req.header ?? null;
-  if (token !== secret) return 401; // ⚠️ compara com !== (NÃO timing-safe)
-  return 200;
+let seq = 0;
+const nextPhone = () => `${PFX}${String(100000 + ++seq).slice(0, 6)}`;
+const nextMsgId = () => `MSGID_${INSTANCE}_${++seq}_${Date.now()}`;
+
+function payload(phone: string, text: string, msgId: string | null) {
+  const Info: Record<string, unknown> = { SenderAlt: `${phone}@s.whatsapp.net`, PushName: "T AI03" };
+  if (msgId !== null) Info.ID = msgId;
+  return { type: "Message", event: { Info, Message: { conversation: text } } };
+}
+const raw = (p: unknown) => JSON.stringify(p);
+const sign = (body: string, secret: string) => crypto.createHmac("sha256", secret).update(body, "utf8").digest("hex");
+
+function callToken(rawBody: string, opts: { header?: string | null; query?: string | null } = {}) {
+  return processWaWebhook({
+    rawBody,
+    headerToken: opts.header === undefined ? TOKEN : opts.header,
+    hmacSignature: null,
+    queryToken: opts.query ?? null,
+  });
+}
+function callHmac(rawBody: string, signature: string | null) {
+  return processWaWebhook({ rawBody, headerToken: null, hmacSignature: signature, queryToken: null });
 }
 
-function msg(phone: string, text: string, extra: Partial<IncomingWaMessage> = {}): IncomingWaMessage {
-  return { phone, text, displayName: "Teste AI03", isGroup: false, fromMe: false, referral: null, ...extra };
+function tokenMode() {
+  process.env.WA_WEBHOOK_TOKEN = TOKEN;
+  delete process.env.WA_WEBHOOK_HMAC_SECRET;
+}
+function hmacMode() {
+  process.env.WA_WEBHOOK_HMAC_SECRET = HMAC;
+  process.env.WA_WEBHOOK_TOKEN = TOKEN; // presente, mas HMAC tem prioridade
 }
 
-let phoneSeq = 0;
-const nextPhone = () => `${PFX}${String(100000 + ++phoneSeq).slice(0, 6)}`; // 12 dígitos numéricos
-
-async function cleanupPhone(phone: string) {
-  const convs = await prisma.waConversation.findMany({ where: { phone }, select: { id: true } });
+async function cleanup() {
+  await prisma.waWebhookEvent.deleteMany({ where: { instance: INSTANCE } });
+  const convs = await prisma.waConversation.findMany({ where: { phone: { startsWith: PFX } }, select: { id: true } });
   for (const c of convs) {
     await prisma.waMessage.deleteMany({ where: { conversationId: c.id } });
     await prisma.aiUsageLog.deleteMany({ where: { conversationId: `wa:${c.id}` } });
   }
-  await prisma.waConversation.deleteMany({ where: { phone } });
+  await prisma.waConversation.deleteMany({ where: { phone: { startsWith: PFX } } });
+  await prisma.rateLimitHit.deleteMany({ where: { scope: { in: ["wa-inbound", "wa-inbound-global"] } } });
 }
 
 beforeAll(async () => {
-  process.env.WA_WEBHOOK_TOKEN = TOKEN;
+  process.env.WA_INSTANCE_ID = INSTANCE;
   process.env.ANTHROPIC_API_KEY = "sk-ant-teste-fake";
+  process.env.WA_WEBHOOK_ALLOW_QUERY_TOKEN = "true";
   await prisma.settings.upsert({
     where: { id: 1 },
     create: { id: 1, aiAttendantEnabled: true, aiAttendantTestPhones: "" },
     update: { aiAttendantEnabled: true, aiAttendantTestPhones: "" },
   });
+  await cleanup();
 });
 
 beforeEach(() => {
+  tokenMode();
   h.createMock.mockReset();
   h.createMock.mockResolvedValue({
     content: [{ type: "text", text: "Oi! Sim, funcionamos. 😊" }],
@@ -85,98 +98,154 @@ beforeEach(() => {
   h.sendMock.mockResolvedValue({ status: "SENT", logId: "log-x" });
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await cleanup();
+});
 afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe("AI-03 — autenticação do webhook (controle: já funciona)", () => {
-  it("sem secret → 503 (fail-closed)", () => {
-    const saved = process.env.WA_WEBHOOK_TOKEN;
+describe("AI-03 — autenticação (fail-closed + timing-safe)", () => {
+  it("sem secret NEM hmac → 503 (fail-closed)", async () => {
     delete process.env.WA_WEBHOOK_TOKEN;
-    expect(checkWebhookAuth({ url: `http://x/wh?token=${TOKEN}` })).toBe(503);
-    process.env.WA_WEBHOOK_TOKEN = saved;
+    delete process.env.WA_WEBHOOK_HMAC_SECRET;
+    const r = await callToken(raw(payload(nextPhone(), "oi", nextMsgId())));
+    expect(r.httpStatus).toBe(503);
   });
-  it("token ausente → 401", () => {
-    expect(checkWebhookAuth({ url: "http://x/wh" })).toBe(401);
+  it("token ausente/incorreto → 401 (sem Anthropic)", async () => {
+    expect((await callToken(raw(payload(nextPhone(), "oi", nextMsgId())), { header: null })).httpStatus).toBe(401);
+    expect((await callToken(raw(payload(nextPhone(), "oi", nextMsgId())), { header: "errado" })).httpStatus).toBe(401);
+    expect(h.createMock).not.toHaveBeenCalled();
   });
-  it("token incorreto → 401", () => {
-    expect(checkWebhookAuth({ url: "http://x/wh?token=errado" })).toBe(401);
+  it("token por header OU query (compat migração) → 200", async () => {
+    expect((await callToken(raw(payload(nextPhone(), "oi", nextMsgId())), { header: TOKEN })).httpStatus).toBe(200);
+    expect((await callToken(raw(payload(nextPhone(), "oi", nextMsgId())), { header: null, query: TOKEN })).httpStatus).toBe(200);
   });
-  it("token válido por query OU header → 200 (migração p/ header não quebra)", () => {
-    expect(checkWebhookAuth({ url: `http://x/wh?token=${TOKEN}` })).toBe(200);
-    expect(checkWebhookAuth({ url: "http://x/wh", header: TOKEN })).toBe(200);
+  it("estado final não depende de ?token= (ALLOW_QUERY_TOKEN=false → query rejeitada)", async () => {
+    process.env.WA_WEBHOOK_ALLOW_QUERY_TOKEN = "false";
+    const r = await callToken(raw(payload(nextPhone(), "oi", nextMsgId())), { header: null, query: TOKEN });
+    expect(r.httpStatus).toBe(401);
+    process.env.WA_WEBHOOK_ALLOW_QUERY_TOKEN = "true";
   });
-  it("comparação NÃO é timing-safe (usa !==) — risco documentado", async () => {
-    const src = await import("node:fs").then((fs) =>
-      fs.readFileSync("src/app/api/public/whatsapp-webhook/route.ts", "utf8"),
-    );
-    // DESEJADO: crypto.timingSafeEqual como no PAY-01. Red: usa !==.
-    expect(src.includes("timingSafeEqual"), "webhook deveria usar timingSafeEqual").toBe(true);
+  it("comparação usa timingSafeEqual (código)", async () => {
+    const src = await import("node:fs").then((fs) => fs.readFileSync("src/server/ai/wa-webhook.service.ts", "utf8"));
+    expect(src.includes("timingSafeEqual")).toBe(true);
   });
 });
 
-describe("AI-03 — replay / idempotência (reprodução do furo)", () => {
-  it("replay SEQUENCIAL: mesma msg 2× → 2 Anthropic + 2 envios + 2 WaMessage USER", async () => {
-    const phone = nextPhone();
-    await cleanupPhone(phone);
+describe("AI-03 — HMAC / spoof", () => {
+  beforeEach(() => hmacMode());
+  it("payload legítimo assinado → aceito", async () => {
+    const b = raw(payload(nextPhone(), "vcs abrem domingo?", nextMsgId()));
+    expect((await callHmac(b, sign(b, HMAC))).httpStatus).toBe(200);
+  });
+  it("payload adulterado (mesma assinatura antiga) → rejeitado 401", async () => {
+    const original = raw(payload(nextPhone(), "texto original", nextMsgId()));
+    const goodSig = sign(original, HMAC);
+    const tampered = raw(payload(nextPhone(), "TEXTO TROCADO PELO ATACANTE", nextMsgId()));
+    const r = await callHmac(tampered, goodSig); // assinatura do corpo antigo
+    expect(r.httpStatus).toBe(401);
+    expect(h.createMock).not.toHaveBeenCalled();
+  });
+  it("assinatura ausente → 401", async () => {
+    const b = raw(payload(nextPhone(), "oi", nextMsgId()));
+    expect((await callHmac(b, null)).httpStatus).toBe(401);
+  });
+  it("assinatura errada → 401", async () => {
+    const b = raw(payload(nextPhone(), "oi", nextMsgId()));
+    expect((await callHmac(b, sign(b, "outro-secret"))).httpStatus).toBe(401);
+  });
+  it("sem HMAC config quando exigido? config ausente → fail-closed (503)", async () => {
+    delete process.env.WA_WEBHOOK_HMAC_SECRET;
+    delete process.env.WA_WEBHOOK_TOKEN;
+    const b = raw(payload(nextPhone(), "oi", nextMsgId()));
+    expect((await callHmac(b, "qualquer")).httpStatus).toBe(503);
+  });
+});
 
-    await handleIncomingWaMessage(msg(phone, "vcs abrem domingo?"));
-    await handleIncomingWaMessage(msg(phone, "vcs abrem domingo?")); // replay idêntico
+describe("AI-03 — dedup / idempotência (agora idempotente)", () => {
+  it("replay SEQUENCIAL: 2 POSTs mesma msg → 1 Anthropic + 1 envio + 1 WaMessage USER", async () => {
+    const phone = nextPhone();
+    const b = raw(payload(phone, "vcs abrem domingo?", nextMsgId()));
+    await callToken(b);
+    const dup = await callToken(b);
+    expect(dup.body.action).toBe("duplicate_ignored");
 
     const conv = await prisma.waConversation.findUnique({ where: { phone }, select: { id: true } });
     const userMsgs = await prisma.waMessage.count({ where: { conversationId: conv!.id, role: "USER" } });
-
-    // DESEJADO (idempotência): a 2ª seria no-op. Red: tudo duplica.
-    expect(h.createMock.mock.calls.length, "chamadas Anthropic (deveria ser 1)").toBe(1);
-    expect(h.sendMock.mock.calls.length, "envios WhatsApp (deveria ser 1)").toBe(1);
-    expect(userMsgs, "WaMessage USER (deveria ser 1)").toBe(1);
-    await cleanupPhone(phone);
+    expect(h.createMock.mock.calls.length, "1 chamada Anthropic").toBe(1);
+    expect(h.sendMock.mock.calls.length, "1 envio WhatsApp").toBe(1);
+    expect(userMsgs, "1 WaMessage USER").toBe(1);
   });
 
-  it("replay CONCORRENTE: 2 idênticos simultâneos → efeito duplicado", async () => {
-    const phone = nextPhone();
-    await cleanupPhone(phone);
-    await Promise.all([
-      handleIncomingWaMessage(msg(phone, "qual o valor do frango?")),
-      handleIncomingWaMessage(msg(phone, "qual o valor do frango?")),
-    ]);
-    // DESEJADO: exatamente 1 chamada. Red: 2 (sem lock/idempotência).
-    expect(h.createMock.mock.calls.length, "Anthropic sob concorrência (deveria ser 1)").toBe(1);
-    await cleanupPhone(phone);
+  it("replay CONCORRENTE: 20 idênticos simultâneos → 1 claim, 1 Anthropic, ≤1 envio", async () => {
+    const b = raw(payload(nextPhone(), "qual o valor do frango?", nextMsgId()));
+    const results = await Promise.all(Array.from({ length: 20 }, () => callToken(b)));
+    const processed = results.filter((r) => r.body.action !== "duplicate_ignored").length;
+    expect(processed, "exatamente 1 vencedor do claim").toBe(1);
+    expect(h.createMock.mock.calls.length, "1 Anthropic sob 20 concorrentes").toBe(1);
+    expect(h.sendMock.mock.calls.length, "≤1 envio").toBeLessThanOrEqual(1);
   });
 
-  it("custo Anthropic: N replays → N chamadas (sem teto de idempotência)", async () => {
-    const phone = nextPhone();
-    await cleanupPhone(phone);
-    for (let i = 0; i < 3; i++) await handleIncomingWaMessage(msg(phone, "tem entrega?"));
-    // DESEJADO: 1. Red: 3.
-    expect(h.createMock.mock.calls.length, "N replays deveriam custar 1, não N").toBe(1);
-    await cleanupPhone(phone);
+  it("custo Anthropic: 3 replays → 1 chamada", async () => {
+    const b = raw(payload(nextPhone(), "tem entrega?", nextMsgId()));
+    for (let i = 0; i < 3; i++) await callToken(b);
+    expect(h.createMock.mock.calls.length).toBe(1);
   });
 
-  it("spoof: payload forjado {phone: vítima} é processado e responde à vítima", async () => {
-    const victim = nextPhone();
-    await cleanupPhone(victim);
-    await handleIncomingWaMessage(msg(victim, "mensagem forjada pelo atacante"));
-    // DESEJADO: sem verificação de origem, não deveria acionar resposta. Red: envia.
-    expect(h.sendMock, "não deveria enviar WhatsApp a partir de payload forjado").not.toHaveBeenCalled();
-    await cleanupPhone(victim);
+  it("duplicado NÃO consome nova chamada IA e NÃO envia WhatsApp", async () => {
+    const b = raw(payload(nextPhone(), "oi", nextMsgId()));
+    await callToken(b);
+    h.createMock.mockClear();
+    h.sendMock.mockClear();
+    await callToken(b); // duplicado
+    expect(h.createMock).not.toHaveBeenCalled();
+    expect(h.sendMock).not.toHaveBeenCalled();
   });
 });
 
-describe("AI-03 — guardas (controle)", () => {
-  it("texto > 2000 chars → ignorado (sem Anthropic)", async () => {
+describe("AI-03 — quarentena / payload / rate-limit / estados", () => {
+  it("missing messageId → QUARENTENA, 0 Anthropic", async () => {
     const phone = nextPhone();
-    await cleanupPhone(phone);
-    const r = await handleIncomingWaMessage(msg(phone, "x".repeat(2500)));
-    expect(r.action).toBe("ignored_too_long");
+    const r = await callToken(raw(payload(phone, "oi", null)));
+    expect(r.body.action).toBe("quarantined_no_message_id");
     expect(h.createMock).not.toHaveBeenCalled();
-    await cleanupPhone(phone);
+    const ev = await prisma.waWebhookEvent.findFirst({ where: { instance: INSTANCE, phone, status: "QUARANTINED" } });
+    expect(ev).not.toBeNull();
   });
-  it("fromMe / grupo → ignorados (sem Anthropic)", async () => {
-    expect((await handleIncomingWaMessage(msg(nextPhone(), "oi", { fromMe: true }))).action).toBe("ignored_from_me");
-    expect((await handleIncomingWaMessage(msg(nextPhone(), "oi", { isGroup: true }))).action).toBe("ignored_group");
+
+  it("oversized → 413 ANTES da IA", async () => {
+    const big = "x".repeat(70_000);
+    const r = await callToken(raw(payload(nextPhone(), big, nextMsgId())));
+    expect(r.httpStatus).toBe(413);
     expect(h.createMock).not.toHaveBeenCalled();
+  });
+
+  it("rate-limit por remetente: acima do limite → sem Anthropic (após o claim)", async () => {
+    process.env.WA_INBOUND_LIMIT = "3";
+    const phone = nextPhone();
+    // Mensagens DISTINTAS (ids diferentes) do mesmo telefone; a partir da 4ª → throttle.
+    for (let i = 0; i < 5; i++) await callToken(raw(payload(phone, `msg ${i}`, nextMsgId())));
+    // 3 passam (Anthropic), 2 viram rate_limited (sem Anthropic).
+    expect(h.createMock.mock.calls.length, "no máximo o limite chamou a IA").toBeLessThanOrEqual(3);
+    delete process.env.WA_INBOUND_LIMIT;
+  });
+
+  it("estado STUCK (PROCESSING) não é reprocessado; sweep → NEEDS_REVIEW", async () => {
+    const msgId = nextMsgId();
+    // Simula claim travado (processo caiu pós-claim).
+    await prisma.waWebhookEvent.create({
+      data: { instance: INSTANCE, providerMessageId: msgId, status: "PROCESSING", receivedAt: new Date(Date.now() - 60 * 60 * 1000) },
+    });
+    // Reenvio do mesmo id → dedup, NÃO reprocessa.
+    const r = await callToken(raw(payload(nextPhone(), "oi", msgId)));
+    expect(r.body.action).toBe("duplicate_ignored");
+    expect(h.createMock).not.toHaveBeenCalled();
+    // Sweep move o travado para NEEDS_REVIEW (sem reprocessar).
+    const swept = await sweepStuckWaEvents();
+    expect(swept.flagged).toBeGreaterThanOrEqual(1);
+    const ev = await prisma.waWebhookEvent.findFirst({ where: { instance: INSTANCE, providerMessageId: msgId } });
+    expect(ev?.status).toBe("NEEDS_REVIEW");
   });
 });

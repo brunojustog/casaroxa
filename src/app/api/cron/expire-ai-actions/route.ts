@@ -10,6 +10,7 @@ import {
   expirePendingActions,
   sweepStuckExecuting,
 } from "@/server/services/ai-action.service";
+import { sweepStuckWaEvents } from "@/server/ai/wa-webhook.service";
 
 export async function POST(req: Request) {
   const expected = process.env.CRON_TOKEN?.trim();
@@ -31,7 +32,8 @@ export async function POST(req: Request) {
   try {
     const expired = await expirePendingActions();
     const stuck = await sweepStuckExecuting();
-    return NextResponse.json({ ok: true, ...expired, ...stuck });
+    const waStuck = await sweepStuckWaEvents();
+    return NextResponse.json({ ok: true, ...expired, ...stuck, waStuckFlagged: waStuck.flagged });
   } catch (e) {
     console.error("[cron/expire-ai-actions]", e);
     return NextResponse.json(
