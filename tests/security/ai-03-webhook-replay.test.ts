@@ -24,7 +24,11 @@ vi.mock("@/server/auth-helpers", () => {
 });
 
 import { prisma } from "@/lib/prisma";
-import { processWaWebhook, sweepStuckWaEvents } from "@/server/ai/wa-webhook.service";
+import {
+  processWaWebhook,
+  sweepStuckWaEvents,
+  cleanupWaWebhookEvents,
+} from "@/server/ai/wa-webhook.service";
 
 const TOKEN = "wa-secret-teste-ai03";
 const HMAC = "hmac-secret-teste-ai03";
@@ -230,6 +234,80 @@ describe("AI-03 — quarentena / payload / rate-limit / estados", () => {
     // 3 passam (Anthropic), 2 viram rate_limited (sem Anthropic).
     expect(h.createMock.mock.calls.length, "no máximo o limite chamou a IA").toBeLessThanOrEqual(3);
     delete process.env.WA_INBOUND_LIMIT;
+  });
+
+  it("4) instance-bypass: mudar o campo 'instance' do payload NÃO burla o dedup", async () => {
+    const msgId = nextMsgId();
+    const phone = nextPhone();
+    // Mesmo messageId, mas 'instance' forjado diferente em cada POST.
+    const p1 = payload(phone, "oi", msgId) as Record<string, unknown>;
+    const p2 = payload(phone, "oi", msgId) as Record<string, unknown>;
+    (p1 as { instance?: string }).instance = "forjado-A";
+    (p2 as { instance?: string }).instance = "forjado-B";
+
+    await callToken(raw(p1));
+    const dup = await callToken(raw(p2));
+    // instance é server-side (WA_INSTANCE_ID) → os dois colidem no UNIQUE → dedup.
+    expect(dup.body.action).toBe("duplicate_ignored");
+    expect(h.createMock.mock.calls.length, "1 Anthropic apesar do instance forjado").toBe(1);
+    const evs = await prisma.waWebhookEvent.count({ where: { providerMessageId: msgId } });
+    expect(evs, "1 único evento (não 2)").toBe(1);
+  });
+
+  it("5) rate-limit pós-claim → estado terminal RATE_LIMITED (0 IA, 0 WhatsApp, replay no-op)", async () => {
+    process.env.WA_INBOUND_LIMIT = "1";
+    const phone = nextPhone();
+    // 1ª mensagem consome o limite (chama IA).
+    await callToken(raw(payload(phone, "primeira", nextMsgId())));
+    h.createMock.mockClear();
+    h.sendMock.mockClear();
+    // 2ª mensagem (id novo, mesmo phone): claim vence, rate-limit nega.
+    const throttledId = nextMsgId();
+    const r = await callToken(raw(payload(phone, "segunda", throttledId)));
+    expect(r.body.action).toBe("rate_limited");
+    expect(h.createMock, "0 Anthropic").not.toHaveBeenCalled();
+    expect(h.sendMock, "0 WhatsApp").not.toHaveBeenCalled();
+    const ev = await prisma.waWebhookEvent.findFirst({ where: { providerMessageId: throttledId } });
+    expect(ev?.status, "estado terminal RATE_LIMITED (não PROCESSING/NEEDS_REVIEW)").toBe("RATE_LIMITED");
+    // Replay do mesmo id continua sem processamento.
+    const replay = await callToken(raw(payload(phone, "segunda", throttledId)));
+    expect(replay.body.action).toBe("duplicate_ignored");
+    expect(h.createMock).not.toHaveBeenCalled();
+    // sweep NÃO toca RATE_LIMITED.
+    await sweepStuckWaEvents(0);
+    const ev2 = await prisma.waWebhookEvent.findFirst({ where: { providerMessageId: throttledId } });
+    expect(ev2?.status).toBe("RATE_LIMITED");
+    delete process.env.WA_INBOUND_LIMIT;
+  });
+
+  it("6) retenção: terminal antigo removido; recente/NEEDS_REVIEW preservados; idempotente", async () => {
+    const old = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000); // 100 dias
+    const oldTerminal = await prisma.waWebhookEvent.create({
+      data: { instance: INSTANCE, providerMessageId: nextMsgId(), status: "PROCESSED", receivedAt: old },
+      select: { id: true },
+    });
+    const oldRateLimited = await prisma.waWebhookEvent.create({
+      data: { instance: INSTANCE, providerMessageId: nextMsgId(), status: "RATE_LIMITED", receivedAt: old },
+      select: { id: true },
+    });
+    const oldNeedsReview = await prisma.waWebhookEvent.create({
+      data: { instance: INSTANCE, providerMessageId: nextMsgId(), status: "NEEDS_REVIEW", receivedAt: old },
+      select: { id: true },
+    });
+    const recentTerminal = await prisma.waWebhookEvent.create({
+      data: { instance: INSTANCE, providerMessageId: nextMsgId(), status: "PROCESSED", receivedAt: new Date() },
+      select: { id: true },
+    });
+
+    const r1 = await cleanupWaWebhookEvents(90);
+    expect(r1.deleted).toBeGreaterThanOrEqual(2);
+    expect(await prisma.waWebhookEvent.findUnique({ where: { id: oldTerminal.id } }), "PROCESSED antigo removido").toBeNull();
+    expect(await prisma.waWebhookEvent.findUnique({ where: { id: oldRateLimited.id } }), "RATE_LIMITED antigo removido").toBeNull();
+    expect(await prisma.waWebhookEvent.findUnique({ where: { id: oldNeedsReview.id } }), "NEEDS_REVIEW preservado").not.toBeNull();
+    expect(await prisma.waWebhookEvent.findUnique({ where: { id: recentTerminal.id } }), "recente preservado").not.toBeNull();
+
+    const r2 = await cleanupWaWebhookEvents(90); // idempotente
+    expect(r2.deleted).toBe(0);
   });
 
   it("estado STUCK (PROCESSING) não é reprocessado; sweep → NEEDS_REVIEW", async () => {

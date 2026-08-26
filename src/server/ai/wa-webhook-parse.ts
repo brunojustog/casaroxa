@@ -135,15 +135,12 @@ export function extractMessageId(body: unknown): string | null {
 }
 
 /**
- * Identificador da instância (multi-tenant do WuzAPI). Casa Roxa tem 1 instância,
- * então caímos em WA_INSTANCE_ID (env). Se o payload trouxer um id de instância,
- * usamos ele para robustez.
+ * AI-03 3B.1 — identidade da instância vem SOMENTE de configuração server-side
+ * (`WA_INSTANCE_ID`). Casa Roxa opera 1 instância. NÃO derivamos do payload: se
+ * o `instance` viesse do corpo, um atacante mudaria o campo e cada valor forjado
+ * viraria uma chave (instance, messageId) "nova" → bypass da deduplicação.
+ * Ignoramos o parâmetro `body` de propósito (mantido só pela assinatura estável).
  */
-export function extractInstance(body: unknown): string {
-  const fromBody =
-    str(get(body, ["instance"])) ??
-    str(get(body, ["instanceId"])) ??
-    str(get(body, ["user"])) ??
-    str(get(body, ["token"]));
-  return fromBody ?? process.env.WA_INSTANCE_ID?.trim() ?? "default";
+export function resolveInstance(): string {
+  return process.env.WA_INSTANCE_ID?.trim() || "default";
 }

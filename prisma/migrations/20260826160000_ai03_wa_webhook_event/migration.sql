@@ -1,6 +1,6 @@
 -- AI-03 — idempotência/dedup do webhook WhatsApp + estado de processamento.
 
-CREATE TYPE "WaEventStatus" AS ENUM ('PROCESSING', 'PROCESSED', 'FAILED', 'NEEDS_REVIEW', 'QUARANTINED');
+CREATE TYPE "WaEventStatus" AS ENUM ('PROCESSING', 'PROCESSED', 'RATE_LIMITED', 'FAILED', 'NEEDS_REVIEW', 'QUARANTINED');
 
 CREATE TABLE "WaWebhookEvent" (
     "id" TEXT NOT NULL,

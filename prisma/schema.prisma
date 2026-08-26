@@ -908,7 +908,8 @@ model WaMessage {
 /// replay (sequencial OU concorrente) do MESMO evento não seja reprocessado.
 enum WaEventStatus {
   PROCESSING // claim feito; atendente em andamento
-  PROCESSED // terminal: respondido, ignorado por gate, ou throttled
+  PROCESSED // terminal: respondido ou ignorado por gate
+  RATE_LIMITED // terminal: reivindicado mas barrado pelo rate-limit (sem IA/envio)
   FAILED // falha conhecida antes de efeito externo
   NEEDS_REVIEW // resultado incerto (ex.: erro após possível envio) — sem reprocesso automático
   QUARANTINED // evento Message sem providerMessageId válido — nunca chama IA

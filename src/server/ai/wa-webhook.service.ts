@@ -6,8 +6,14 @@
  *
  * - Auth: HMAC-SHA256 do RAW BODY quando `WA_WEBHOOK_HMAC_SECRET` está setado
  *   (timing-safe, fail-closed); senão token bearer via header `x-webhook-token`
- *   (timing-safe). `?token=` só é aceito enquanto `WA_WEBHOOK_ALLOW_QUERY_TOKEN`
- *   ≠ "false" (compat de migração; o estado final não depende da query).
+ *   (timing-safe). `?token=` só é aceito quando `WA_WEBHOOK_ALLOW_QUERY_TOKEN`
+ *   == "true" (default seguro = false; compat de cutover; o estado final não
+ *   depende da query).
+ *
+ *   ⚠️ HMAC = INATIVO hoje: o FZAP atual NÃO assina o raw body (não há campo de
+ *   assinatura na config de webhook dele). A proteção ATIVA em produção é:
+ *   token secreto em HEADER + TLS + deduplicação + rate-limit. O suporte a HMAC
+ *   fica pronto no código e só passa a valer se/quando o gateway assinar.
  * - Dedup: claim INSERT-first em `WaWebhookEvent (instance, providerMessageId)`
  *   UNIQUE → replay sequencial e concorrente reprocessam 0×.
  * - Sem messageId válido → QUARENTENA (nunca chama IA).
@@ -28,7 +34,7 @@ import {
   extractReferral,
   extractEventType,
   extractMessageId,
-  extractInstance,
+  resolveInstance,
 } from "@/server/ai/wa-webhook-parse";
 
 const num = (v: string | undefined, d: number) => {
@@ -43,6 +49,7 @@ const SENDER_WINDOW = () => num(process.env.WA_INBOUND_WINDOW_SECONDS, 60);
 const GLOBAL_LIMIT = () => num(process.env.WA_INBOUND_GLOBAL_LIMIT, 120);
 const GLOBAL_WINDOW = () => num(process.env.WA_INBOUND_GLOBAL_WINDOW_SECONDS, 60);
 const STUCK_MINUTES = () => num(process.env.WA_EVENT_STUCK_MINUTES, 5);
+const RETENTION_DAYS = () => num(process.env.WA_WEBHOOK_EVENT_RETENTION_DAYS, 90);
 
 // ---- Comparação timing-safe (padrão PAY-01) ----
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -83,8 +90,9 @@ function authenticate(input: WebhookAuthInput): WebhookResult | null {
     }
     return null;
   }
-  // Bearer token timing-safe. Header preferido; query só em compat de migração.
-  const allowQuery = (process.env.WA_WEBHOOK_ALLOW_QUERY_TOKEN ?? "true").toLowerCase() !== "false";
+  // Bearer token timing-safe. Header preferido; `?token=` (query) só quando
+  // EXPLICITAMENTE habilitado durante o cutover. Default seguro = false.
+  const allowQuery = (process.env.WA_WEBHOOK_ALLOW_QUERY_TOKEN ?? "false").toLowerCase() === "true";
   const received = input.headerToken ?? (allowQuery ? input.queryToken : null);
   if (!received || !timingSafeEqualStr(received, token!)) {
     return { httpStatus: 401, body: { ok: false } };
@@ -121,7 +129,7 @@ export async function processWaWebhook(input: WebhookAuthInput): Promise<Webhook
   if (!parsed.phone || !text) return ok({ action: "ignored_unparsed" });
   if (text.length > 2000) return ok({ action: "ignored_too_long" });
 
-  const instance = extractInstance(body);
+  const instance = resolveInstance(); // server-side (não vem do payload — evita bypass de dedup)
   const phone = normalizePhone(parsed.phone);
 
   // 3) CLAIM / DEDUP (INSERT-first). Sem messageId → QUARENTENA (nunca chama IA).
@@ -153,9 +161,12 @@ export async function processWaWebhook(input: WebhookAuthInput): Promise<Webhook
     ? await checkRateLimit({ scope: "wa-inbound-global", key: instance, limit: GLOBAL_LIMIT(), windowSeconds: GLOBAL_WINDOW() })
     : { allowed: true, retryAfterSeconds: 0, remaining: 0 };
   if (!sender.allowed || !global.allowed) {
+    // Estado TERMINAL próprio (não PROCESSED, não NEEDS_REVIEW): o evento foi
+    // reivindicado mas barrado — 0 IA, 0 envio. Não fica preso em PROCESSING e a
+    // varredura de travados não o toca. Replay do mesmo id continua no-op (dedup).
     await prisma.waWebhookEvent.update({
       where: { id: eventId },
-      data: { status: "PROCESSED", processedAt: new Date(), failureMessage: "rate-limited (sem resposta)" },
+      data: { status: "RATE_LIMITED", processedAt: new Date(), failureMessage: "rate-limited (sem resposta)" },
     });
     return ok({ action: "rate_limited", retryAfterSeconds: Math.max(sender.retryAfterSeconds, global.retryAfterSeconds) });
   }
@@ -201,4 +212,22 @@ export async function sweepStuckWaEvents(stuckMinutes = STUCK_MINUTES()): Promis
     data: { status: "NEEDS_REVIEW", failedAt: new Date(), failureMessage: "processo interrompido durante o processamento" },
   });
   return { flagged: r.count };
+}
+
+/**
+ * AI-03 3B.1 — retenção: remove eventos TERMINAIS SEGUROS além da janela.
+ * Preserva PROCESSING (em voo) e NEEDS_REVIEW (precisa de humano) e FAILED
+ * (auditável) — nunca apaga esses. Idempotente. Roda no cron de manutenção.
+ */
+export async function cleanupWaWebhookEvents(
+  retentionDays = RETENTION_DAYS(),
+): Promise<{ deleted: number }> {
+  const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+  const r = await prisma.waWebhookEvent.deleteMany({
+    where: {
+      status: { in: ["PROCESSED", "RATE_LIMITED", "QUARANTINED"] },
+      receivedAt: { lt: cutoff },
+    },
+  });
+  return { deleted: r.count };
 }
