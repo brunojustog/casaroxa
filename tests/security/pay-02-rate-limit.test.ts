@@ -1,0 +1,163 @@
+import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
+
+/**
+ * PAY-02 — Ausência de rate-limit por IP nos endpoints públicos.
+ *
+ * Superfície:
+ *   - src/app/api/public/otp/request/route.ts      (OTP/WhatsApp-bombing)
+ *   - src/app/api/public/payments/pay-card/route.ts (card-testing)
+ *
+ * Nenhum handler público aplica throttle por IP. O `otp.service` limita
+ * SÓ por telefone (cooldown 60s + 3 ativos/hora — otp.service.ts:69-97);
+ * o IP é só GRAVADO (`ip: ip ?? null`, linha 104) e NUNCA usado em WHERE.
+ * Iterando telefones, um único IP dispara N envios de WhatsApp.
+ * O `pay-card` sequer olha o IP para limitar — repassa direto ao Asaas.
+ *
+ * Estes testes afirmam o INVARIANTE DESEJADO (limite por IP → 429 no excesso),
+ * exatamente como os testes DATA-* afirmam o invariante seguro. Como não há
+ * limite, o excesso NÃO recebe 429 → a asserção FALHA (red) e reproduz a falha.
+ *
+ * Efeitos externos são STUBADOS (vi.mock). Prisma é o REAL de staging (5544).
+ * Fixtures marcadas pelo IP de teste (TEST-NET-3, RFC 5737) e limpas ao fim.
+ */
+
+// --- Stubs de efeitos externos (nunca WhatsApp/Asaas reais) ---------------
+
+// auth-helpers puxa next-auth (Edge) na cadeia de import — quebra no vitest.
+// Os handlers públicos só usam `BusinessError` daqui (sem requireAuth).
+vi.mock("@/server/auth-helpers", () => {
+  class BusinessError extends Error {}
+  return { BusinessError };
+});
+
+// OTP: sendText tem de "dar certo" (status !== FAILED), senão requestOtp
+// apaga o challenge. Simulamos envio bem-sucedido para contá-lo como disparo.
+vi.mock("@/server/services/whatsapp.service", () => ({
+  sendText: vi
+    .fn()
+    .mockResolvedValue({ ok: true, status: "SENT", logId: "stub" }),
+}));
+
+// pay-card: o service que fala com o Asaas é stubado. Contamos quantas
+// tentativas o HANDLER repassa ao processador para o MESMO saleId/IP.
+vi.mock("@/server/services/payment.service", () => ({
+  paySaleWithCreditCard: vi
+    .fn()
+    // "cartão recusado" — o cenário clássico de card-testing: cada número
+    // testado responde negado, mas o atacante segue testando sem cap.
+    .mockResolvedValue({ paid: false, status: "DECLINED" }),
+}));
+
+import { prisma } from "@/lib/prisma";
+import { sendText } from "@/server/services/whatsapp.service";
+import { paySaleWithCreditCard } from "@/server/services/payment.service";
+import { POST as otpRequest } from "@/app/api/public/otp/request/route";
+import { POST as payCard } from "@/app/api/public/payments/pay-card/route";
+
+// IP único do "atacante" (mesmo header em todas as chamadas).
+const ATTACKER_IP = "203.0.113.77"; // TEST-NET-3 (RFC 5737)
+
+// Limite POR IP que um sistema saudável imporia (não existe hoje).
+const IP_LIMIT = 5;
+const N_ATTEMPTS = 10; // > IP_LIMIT: o excesso DEVERIA ser bloqueado.
+
+function otpReq(phone: string): Request {
+  return new Request("http://localhost/api/public/otp/request", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      // MESMO IP em toda chamada — só o telefone varia.
+      "x-forwarded-for": `${ATTACKER_IP}, 10.0.0.1`,
+    },
+    body: JSON.stringify({ phone }),
+  });
+}
+
+function payCardReq(saleId: string, cardNumber: string): Request {
+  return new Request("http://localhost/api/public/payments/pay-card", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": `${ATTACKER_IP}, 10.0.0.1`,
+    },
+    body: JSON.stringify({
+      saleId,
+      card: {
+        holderName: "TESTE PAY02",
+        number: cardNumber,
+        expiry: "12/30",
+        ccv: "123",
+      },
+    }),
+  });
+}
+
+async function clearOtp() {
+  // Escopo estreito: só os challenges gerados por este teste (nosso IP).
+  await prisma.otpChallenge.deleteMany({ where: { ip: ATTACKER_IP } });
+}
+
+describe("PAY-02 · ausência de rate-limit por IP nos endpoints públicos", () => {
+  beforeEach(async () => {
+    await clearOtp();
+    vi.mocked(sendText).mockClear();
+    vi.mocked(paySaleWithCreditCard).mockClear();
+  });
+  afterAll(async () => {
+    await clearOtp();
+    await prisma.$disconnect();
+  });
+
+  it(`OTP-bombing: ${N_ATTEMPTS} telefones do MESMO IP → deveria haver 429 no excesso (não há)`, async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < N_ATTEMPTS; i++) {
+      // Telefone brasileiro válido e DISTINTO a cada iteração (evita o
+      // cooldown/limite por telefone) — o único eixo constante é o IP.
+      const phone = `551499${String(100000 + i).padStart(6, "0")}`;
+      const res = await otpRequest(otpReq(phone));
+      statuses.push(res.status);
+    }
+
+    const accepted = statuses.filter((s) => s === 200).length;
+    const blockedByIp = statuses.filter((s) => s === 429).length;
+    const whatsappsSent = vi.mocked(sendText).mock.calls.length;
+
+    // EVIDÊNCIA da falha: todas passaram, todas dispararam WhatsApp, 0 bloqueios.
+    // (não são as asserções principais — servem para o log de reprodução)
+    console.log(
+      `[PAY-02][otp] aceitas=${accepted} 429=${blockedByIp} whatsapp_disparados=${whatsappsSent}`,
+    );
+
+    // INVARIANTE DESEJADO (o que um limite por IP garantiria):
+    // acima de IP_LIMIT chamadas do mesmo IP, o excedente recebe 429.
+    // Como NÃO existe limite por IP, blockedByIp === 0 → estas FALHAM (red).
+    expect(blockedByIp).toBeGreaterThan(0);
+    expect(accepted).toBeLessThanOrEqual(IP_LIMIT);
+    // E nenhum sistema saudável dispararia N mensagens de WhatsApp de um só IP.
+    expect(whatsappsSent).toBeLessThanOrEqual(IP_LIMIT);
+  });
+
+  it(`card-testing: ${N_ATTEMPTS} cartões na MESMA Sale/IP → deveria haver cap (não há)`, async () => {
+    const saleId = "pay02-sale-cardtesting";
+    const statuses: number[] = [];
+    for (let i = 0; i < N_ATTEMPTS; i++) {
+      // Cada iteração "testa" um número de cartão diferente na mesma venda.
+      const cardNumber = `4000${String(100000000000 + i).padStart(12, "0")}`;
+      const res = await payCard(payCardReq(saleId, cardNumber));
+      statuses.push(res.status);
+    }
+
+    const reachedProcessor = vi.mocked(paySaleWithCreditCard).mock.calls.length;
+    const blockedByCap = statuses.filter((s) => s === 429).length;
+
+    console.log(
+      `[PAY-02][pay-card] repassadas_ao_asaas=${reachedProcessor} 429=${blockedByCap}`,
+    );
+
+    // INVARIANTE DESEJADO: um cap por saleId/IP barra o excesso ANTES do Asaas,
+    // impedindo teste de cartões pela conta da loja. Sem cap, o handler repassa
+    // todas as N tentativas ao processador → estas FALHAM (red).
+    expect(blockedByCap).toBeGreaterThan(0);
+    expect(reachedProcessor).toBeLessThanOrEqual(IP_LIMIT);
+  });
+});
