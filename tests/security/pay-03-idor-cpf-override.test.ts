@@ -43,11 +43,15 @@ vi.mock("@/server/services/whatsapp.service", () => ({
 // --- Stub do Asaas: nenhuma rede real; captura o que seria propagado. ---
 // vi.hoisted → as spies existem antes do factory hoistado de vi.mock.
 const { createAsaasCustomerMock, updateAsaasCustomerMock } = vi.hoisted(() => ({
-  createAsaasCustomerMock: vi.fn(async () => ({
-    ok: true as const,
-    customerId: "pay03-asaas-cust",
-  })),
-  updateAsaasCustomerMock: vi.fn(async () => ({ ok: true as const })),
+  createAsaasCustomerMock: vi.fn(
+    async (_input: { cpfCnpj?: string | null } & Record<string, unknown>) => ({
+      ok: true as const,
+      customerId: "pay03-asaas-cust",
+    }),
+  ),
+  updateAsaasCustomerMock: vi.fn(
+    async (_arg: Record<string, unknown>) => ({ ok: true as const }),
+  ),
 }));
 
 vi.mock("@/server/services/asaas.service", () => ({
@@ -184,5 +188,64 @@ describe("PAY-03 — IDOR de escrita: cpfCnpjOverride sobrescreve CPF de terceir
       createAsaasCustomerMock.mock.calls[0]?.[0]?.cpfCnpj ??
       updateAsaasCustomerMock.mock.calls[0]?.[0];
     expect(propagatedCpf).not.toBe(ATTACKER_CPF);
+  });
+
+  it("nega cliente AUTENTICADO que não é dono do recurso (posse explícita)", async () => {
+    const owner = await prisma.customer.create({
+      data: { name: "pay03-Owner", phone: "pay03-5514900000010", cpfCnpj: null },
+    });
+    const other = await prisma.customer.create({
+      data: { name: "pay03-Other", phone: "pay03-5514900000011" },
+    });
+    const reqOwner = await prisma.orderRequest.create({
+      data: {
+        customerName: "pay03-Owner",
+        customerPhone: "pay03-5514900000010",
+        customerId: owner.id,
+        requestedFor: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
+        depositRequiredCents: 1000,
+      },
+    });
+    let threw = false;
+    try {
+      await initiateOrderRequestDepositPayment({
+        orderRequestId: reqOwner.id,
+        cpfCnpj: VICTIM_CPF,
+        actingCustomerId: other.id, // autenticado como TERCEIRO
+      });
+    } catch {
+      threw = true;
+    }
+    expect(threw, "deveria negar cliente autenticado não-dono").toBe(true);
+    const o = await prisma.customer.findUnique({
+      where: { id: owner.id },
+      select: { cpfCnpj: true },
+    });
+    expect(o?.cpfCnpj).toBeNull(); // CPF do dono intacto
+  });
+
+  it("permite o DONO preencher o CPF quando está nulo (fill-if-null)", async () => {
+    const owner = await prisma.customer.create({
+      data: { name: "pay03-Owner2", phone: "pay03-5514900000012", cpfCnpj: null },
+    });
+    const reqOwner = await prisma.orderRequest.create({
+      data: {
+        customerName: "pay03-Owner2",
+        customerPhone: "pay03-5514900000012",
+        customerId: owner.id,
+        requestedFor: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
+        depositRequiredCents: 1000,
+      },
+    });
+    await initiateOrderRequestDepositPayment({
+      orderRequestId: reqOwner.id,
+      cpfCnpj: VICTIM_CPF,
+      actingCustomerId: owner.id, // o próprio dono
+    });
+    const o = await prisma.customer.findUnique({
+      where: { id: owner.id },
+      select: { cpfCnpj: true },
+    });
+    expect(o?.cpfCnpj).toBe(VICTIM_CPF); // preenchido pois estava nulo
   });
 });

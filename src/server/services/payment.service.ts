@@ -95,6 +95,16 @@ async function getOrCreateAsaasCustomer(
   }
 
   if (cpfCnpjOverride && cpfCnpjOverride !== customer.cpfCnpj) {
+    // PAY-03: o CPF/CNPJ só pode ser PREENCHIDO quando ainda está nulo. Nunca
+    // sobrescrever um valor já cadastrado e divergente — isso evita (a) IDOR de
+    // escrita (terceiro com o id do recurso corromper o dado fiscal de outro
+    // cliente) e (b) troca acidental silenciosa. Correção de um CPF já salvo
+    // exige um fluxo dedicado com a loja, não este caminho público.
+    if (customer.cpfCnpj) {
+      throw new BusinessError(
+        "O CPF/CNPJ informado diverge do já cadastrado neste contato. Por segurança não alteramos automaticamente — fale com a loja para corrigir.",
+      );
+    }
     await prisma.customer.update({
       where: { id: customer.id },
       data: { cpfCnpj: cpfCnpjOverride },
@@ -167,6 +177,8 @@ type InitiateInput =
       saleId: string;
       billingType: OnlinePaymentBillingType;
       cpfCnpj?: string;
+      /** PAY-03: cliente autenticado que inicia o pagamento (posse). */
+      actingCustomerId?: string | null;
     }
   | {
       kind: "raffle";
@@ -196,6 +208,7 @@ async function initiateSalePayment(input: {
   saleId: string;
   billingType: OnlinePaymentBillingType;
   cpfCnpj?: string;
+  actingCustomerId?: string | null;
 }): Promise<InitiateOnlinePaymentResult> {
   const sale = await prisma.sale.findUnique({
     where: { id: input.saleId },
@@ -210,6 +223,14 @@ async function initiateSalePayment(input: {
     },
   });
   if (!sale) throw new BusinessError("Pedido não encontrado.");
+  // PAY-03: posse explícita — cliente autenticado ≠ dono do pedido é negado.
+  if (
+    sale.customerId &&
+    input.actingCustomerId &&
+    input.actingCustomerId !== sale.customerId
+  ) {
+    throw new BusinessError("Você não tem acesso a este pedido.");
+  }
   if (sale.status === SaleStatus.CANCELADA) {
     throw new BusinessError("Pedido cancelado — não pode pagar.");
   }
@@ -492,6 +513,15 @@ async function initiateRafflePayment(input: {
 export async function initiateOrderRequestDepositPayment(input: {
   orderRequestId: string;
   cpfCnpj?: string;
+  /**
+   * PAY-03: contexto de posse. `actingCustomerId` = cliente autenticado
+   * (sessão) que está iniciando o pagamento, ou null p/ guest. Quando o
+   * recurso já tem dono (`customerId`), um cliente autenticado DIFERENTE do dono
+   * é negado (IDOR). Guest (sem sessão) é tolerado só porque o CPF alheio já
+   * está protegido pelo hardening acima; a autorização forte de guest é o
+   * access token de capability (ver 16-LOTE2-IMPLEMENTATION.md).
+   */
+  actingCustomerId?: string | null;
 }): Promise<InitiateOnlinePaymentResult> {
   const req = await prisma.orderRequest.findUnique({
     where: { id: input.orderRequestId },
@@ -506,6 +536,15 @@ export async function initiateOrderRequestDepositPayment(input: {
     },
   });
   if (!req) throw new BusinessError("Encomenda não encontrada.");
+  // PAY-03: posse explícita — cliente autenticado que não é o dono do recurso
+  // não pode agir sobre ele (não confiar no id não-enumerável como autorização).
+  if (
+    req.customerId &&
+    input.actingCustomerId &&
+    input.actingCustomerId !== req.customerId
+  ) {
+    throw new BusinessError("Você não tem acesso a esta encomenda.");
+  }
   if (!req.depositRequiredCents || req.depositRequiredCents <= 0) {
     throw new BusinessError("Encomenda sem sinal configurado.");
   }

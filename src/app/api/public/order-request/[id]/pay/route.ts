@@ -12,6 +12,7 @@ import { z } from "zod";
 import { isValidCpfOrCnpj } from "@/lib/cpf-cnpj";
 import { BusinessError } from "@/server/auth-helpers";
 import { initiateOrderRequestDepositPayment } from "@/server/services/payment.service";
+import { getAuthedCustomer } from "@/server/services/customer-session.service";
 
 const schema = z.object({
   cpfCnpj: z
@@ -49,9 +50,12 @@ export async function POST(
   }
 
   try {
+    // PAY-03: posse — se houver sessão de cliente, o serviço exige que seja o dono.
+    const actingCustomer = await getAuthedCustomer();
     const result = await initiateOrderRequestDepositPayment({
       orderRequestId: id,
       cpfCnpj: parsed.data.cpfCnpj,
+      actingCustomerId: actingCustomer?.id ?? null,
     });
     return NextResponse.json({
       ok: true,

@@ -75,7 +75,7 @@ async function callJwt(token: Record<string, unknown>) {
 
 /** Chama o callback session como o NextAuth faz a cada getSession/auth(). */
 async function callSession(token: Record<string, unknown>) {
-  const session = authConfig.callbacks!.session as (args: {
+  const session = authConfig.callbacks!.session as unknown as (args: {
     session: { user: Record<string, unknown> };
     token: Record<string, unknown>;
   }) => Promise<{ user: Record<string, unknown> }>;

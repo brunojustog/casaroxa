@@ -4,6 +4,7 @@ import {
   NeedCpfError,
 } from "@/server/services/payment.service";
 import { BusinessError } from "@/server/auth-helpers";
+import { getAuthedCustomer } from "@/server/services/customer-session.service";
 import { z } from "zod";
 
 /** Endpoint pra pagamento online de Sale (pedido). Rifa tem endpoint próprio. */
@@ -46,11 +47,14 @@ export async function POST(req: Request) {
   }
 
   try {
+    // PAY-03: posse — se houver sessão de cliente, o serviço exige que seja o dono.
+    const actingCustomer = await getAuthedCustomer();
     const result = await initiateOnlinePayment({
       kind: "sale",
       saleId: parsed.data.saleId,
       billingType: parsed.data.billingType,
       cpfCnpj,
+      actingCustomerId: actingCustomer?.id ?? null,
     });
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {
