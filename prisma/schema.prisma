@@ -2233,3 +2233,16 @@ model CashMovement {
 
   @@index([sessionId])
 }
+
+/// Anti-abuso persistente (AUTH-01 / PAY-02). Cada linha = 1 tentativa num
+/// escopo/chave. A janela deslizante conta tentativas recentes por (scope,key).
+/// Sobrevive a restart (Postgres). Limpeza por cron/TTL.
+model RateLimitHit {
+  id        String   @id @default(cuid())
+  scope     String
+  key       String
+  createdAt DateTime @default(now())
+
+  @@index([scope, key, createdAt])
+  @@index([createdAt])
+}

@@ -93,8 +93,11 @@ function payCardReq(saleId: string, cardNumber: string): Request {
 }
 
 async function clearOtp() {
-  // Escopo estreito: só os challenges gerados por este teste (nosso IP).
+  // Escopo estreito: só os challenges e hits de rate-limit deste teste (nosso IP).
   await prisma.otpChallenge.deleteMany({ where: { ip: ATTACKER_IP } });
+  await prisma.rateLimitHit.deleteMany({
+    where: { key: { contains: ATTACKER_IP } },
+  });
 }
 
 describe("PAY-02 · ausência de rate-limit por IP nos endpoints públicos", () => {

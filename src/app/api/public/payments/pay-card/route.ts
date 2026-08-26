@@ -9,6 +9,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { paySaleWithCreditCard } from "@/server/services/payment.service";
 import { BusinessError } from "@/server/auth-helpers";
+import {
+  checkRateLimit,
+  ipFromRequest,
+} from "@/server/services/rate-limit.service";
 
 const digits = (v: string) => v.replace(/\D/g, "");
 
@@ -53,6 +57,25 @@ export async function POST(req: Request) {
   }
 
   const { saleId, card, billing } = parsed.data;
+
+  // PAY-02: cap de tentativas de cartão por IP+saleId (impede card-testing —
+  // testar N cartões roubados na mesma venda pela conta Asaas da loja).
+  const rl = await checkRateLimit({
+    scope: "pay-card",
+    key: `${ipFromRequest(req)}|${saleId}`,
+    limit: 3,
+    windowSeconds: 10 * 60,
+  });
+  if (!rl.allowed) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Muitas tentativas de pagamento. Aguarde alguns minutos.",
+      },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } },
+    );
+  }
+
   const [mm, yy] = card.expiry.split("/").map((s) => s.trim());
   const expiryYear = yy.length === 2 ? `20${yy}` : yy;
   const remoteIp =

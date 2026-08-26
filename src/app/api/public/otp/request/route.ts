@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { requestOtp } from "@/server/services/otp.service";
 import { BusinessError } from "@/server/auth-helpers";
+import {
+  checkRateLimit,
+  ipFromRequest,
+} from "@/server/services/rate-limit.service";
 
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as { phone?: string } | null;
@@ -10,10 +14,22 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
-  const ip =
-    req.headers.get("x-forwarded-for")?.split(",")[0].trim() ??
-    req.headers.get("x-real-ip") ??
-    null;
+  const ip = ipFromRequest(req);
+
+  // PAY-02: limite por IP (impede um mesmo IP disparar OTP p/ muitos telefones =
+  // WhatsApp-bombing). O limite por telefone continua no otp.service.
+  const rlIp = await checkRateLimit({
+    scope: "otp-ip",
+    key: ip,
+    limit: 5,
+    windowSeconds: 10 * 60,
+  });
+  if (!rlIp.allowed) {
+    return NextResponse.json(
+      { ok: false, error: "Muitas solicitações. Tente novamente em instantes." },
+      { status: 429, headers: { "Retry-After": String(rlIp.retryAfterSeconds) } },
+    );
+  }
 
   try {
     const result = await requestOtp(body.phone, ip ?? undefined);

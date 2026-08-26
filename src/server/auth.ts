@@ -1,10 +1,9 @@
 import NextAuth, { type DefaultSession } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
-import bcrypt from "bcryptjs";
-import { z } from "zod";
-import { prisma } from "@/lib/prisma";
 import type { UserRole } from "@prisma/client";
 import { authConfig } from "./auth.config";
+import { verifyLoginCredentials, RateLimitError } from "./auth-credentials";
+import { ipFromRequest } from "./services/rate-limit.service";
 
 declare module "next-auth" {
   interface Session {
@@ -18,11 +17,6 @@ declare module "next-auth" {
   }
 }
 
-const credentialsSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
-});
-
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
   providers: [
@@ -32,26 +26,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         email: { label: "E-mail", type: "email" },
         password: { label: "Senha", type: "password" },
       },
-      async authorize(raw) {
-        const parsed = credentialsSchema.safeParse(raw);
-        if (!parsed.success) return null;
-
-        const user = await prisma.user.findUnique({
-          where: { email: parsed.data.email },
-        });
-        if (!user) return null;
-        // Usuário desativado não consegue logar.
-        if (!user.active) return null;
-
-        const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
-        if (!valid) return null;
-
-        return {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          role: user.role,
-        };
+      async authorize(raw, request) {
+        // AUTH-01: anti-abuso por IP+email no serviço testável.
+        const ip =
+          request instanceof Request ? ipFromRequest(request) : "unknown";
+        try {
+          return await verifyLoginCredentials(raw, ip);
+        } catch (e) {
+          // Estouro de rate-limit → falha de login (null); Auth.js não vaza o motivo.
+          if (e instanceof RateLimitError) return null;
+          throw e;
+        }
       },
     }),
   ],

@@ -11,7 +11,7 @@
 | 2 | PAY-01 | ✅ **FIXED (staging)** |
 | 3 | AUTH-02 | ✅ **FIXED (staging)** |
 | 4 | PAY-04 | ✅ **FIXED (staging)** |
-| 5 | AUTH-01 + PAY-02 | ⏳ |
+| 5 | AUTH-01 + PAY-02 | ✅ **FIXED (staging)** |
 
 ---
 
@@ -94,3 +94,25 @@ Bruno pediu para avaliar o impacto de disponibilidade antes de tornar a reconsul
 - Teste: `tests/security/pay-04-idor-read.test.ts` — **3/3 verde**: guest → 200 sem `customerName`; dono autenticado → 200; terceiro autenticado → 404 (sem vazar payload).
 - Regressões: tsc 0 · lint 0 · unit 32/32 · integração 10/10.
 - Arquivos: `src/server/services/sales.service.ts`, `src/app/api/public/sale/[id]/route.ts`, `src/app/(site)/pedido/[id]/page.tsx`, `src/components/public/OrderTrackingClient.tsx`.
+
+---
+
+## 5. AUTH-01 + PAY-02 — camada compartilhada de anti-abuso · FIXED (staging)
+
+### Mecanismo comum (persistente, não em memória)
+- **Nova tabela `RateLimitHit`** (Postgres) → janela deslizante **sobrevive a restart**. Migração `20260826000001_add_rate_limit_hit`.
+- **`rate-limit.service.ts`**: `checkRateLimit({ scope, key, limit, windowSeconds })` conta tentativas recentes de `(scope,key)` e bloqueia com `retryAfter`; `clearRateLimit` zera após sucesso; `ipFromRequest` extrai o IP (proxy-aware). A **chave inclui IP + alvo** (não a conta) → **não permite DoS de um alvo legítimo por outro IP**.
+- Proteção por **IP + identidade/alvo + janela + cooldown** (o cooldown é natural: bloqueado até as tentativas envelhecerem na janela).
+
+### Aplicação
+- **LOGIN (AUTH-01):** `verifyLoginCredentials(raw, ip)` (`auth-credentials.ts`) — rate-limit por **IP+email** (8/15min), `bcrypt.compare` sempre executa (hash dummy quando o usuário não existe → não vaza existência), sucesso zera o contador. `auth.ts` `authorize` chama isso com o IP do request; estouro → login falha (null). **Não trava a conta** → sem DoS ao usuário legítimo.
+- **OTP (PAY-02):** `otp/request/route.ts` — limite por **IP** (5/10min) além do limite por telefone já existente no `otp.service` → impede um IP disparar WhatsApp p/ muitos telefones. `429 + Retry-After` no excesso.
+- **CARTÃO (PAY-02):** `payments/pay-card/route.ts` — cap por **IP+saleId** (3/10min) → impede card-testing na mesma venda pela conta Asaas da loja. `429` no excesso.
+
+### Evidência
+- `tests/security/auth-01-login-rate-limit.test.ts` — **3/3**: bloqueia após o limite (IP+email); outro IP com senha certa passa (**sem DoS ao legítimo**); login válido zera o contador.
+- `tests/security/pay-02-rate-limit.test.ts` — **2/2**: OTP 10 do mesmo IP → 5 aceitas / 5 × 429 / 5 WhatsApp; pay-card 10 na mesma venda → 3 ao processador / 7 × 429.
+- **Suíte security completa: 6 arquivos, 20 testes verdes.** Regressões: tsc 0 · lint 0 · unit 32/32 · integração 10/10.
+- Arquivos: `rate-limit.service.ts` (novo), `auth-credentials.ts` (novo), `auth.ts`, `otp/request/route.ts`, `pay-card/route.ts`, `schema.prisma` (+ migração), `RateLimitHit`.
+
+> **Limpeza/TTL:** a `RateLimitHit` cresce com o tráfego; recomendo um cron de limpeza (`DELETE WHERE createdAt < now()-1d`) — mesma infra dos crons existentes. Documentado como operação pós-deploy.
