@@ -15,8 +15,13 @@ export async function approveAiActionAction(
   id: string,
 ): Promise<ActionResult<{ id: string; result?: unknown }>> {
   const result = await runAction(async () => {
+    // requireRole revalida no banco: usuário existe + active + role ATUAL (AUTH-02).
     const user = await requireRole("ADMIN");
-    const out = await approveAction(id, user.id);
+    const out = await approveAction(id, {
+      id: user.id,
+      role: user.role,
+      active: user.active,
+    });
     return { id: out.id, result: out.result };
   });
   if (result.ok) {

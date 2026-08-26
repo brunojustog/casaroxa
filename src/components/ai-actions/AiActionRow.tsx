@@ -22,6 +22,21 @@ const KIND_LABEL: Record<AiActionKind, string> = {
   UPDATE_PRODUCT_PRICE: "Ajustar preço",
   SEND_WHATSAPP_CUSTOMER: "Enviar WhatsApp",
   DISPATCH_CAMPAIGN: "Disparar campanha",
+  CHAT_TOOL: "Ação da IA",
+};
+
+// AI-02 — rótulo amigável por tool destrutiva do chat.
+const TOOL_LABEL: Record<string, string> = {
+  cancel_sale: "Cancelar venda",
+  register_stock_movement: "Movimento de estoque",
+  update_product_price: "Alterar preço (produto)",
+  set_product_active: "Ativar/desativar produto",
+  update_combo_price: "Alterar preço (combo)",
+  set_combo_active: "Ativar/desativar combo",
+  update_ingredient_cost: "Alterar custo (ingrediente)",
+  set_ingredient_active: "Ativar/desativar ingrediente",
+  send_whatsapp_message: "Enviar WhatsApp",
+  draw_raffle: "Sortear rifa",
 };
 
 const STATUS_TONE: Record<
@@ -60,6 +75,7 @@ export function AiActionRow({
     id: string;
     kind: AiActionKind;
     status: AiActionStatus;
+    toolName?: string | null;
     summary: string;
     reasoning: string | null;
     payload: unknown;
@@ -68,6 +84,7 @@ export function AiActionRow({
     expiresAt: Date;
     decidedAt: Date | null;
     decidedBy: { name: string } | null;
+    requestedBy?: { name: string } | null;
   };
 }) {
   const router = useRouter();
@@ -124,7 +141,9 @@ export function AiActionRow({
               {STATUS_LABEL[action.status]}
             </Badge>
             <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-              {KIND_LABEL[action.kind]}
+              {action.kind === "CHAT_TOOL" && action.toolName
+                ? (TOOL_LABEL[action.toolName] ?? action.toolName)
+                : KIND_LABEL[action.kind]}
             </span>
             <span className="text-[11px] text-slate-400">
               {fmtDateTime(action.proposedAt)}

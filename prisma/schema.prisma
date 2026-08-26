@@ -229,6 +229,7 @@ enum AiActionKind {
   UPDATE_PRODUCT_PRICE // ajustar Product.salePrice
   SEND_WHATSAPP_CUSTOMER // mandar WhatsApp manual pra 1 cliente
   DISPATCH_CAMPAIGN // disparar campanha já criada (status DRAFT)
+  CHAT_TOOL // AI-02/AI-04 — tool destrutiva do chat, executada por toolName+payload após aprovação
 }
 
 enum AiActionStatus {
@@ -276,6 +277,7 @@ model User {
   orderRequestsApproved  OrderRequest[]           @relation("OrderRequestApprovedBy")
   campaignsCreated       Campaign[]               @relation("CampaignCreatedBy")
   aiActionsDecided       AiActionApproval[]       @relation("AiActionDecidedBy")
+  aiActionsRequested     AiActionApproval[]       @relation("AiActionRequestedBy")
   cashSessionsOpened     CashSession[]            @relation("CashOpenedBy")
   cashSessionsClosed     CashSession[]            @relation("CashClosedBy")
   cashMovements          CashMovement[]           @relation("CashMovementBy")
@@ -2158,6 +2160,18 @@ model AiActionApproval {
   /// Mensagem de erro se status=FAILED.
   failureMessage String?        @db.Text
 
+  /// AI-02/AI-04 — protocolo de aprovação em duas etapas para tools do chat.
+  /// Nome da tool destrutiva (kind=CHAT_TOOL). Null para os kinds legados.
+  toolName String?
+  /// SHA-256 do JSON canônico (chaves ordenadas) dos argumentos normalizados.
+  /// Revalidado na execução: adulterar o payload depois da proposta → nega.
+  argsHash String?
+  /// Nonce de uso único (anti-replay). Consumido ao executar.
+  nonce String?
+  /// Quem originou a proposta (usuário do chat). Distinto de decidedBy.
+  requestedById String?
+  requestedBy   User?   @relation("AiActionRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+
   /// ID da ChatConversation que originou (opcional).
   conversationId String?
   /// ID do ChatMessage específico (opcional).
@@ -2175,6 +2189,8 @@ model AiActionApproval {
 
   @@index([status, proposedAt])
   @@index([expiresAt])
+  @@index([toolName])
+  @@index([status, expiresAt])
 }
 
 // ============================================================
