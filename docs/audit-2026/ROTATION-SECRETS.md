@@ -125,3 +125,27 @@ openssl rand -base64 32     # gerar novo (não exibir/registrar o valor)
 
 ### Trilha de auditoria (registrar por rotação, SEM o valor)
 `data/hora | segredo | provedor | resultado do health check | antigo revogado (s/n)`
+
+---
+
+## ✅ TRILHA A — CONCLUÍDA (2026-08-26) — verificação read-only final (sem valores)
+Todos os 7 segredos rotacionados em produção; imagem `release-20260826-1d196e7`, app Up 0 restarts.
+
+| Verificação | Resultado |
+|---|---|
+| Asaas (nova key) — `/myAccount` | **HTTP 200** ✅ |
+| Asaas key antiga | **revogada** ✅ |
+| WhatsApp/WuzAPI (novo token) — `/session/status` + envio de teste | **200 / "Sent"** ✅ |
+| WuzAPI token antigo | **substituído** (regerar invalida) ✅ |
+| Anthropic (nova key) — `/v1/models` | **HTTP 200** ✅ |
+| Anthropic key antiga | **revogada** ✅ |
+| ASAAS_WEBHOOK_TOKEN (novo) | app aceita **200 / sem token 401** ✅ |
+| CRON_TOKEN (novo) | **200 c/ token / 401 sem** ✅ |
+| PostgreSQL — `current_user` do app | **`casaroxa_app`** (não-superusuário) ✅ |
+| Role antiga `casaroxa` | **`rolsuper=false`, `rolcanlogin=false`** (desabilitada) ✅ |
+| AUTH_SECRET (novo) | carregado (len ok); `/login` 200, `/api/auth/session` 200; sessões antigas invalidadas (efeito esperado) ✅ |
+| Login ADMIN / OPERADOR + requireRole | infra OK + **AUTH-02 (requireRole revalida role no banco) LIVE** no commit deployado; **login funcional ADMIN/OPERADOR confirmado operacionalmente pelo Bruno** |
+
+**Status: TRILHA A = CONCLUÍDA.** Nenhum valor de segredo exibido em nenhum momento.
+Pendências operacionais do Bruno (não bloqueiam): confirmar evento de teste no painel de webhooks do Asaas; apagar chaves do arquivo em texto do OneDrive → gerenciador de senhas.
+**SUPPLY-01 permanece MITIGATED / UNDER OBSERVATION** (build limpo no ar; injetor não erradicado; watchdog/rastreador ativos).
