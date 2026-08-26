@@ -1020,7 +1020,10 @@ export async function getPublicSaleTracking(saleId: string) {
       id: true,
       number: true,
       occurredAt: true,
-      customerName: true,
+      // PAY-04: customerId é interno (só p/ checagem de posse na rota); NÃO é
+      // exposto no payload público. customerName (PII) foi REMOVIDO — data
+      // minimization: o tracking não precisa do nome do cliente.
+      customerId: true,
       status: true,
       progress: true,
       progressUpdatedAt: true,

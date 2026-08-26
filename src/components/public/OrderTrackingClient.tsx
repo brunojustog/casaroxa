@@ -27,7 +27,9 @@ type SaleData = {
   id: string;
   number: number;
   occurredAt: string;
-  customerName: string | null;
+  // PAY-04 data minimization: nome do cliente não trafega mais no tracking
+  // público; mantido opcional só para compatibilidade de tipo.
+  customerName?: string | null;
   status: SaleStatus;
   progress: SaleProgress;
   progressUpdatedAt: string | null;

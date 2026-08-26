@@ -1,8 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 
-// Corta a cadeia de import de next-auth (auth-helpers → auth → next-auth) e o
-// envio real de WhatsApp — igual às suítes de integração. Não afeta o handler
-// público sob teste, que não usa auth nem WhatsApp.
+/**
+ * PAY-04 — IDOR de leitura no tracking público + data minimization.
+ *
+ * Correção: (a) `getPublicSaleTracking` não seleciona mais `customerName` (PII)
+ * — data minimization; a rota não o expõe. (b) posse: se há sessão de cliente
+ * que NÃO é dona do pedido, a rota nega (404). Guest (sem sessão) vê o tracking
+ * minimizado (status/itens/total), sem PII.
+ *
+ * Testa acesso legítimo (dono/guest) e acesso de terceiro autenticado (negado).
+ */
+
+// Corta a cadeia de import de next-auth (sales.service → auth-helpers → auth)
+// e o envio real de WhatsApp — igual às suítes de integração.
 vi.mock("@/server/auth-helpers", () => {
   class BusinessError extends Error {}
   class UnauthorizedError extends Error {}
@@ -12,36 +22,21 @@ vi.mock("@/server/services/whatsapp.service", () => ({
   sendText: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
+// Controla getAuthedCustomer (sessão de cliente) por caso.
+const authedCustomer = vi.hoisted(() => ({
+  current: null as { id: string } | null,
+}));
+vi.mock("@/server/services/customer-session.service", () => ({
+  getAuthedCustomer: vi.fn(async () => authedCustomer.current),
+}));
+
 import { prisma } from "@/lib/prisma";
 import { GET as saleTrackingGET } from "@/app/api/public/sale/[id]/route";
 
-/**
- * PAY-04 — IDOR de leitura: status/tracking/reorder expõem PII e pedido de
- * terceiros sem checar posse.
- *
- * Superfície: src/app/api/public/sale/[id]/route.ts (+ reorder e payments/status).
- * O handler GET faz `getPublicSaleTracking(id)` → `prisma.sale.findUnique({ where:{ id } })`
- * SEM checar sessão nem posse do pedido, e devolve `customerName` (PII do cliente),
- * os itens e o total da venda de QUALQUER pessoa que tenha o id da rota.
- *
- * Mitigação existente: o id é um cuid não-enumerável. Mas ids vazam via link de
- * tracking compartilhado no WhatsApp, cabeçalho Referer, histórico, prints, etc.
- * Basta ter o id (não é preciso adivinhar) para ler o pedido de um terceiro.
- *
- * Este teste REPRODUZ o vazamento (não corrige):
- *   - cria a Sale do "Cliente A" com customerName + itens;
- *   - invoca o handler GET público passando o id de A, SEM nenhuma sessão/posse;
- *   - asserta que a resposta EXPÕE customerName + itens + total de A.
- *
- * Comportamento SEGURO desejado (que NÃO ocorre hoje):
- *   - negar quando há sessão de um terceiro que não é dono do pedido; e/ou
- *   - NUNCA incluir `customerName` (PII) no payload público de tracking.
- * Como nenhuma dessas defesas existe, a asserção de segurança abaixo (payload
- * SEM customerName) FALHA primeiro → evidência (red).
- */
-
 const PFX = "pay04-";
 let saleAId = "";
+let customerAId = "";
+let customerBId = "";
 
 async function clearFixtures() {
   await prisma.saleItem.deleteMany({
@@ -49,22 +44,41 @@ async function clearFixtures() {
   });
   await prisma.sale.deleteMany({ where: { customerName: { startsWith: PFX } } });
   await prisma.product.deleteMany({ where: { name: { startsWith: PFX } } });
+  await prisma.customer.deleteMany({ where: { name: { startsWith: PFX } } });
 }
 
-describe("PAY-04 · IDOR de leitura no tracking público de pedidos", () => {
+function trackingReq(id: string) {
+  return saleTrackingGET(new Request(`http://localhost/api/public/sale/${id}`), {
+    params: Promise.resolve({ id }),
+  });
+}
+
+describe("PAY-04 · tracking público: data minimization + posse", () => {
   beforeAll(async () => {
     await clearFixtures();
-
     const product = await prisma.product.create({
-      data: { name: `${PFX}Frango Assado`, category: "EXTRAS" as any, salePrice: "59.90" },
+      data: {
+        name: `${PFX}Frango Assado`,
+        category: "EXTRAS" as never,
+        salePrice: "59.90",
+      },
       select: { id: true },
     });
-
-    // Pedido do "Cliente A" — dados privados: nome real + itens + total.
+    const a = await prisma.customer.create({
+      data: { name: `${PFX}Maria Dona`, phone: `${PFX}5514900000020` },
+      select: { id: true },
+    });
+    const b = await prisma.customer.create({
+      data: { name: `${PFX}Joao Terceiro`, phone: `${PFX}5514900000021` },
+      select: { id: true },
+    });
+    customerAId = a.id;
+    customerBId = b.id;
     const saleA = await prisma.sale.create({
       data: {
         status: "ABERTA",
-        customerName: `${PFX}Maria Vitima da Silva`,
+        customerName: `${PFX}Maria Dona`, // gravado no banco, mas NÃO exposto
+        customerId: a.id,
         totalRevenue: "59.90",
         items: {
           create: {
@@ -87,29 +101,36 @@ describe("PAY-04 · IDOR de leitura no tracking público de pedidos", () => {
     await prisma.$disconnect();
   });
 
-  it("terceiro SEM posse consegue ler customerName + itens + total do pedido de A", async () => {
-    // Atacante = qualquer requisição pública sem sessão. O handler nem aceita
-    // identidade de quem chama: basta ter o id.
-    const req = new Request(`http://localhost/api/public/sale/${saleAId}`);
-    const res = await saleTrackingGET(req, {
-      params: Promise.resolve({ id: saleAId }),
-    });
+  it("GUEST (sem sessão): 200 com tracking, SEM customerName (data minimization)", async () => {
+    authedCustomer.current = null;
+    const res = await trackingReq(saleAId);
     const body = await res.json();
-
-    // --- Prova do VAZAMENTO (estado atual, vulnerável) ---
     expect(res.status).toBe(200);
     expect(body.ok).toBe(true);
-    // PII de terceiro exposta:
-    expect(body.sale.customerName).toBe(`${PFX}Maria Vitima da Silva`);
-    // Itens do pedido de terceiro expostos:
+    // PII NÃO exposta:
+    expect(body.sale.customerName).toBeUndefined();
+    expect(body.sale.customerId).toBeUndefined();
+    // tracking segue útil:
     expect(body.sale.items).toHaveLength(1);
-    expect(body.sale.items[0].name).toBe(`${PFX}Frango Assado`);
-    // Total do pedido de terceiro exposto:
     expect(body.sale.total).toBe(59.9);
+  });
 
-    // --- Asserção de SEGURANÇA (comportamento desejado) ---
-    // O payload público NÃO deveria conter o nome do cliente (PII). Hoje contém,
-    // então esta expectativa FALHA — é a evidência (red) do finding PAY-04.
-    expect(body.sale.customerName, "payload público NÃO deve conter PII (customerName)").toBeUndefined();
+  it("DONO autenticado: 200 (acesso legítimo)", async () => {
+    authedCustomer.current = { id: customerAId };
+    const res = await trackingReq(saleAId);
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.sale.customerName).toBeUndefined();
+  });
+
+  it("TERCEIRO autenticado (não-dono): NEGADO (404)", async () => {
+    authedCustomer.current = { id: customerBId };
+    const res = await trackingReq(saleAId);
+    const body = await res.json();
+    expect(res.status).toBe(404);
+    expect(body.ok).toBe(false);
+    // nada de PII vaza:
+    expect(body.sale).toBeUndefined();
   });
 });

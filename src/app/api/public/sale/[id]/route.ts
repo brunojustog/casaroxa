@@ -7,6 +7,7 @@
  */
 import { NextResponse } from "next/server";
 import { getPublicSaleTracking } from "@/server/services/sales.service";
+import { getAuthedCustomer } from "@/server/services/customer-session.service";
 
 export async function GET(
   _req: Request,
@@ -21,13 +22,24 @@ export async function GET(
     );
   }
 
+  // PAY-04: posse — se há sessão de cliente e ela NÃO é a dona do pedido, nega
+  // (não expõe pedido de terceiro a um cliente autenticado diferente). Guest
+  // (sem sessão) segue vendo o tracking já minimizado (sem PII).
+  const me = await getAuthedCustomer();
+  if (me && sale.customerId && me.id !== sale.customerId) {
+    return NextResponse.json(
+      { ok: false, error: "Pedido não encontrado." },
+      { status: 404 },
+    );
+  }
+
   return NextResponse.json({
     ok: true,
     sale: {
       id: sale.id,
       number: sale.number,
       occurredAt: sale.occurredAt.toISOString(),
-      customerName: sale.customerName,
+      // customerName removido (PAY-04 data minimization). customerId não é exposto.
       status: sale.status,
       progress: sale.progress,
       progressUpdatedAt: sale.progressUpdatedAt?.toISOString() ?? null,

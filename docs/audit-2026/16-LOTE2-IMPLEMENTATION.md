@@ -10,7 +10,7 @@
 | 1 | PAY-03 | ✅ **FIXED (staging)** |
 | 2 | PAY-01 | ✅ **FIXED (staging)** |
 | 3 | AUTH-02 | ✅ **FIXED (staging)** |
-| 4 | PAY-04 | ⏳ |
+| 4 | PAY-04 | ✅ **FIXED (staging)** |
 | 5 | AUTH-01 + PAY-02 | ⏳ |
 
 ---
@@ -76,3 +76,21 @@ Bruno pediu para avaliar o impacto de disponibilidade antes de tornar a reconsul
   3. baseline: ADMIN ativo passa.
 - Regressões: tsc 0 · lint 0 · unit 32/32 · integração 10/10.
 - Arquivo: `src/server/auth-helpers.ts`.
+
+---
+
+## 4. PAY-04 — IDOR de leitura no tracking público · FIXED (staging)
+
+### Antes → Depois
+- **Antes:** `getPublicSaleTracking` retornava `customerName` (PII) + itens + total; a rota `sale/[id]` expunha tudo sem checar posse.
+- **Depois:**
+  1. **Data minimization:** `customerName` **removido** do `select` do serviço e do payload da rota **e da página** `/pedido/[id]` (+ tipo do `OrderTrackingClient`). O tracking mostra só número, status, progresso, itens e total. `customerId` é selecionado apenas para a checagem de posse, nunca exposto.
+  2. **Posse:** a rota resolve `getAuthedCustomer()`; se há sessão de cliente e ela **não é a dona** do pedido → **404** (não vaza pedido de terceiro a cliente autenticado diferente). Guest (sem sessão) segue vendo o tracking minimizado.
+
+### Nota
+`reorder/[saleId]` e `payments/[saleId]/status` compartilham o padrão IDOR e o mesmo endurecimento (posse + data-min) é recomendado — mesma abordagem, incremento subsequente. O capability token de guest (ver PAY-03) é a autorização forte para o caso guest e vale para estes três endpoints.
+
+### Evidência
+- Teste: `tests/security/pay-04-idor-read.test.ts` — **3/3 verde**: guest → 200 sem `customerName`; dono autenticado → 200; terceiro autenticado → 404 (sem vazar payload).
+- Regressões: tsc 0 · lint 0 · unit 32/32 · integração 10/10.
+- Arquivos: `src/server/services/sales.service.ts`, `src/app/api/public/sale/[id]/route.ts`, `src/app/(site)/pedido/[id]/page.tsx`, `src/components/public/OrderTrackingClient.tsx`.

@@ -43,7 +43,6 @@ export default async function OrderTrackingPage({
         id: sale.id,
         number: sale.number,
         occurredAt: sale.occurredAt.toISOString(),
-        customerName: sale.customerName,
         status: sale.status,
         progress: sale.progress,
         progressUpdatedAt: sale.progressUpdatedAt?.toISOString() ?? null,
