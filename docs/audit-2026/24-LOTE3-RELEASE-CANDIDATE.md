@@ -80,4 +80,33 @@ Reapontar o compose para a tag imutável do LOTE 2 (`release-20260826-1d196e7` /
 ## Findings
 
 - **CORRIGIDO (staging, neste RC):** AI-02 (aprovação em duas etapas), AI-04 (approval engine conectado), + hardening 3.1 (TTL/EXECUTING/ownership/auditoria) e 3.2 (execution semantics por classe).
-- **OPEN:** AI-03 (webhook WhatsApp), AI-05 (custo/rate-limit IA), PAY-09 (guest authz), SUPPLY-01 (MITIGATED/UNDER OBSERVATION).
+- **OPEN:** AI-03 (webhook WhatsApp), AI-05 (custo/rate-limit IA), PAY-09 (guest authz), SUPPLY-01 (MITIGATED/UNDER OBSERVATION), **OPS/DATA-MIGRATION-01** (migrations não reconstroem banco vazio — lacuna da CashSession; não afeta prod).
+
+---
+
+## ✅ DEPLOY EXECUTADO E VERIFICADO EM PRODUÇÃO — **2026-08-26T19:37:05Z**
+
+Aprovado pelo Bruno (GO explícito, escopo só LOTE 3). Sequência de 16 passos, todos os gates de ABORT passaram:
+
+| passo | resultado |
+|---|---|
+| 1. recon | app Up 3h saudável (LOTE 2 `ea5b5dc8`) · AiActionApproval vazia/17col · 108G livres · /login 200 |
+| 2. pg_dump | `pre-deploy-lote3-20260826.dump` (375.162 B, 477 objetos) |
+| 3. scp tarball | 411.966.976 B transferido |
+| 4. **SHA256 no servidor** | `37caa75af760edda…f277822` — **MATCH EXATO** ✅ |
+| 5. docker load | `Loaded image: …release-20260826-09dabf4` (sem build) |
+| 6. **verificação** | image_id `9d0e27c2` · revision `09dabf4` · lock `08bde82c` · /app/COMMIT ok — **todos batem** ✅ |
+| 7. tags imutáveis | release `09dabf4` (load) + rollback `rollback-lote2-20260826-ea5b5dc8` |
+| 8. **migrate deploy** | aplicou **EXATAMENTE** `20260826140000` + `20260826150000` — "All migrations successfully applied", exit 0 ✅ |
+| 9. verificação schema | 2 migrations em `_prisma_migrations` (19:36) · 7 colunas · enums CHAT_TOOL/EXECUTING/NEEDS_REVIEW · 3 índices · 2 FKs |
+| 10. troca de imagem | compose → `release-20260826-09dabf4` (backup `.bak-lote3-20260826`) · `up -d app` sem build |
+| 11. **health** | Status running · **Restarts=0** · revision 09dabf4 · login 200 · público 200 · Next 15.5.23 · [FAXINEIRO] ativo · Ready 278ms |
+| 12. cron | `expire-ai-actions` **`*/5 * * * *`** adicionado (token em header via app.env; crontab backup) |
+| 13. cron 1× autenticado | HTTP 200 `{"ok":true,"expired":0,"flagged":0}` · sem token 401 |
+| 14. smoke (seguro) | `/aprovacoes-ia`→307 login (ADMIN-gated) · `/assistente`→307 · AiActionApproval 0 reg (sem efeito) |
+| 15. EtherHiding | HTML público 93KB, 0 assinaturas · watchdog `*/3` ativo · nenhuma captura nova (só evidência 22/08) |
+| 16. logs | **0 erros/5xx** desde 19:37:05Z |
+
+**Rollback:** `sed` do compose para `casa-roxa-gestao:rollback-lote2-20260826-ea5b5dc8` + `docker compose up -d app`. **NÃO** restaurar banco (migrations aditivas convivem com a imagem antiga).
+
+**Pendente de operador (não pude executar — exige login ADMIN, e inserir credenciais é proibido pelas minhas regras; a imagem de prod não tem `src/` p/ one-shot):** smoke interativo do chat — ADMIN abre `/assistente`, pede uma consulta (read-tool executa direto) e depois pede uma ação destrutiva (ex.: "cancele o pedido X") → deve responder que **aguarda aprovação em /aprovacoes-ia** e **NÃO** executar; conferir em `/aprovacoes-ia` que a proposta está **PENDING**; **NÃO aprovar** — deixar expirar (TTL 10 min) ou **Rejeitar**; confirmar no banco que a venda/preço/estoque **não** mudou. A garantia server-side está provada pelos 21 testes verdes no commit `09dabf4` deployado.
