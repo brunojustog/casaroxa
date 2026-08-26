@@ -20,6 +20,22 @@ import { prisma } from "@/lib/prisma";
 import { BusinessError } from "@/server/auth-helpers";
 import { argsHash, canonicalize } from "@/server/ai/args-hash";
 import { describeToolEffect } from "@/server/ai/describe-tool-effect";
+import { failureStatusFor } from "@/server/ai/tool-execution-semantics";
+
+/**
+ * AI-02 3.2 — falha CONTROLADA de uma write tool (retornou `{ok:false}`). É
+ * distinta de um throw ESCAPADO: a política de estado (FAILED × NEEDS_REVIEW)
+ * depende dessa distinção + da classe de execução da tool.
+ */
+class ToolSoftFailure extends Error {
+  constructor(
+    public readonly toolName: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ToolSoftFailure";
+  }
+}
 
 /**
  * AI-02 3.1 — TTL curto e centralizado. Uma proposta destrutiva não deve ficar
@@ -350,21 +366,37 @@ export async function approveAction(
     return { id, status: "EXECUTED", result };
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Erro desconhecido.";
-    // Política de resultado (3.1): BusinessError é falha CONHECIDA e controlada
-    // (validação/guarda, tipicamente ANTES do efeito, e execuções transacionais
-    // fazem rollback) → FAILED. Qualquer outro erro deixa o resultado INCERTO
-    // (ex.: falha após envio externo não-transacional) → NEEDS_REVIEW, para um
-    // humano checar. NUNCA reexecuta automaticamente.
-    const known = e instanceof BusinessError;
-    const status = known ? AiActionStatus.FAILED : AiActionStatus.NEEDS_REVIEW;
+    // Política de resultado (3.2): decidida pela CLASSE de execução da tool +
+    // o TIPO de falha. Nunca reexecuta automaticamente.
+    //   - CHAT_TOOL:
+    //       ToolSoftFailure ({ok:false}) → failureStatusFor(tool, "soft"):
+    //         TRANSACTIONAL_DB/IDEMPOTENT → FAILED (rollback comprovado);
+    //         EXTERNAL/UNKNOWN            → NEEDS_REVIEW (efeito possivelmente parcial).
+    //       throw escapado (timeout/erro) → failureStatusFor(_, "thrown") = NEEDS_REVIEW.
+    //   - kinds legados: BusinessError → FAILED; senão → NEEDS_REVIEW.
+    let status: AiActionStatus;
+    if (action.kind === AiActionKind.CHAT_TOOL) {
+      const kind = e instanceof ToolSoftFailure ? "soft" : "thrown";
+      const toolName =
+        e instanceof ToolSoftFailure ? e.toolName : action.toolName;
+      status =
+        failureStatusFor(toolName, kind) === "FAILED"
+          ? AiActionStatus.FAILED
+          : AiActionStatus.NEEDS_REVIEW;
+    } else {
+      status =
+        e instanceof BusinessError
+          ? AiActionStatus.FAILED
+          : AiActionStatus.NEEDS_REVIEW;
+    }
     await prisma.aiActionApproval.update({
       where: { id },
       data: { status, failedAt: new Date(), failureMessage: msg },
     });
     throw new BusinessError(
-      known
-        ? `Não executada (falha conhecida): ${msg}`
-        : `Resultado INCERTO — marcada para revisão manual: ${msg}`,
+      status === AiActionStatus.FAILED
+        ? `Não executada (falha conhecida, sem efeito): ${msg}`
+        : `Resultado INCERTO — marcada para revisão manual (sem reexecução): ${msg}`,
     );
   }
 }
@@ -427,14 +459,17 @@ async function executeChatTool(
     userId: approver.id,
     userRole: approver.role,
   });
-  // Convenção das write tools do chat: `{ ok:false, erro }` numa falha de
-  // negócio (validação/guarda; as mutações rodam em $transaction → rollback,
-  // sem efeito). Traduzimos para um BusinessError → a aprovação vira FAILED
-  // (falha conhecida). Um throw ESCAPADO (não capturado pela tool) mantém-se
-  // como erro inesperado → NEEDS_REVIEW.
+  // Convenção das write tools do chat: `{ ok:false, erro }` numa falha
+  // CONTROLADA (a tool capturou o erro). Sinalizamos como ToolSoftFailure — a
+  // política de estado (FAILED × NEEDS_REVIEW) é decidida no catch conforme a
+  // CLASSE da tool (3.2). Um throw ESCAPADO (não capturado pela tool) sobe como
+  // erro comum → sempre NEEDS_REVIEW (resultado incerto).
   if (result && typeof result === "object" && (result as { ok?: unknown }).ok === false) {
     const erro = (result as { erro?: unknown }).erro;
-    throw new BusinessError(typeof erro === "string" ? erro : "Falha ao executar a ação.");
+    throw new ToolSoftFailure(
+      toolName ?? "",
+      typeof erro === "string" ? erro : "Falha ao executar a ação.",
+    );
   }
   return result;
 }
