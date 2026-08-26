@@ -67,7 +67,7 @@ function otpReq(phone: string): Request {
     headers: {
       "content-type": "application/json",
       // MESMO IP em toda chamada — só o telefone varia.
-      "x-forwarded-for": `${ATTACKER_IP}, 10.0.0.1`,
+      "x-forwarded-for": `10.0.0.1, ${ATTACKER_IP}`,
     },
     body: JSON.stringify({ phone }),
   });
@@ -78,7 +78,7 @@ function payCardReq(saleId: string, cardNumber: string): Request {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-forwarded-for": `${ATTACKER_IP}, 10.0.0.1`,
+      "x-forwarded-for": `10.0.0.1, ${ATTACKER_IP}`,
     },
     body: JSON.stringify({
       saleId,
