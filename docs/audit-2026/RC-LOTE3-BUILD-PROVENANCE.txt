@@ -1,0 +1,21 @@
+RC LOTE 3 — evidência de proveniência do clean-room build (09dabf4)
+====================================================================
+1ª build (BuildKit com attestations, --provenance/--sbom default):
+  manifest list (índice) .... sha256:1f7302af497f54536e44b518e410b7b24a530e206dda672bda2cc5fb1cface1b
+    ├─ manifest de plataforma  sha256:9d0e27c2413fa795044558f3b7df82f5bf1900b1d21cd83f8469872839023e3c
+    │    └─ image config ...... sha256:fffa5c80095b361efd86e37796f48e79f57602c53478a985f1be3797cdbea52e
+    └─ manifest de atestação .. sha256:75033c4140dad25e2cfcd374297df0080fe665bee64217d199ac015f369945a9  (provenance + SBOM)
+
+2ª build (--provenance=false --sbom=false, camadas 100% em cache):
+  imagem DEPLOYÁVEL (Id) .... sha256:9d0e27c2413fa795044558f3b7df82f5bf1900b1d21cd83f8469872839023e3c
+    └─ image config .......... sha256:fffa5c80095b361efd86e37796f48e79f57602c53478a985f1be3797cdbea52e  (idêntico)
+
+CONCLUSÃO: a imagem deployável (9d0e27c2) é EXATAMENTE o manifest de plataforma
+que já era membro do manifest-list com attestations (1f7302af). Mesmo manifesto
+⟹ mesmo config ⟹ MESMO RootFS/filesystem. A única diferença entre as duas builds
+é o manifest de atestação (75033c41) que o BuildKit anexou na 1ª — metadata de
+proveniência/SBOM, NÃO conteúdo de filesystem. Removê-lo (build --provenance=false)
+não altera nenhuma camada.
+
+LOCK_SHA256 = 08bde82cc460d498a226fa201e2f9463a6fb56c87e5e873dec200a00deb0d275
+BUILD_DATE  = 2026-08-26T18:26:47Z
