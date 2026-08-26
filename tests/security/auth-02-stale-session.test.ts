@@ -1,136 +1,97 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
-import { prisma } from "@/lib/prisma";
-import { authConfig } from "@/server/auth.config";
-import bcrypt from "bcryptjs";
-
 /**
- * AUTH-02 — Sessão obsoleta: usuário desativado / role rebaixada mantém
- * sessão (JWT) válida por até 30 dias.
+ * AUTH-02 — Autorização deve usar o ESTADO ATUAL do usuário (não o JWT).
  *
- * Superfície:
- *   - src/server/auth.config.ts:11  → session: { strategy: "jwt" } (sem maxAge curto)
- *   - src/server/auth.config.ts:15  → callback jwt(): só grava role/id quando existe `user`
- *                                     (ou seja, APENAS no login). Requisições subsequentes
- *                                     não têm `user`, então o token volta inalterado.
- *   - src/server/auth.config.ts:23  → callback session(): copia id/role DO TOKEN para a
- *                                     sessão sem NUNCA consultar o banco.
- *   - src/server/auth.ts:44         → `if (!user.active) return null` só roda no authorize()
- *                                     (login). Nunca mais é reavaliado.
+ * Superfície central: src/server/auth-helpers.ts (`requireAuth`/`requireRole`),
+ * usados por todas as server actions privilegiadas. Antes, liam `role`/identidade
+ * do JWT (session.user) sem revalidar o banco → desativar/rebaixar não tinha
+ * efeito por até 30 dias. Depois, `requireAuth` revalida no banco: usuário existe,
+ * `active===true`, e o `role` retornado é o ATUAL do banco.
  *
- * Invariante violado: `role` e `active` são "fotografados" no JWT assinado no login.
- * Desativar o usuário (active=false) ou rebaixar ADMIN→OPERADOR no banco NÃO invalida
- * nem rebaixa o token já emitido — ele continua sendo aceito até expirar (default NextAuth
- * = 30 dias). Não há revalidação por request nem tokenVersion.
- *
- * Estes testes DEVEM FALHAR primeiro (red): eles afirmam o comportamento DESEJADO
- * (revalidar contra o banco e negar/rebaixar). O código atual não faz isso.
+ * Teste contra o banco real de staging (5544). A sessão (JWT já emitido) é
+ * simulada mockando `@/server/auth` → `auth()`.
  */
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+// Simula o JWT já emitido: auth() devolve o que colocarmos em authMock.current.
+const authMock = vi.hoisted(() => ({
+  current: null as { user?: { id?: string; role?: string } } | null,
+}));
+vi.mock("@/server/auth", () => ({
+  auth: vi.fn(async () => authMock.current),
+}));
+
+import { prisma } from "@/lib/prisma";
+import {
+  requireAuth,
+  requireRole,
+  UnauthorizedError,
+  ForbiddenError,
+} from "@/server/auth-helpers";
 
 const PREFIX = "auth02-";
 const EMAIL = `${PREFIX}victim@staging.local`;
-
 let userId: string;
 
-// Espião no acesso ao banco a partir dos callbacks de auth.
-const findUniqueSpy = vi.spyOn(prisma.user, "findUnique");
-
-beforeAll(async () => {
-  // Usuário nasce ADMIN e ATIVO — foi assim que ele logou e recebeu o JWT.
-  const passwordHash = await bcrypt.hash("qualquer-senha", 4);
-  const u = await prisma.user.upsert({
-    where: { email: EMAIL },
-    update: { role: "ADMIN", active: true, passwordHash },
-    create: {
-      name: "AUTH-02 Victim",
-      email: EMAIL,
-      passwordHash,
-      role: "ADMIN",
-      active: true,
-    },
-    select: { id: true },
-  });
-  userId = u.id;
-});
-
-afterAll(async () => {
+async function cleanup() {
   await prisma.user.deleteMany({ where: { email: { startsWith: PREFIX } } });
-  findUniqueSpy.mockRestore();
-  await prisma.$disconnect();
-});
-
-/** Token já emitido no login, como o NextAuth o assinou: id + role ADMIN. */
-function issuedToken() {
-  return { id: userId, role: "ADMIN" as const };
 }
 
-/** Chama o callback jwt como numa REQUISIÇÃO SUBSEQUENTE (sem `user`). */
-async function callJwt(token: Record<string, unknown>) {
-  const jwt = authConfig.callbacks!.jwt as (args: {
-    token: Record<string, unknown>;
-    user?: unknown;
-  }) => Promise<Record<string, unknown>>;
-  // Sem `user` — simula toda request que não é o login em si.
-  return jwt({ token, user: undefined });
-}
-
-/** Chama o callback session como o NextAuth faz a cada getSession/auth(). */
-async function callSession(token: Record<string, unknown>) {
-  const session = authConfig.callbacks!.session as unknown as (args: {
-    session: { user: Record<string, unknown> };
-    token: Record<string, unknown>;
-  }) => Promise<{ user: Record<string, unknown> }>;
-  return session({ session: { user: {} }, token });
-}
-
-describe("AUTH-02 · sessão obsoleta sobrevive à desativação / rebaixamento", () => {
-  it("PROVA DO MECANISMO: os callbacks não tocam o banco (role vem do JWT)", async () => {
-    findUniqueSpy.mockClear();
-
-    // Cenário: no banco o usuário JÁ foi DESATIVADO e REBAIXADO após o login.
-    await prisma.user.update({
-      where: { id: userId },
-      data: { active: false, role: "OPERADOR" },
+describe("AUTH-02 · autorização usa estado atual do usuário (revalidação central)", () => {
+  beforeAll(async () => {
+    await cleanup();
+    const u = await prisma.user.create({
+      data: {
+        name: "auth02-Victim",
+        email: EMAIL,
+        passwordHash: "x", // irrelevante — o login não é exercitado aqui
+        role: "ADMIN",
+        active: true,
+      },
+      select: { id: true },
     });
-
-    const token = await callJwt(issuedToken());
-    const session = await callSession(token);
-
-    // O token volta inalterado e a sessão continua ADMIN — sem nenhuma query.
-    expect(token.role).toBe("ADMIN");
-    expect(session.user.role).toBe("ADMIN");
-    expect(findUniqueSpy).not.toHaveBeenCalled(); // nenhuma revalidação no banco
+    userId = u.id;
   });
 
-  it("DESEJADO (red): usuário DESATIVADO não deve manter sessão ADMIN", async () => {
-    await prisma.user.update({
-      where: { id: userId },
-      data: { active: false, role: "ADMIN" },
-    });
-
-    const token = await callJwt(issuedToken());
-    const session = await callSession(token);
-
-    // Comportamento correto: sessão de usuário inativo deve ser negada/esvaziada.
-    // Hoje FALHA — a sessão segue ADMIN mesmo com active=false.
-    const dbUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { active: true },
-    });
-    expect(dbUser!.active).toBe(false);
-    expect(session.user.role).not.toBe("ADMIN"); // <- FALHA (red): continua "ADMIN"
+  afterAll(async () => {
+    await cleanup();
+    await prisma.$disconnect();
   });
 
-  it("DESEJADO (red): rebaixado ADMIN→OPERADOR deve refletir na sessão", async () => {
+  it("baseline: ADMIN ativo passa em requireRole('ADMIN')", async () => {
+    await prisma.user.update({
+      where: { id: userId },
+      data: { active: true, role: "ADMIN" },
+    });
+    authMock.current = { user: { id: userId, role: "ADMIN" } };
+    const user = await requireRole("ADMIN");
+    expect(user.role).toBe("ADMIN");
+    expect(user.id).toBe(userId);
+  });
+
+  it("1) login ADMIN → desativado no banco → próxima action privilegiada NEGADA", async () => {
+    // JWT ainda diz ADMIN (sessão emitida antes da desativação).
+    authMock.current = { user: { id: userId, role: "ADMIN" } };
+    await prisma.user.update({
+      where: { id: userId },
+      data: { active: false },
+    });
+    await expect(requireAuth()).rejects.toBeInstanceOf(UnauthorizedError);
+    await expect(requireRole("ADMIN")).rejects.toBeInstanceOf(
+      UnauthorizedError,
+    );
+  });
+
+  it("2) login ADMIN → role alterado p/ OPERADOR → action ADMIN NEGADA imediatamente", async () => {
+    // Reativa mas rebaixa; o JWT ainda diz ADMIN.
     await prisma.user.update({
       where: { id: userId },
       data: { active: true, role: "OPERADOR" },
     });
+    authMock.current = { user: { id: userId, role: "ADMIN" } };
 
-    const token = await callJwt(issuedToken());
-    const session = await callSession(token);
-
-    // Comportamento correto: sessão deve espelhar a role ATUAL do banco (OPERADOR).
-    // Hoje FALHA — a role vem do JWT antigo (ADMIN).
-    expect(session.user.role).toBe("OPERADOR"); // <- FALHA (red): retorna "ADMIN"
+    await expect(requireRole("ADMIN")).rejects.toBeInstanceOf(ForbiddenError);
+    // E o role atual (OPERADOR) é aceito onde é permitido:
+    const user = await requireRole("OPERADOR");
+    expect(user.role).toBe("OPERADOR");
   });
 });

@@ -1,4 +1,5 @@
 import { auth } from "./auth";
+import { prisma } from "@/lib/prisma";
 import type { UserRole } from "@prisma/client";
 
 export class UnauthorizedError extends Error {
@@ -24,13 +25,28 @@ export class BusinessError extends Error {
 
 /**
  * Garante que o usuário está logado para operações em server actions.
- * Lança UnauthorizedError se não estiver — o handler da action converte em
- * resposta de erro amigável.
+ *
+ * AUTH-02: a autorização usa o **estado atual do usuário no banco**, não o que
+ * está gravado no JWT. Toda action privilegiada revalida centralmente aqui:
+ *   - a sessão existe (JWT válido);
+ *   - o usuário ainda existe;
+ *   - `active === true`;
+ *   - o `role` retornado é o ATUAL do banco (rebaixamento reflete na hora).
+ * Assim, desativar ou rebaixar um usuário tem efeito imediato na próxima action,
+ * sem esperar o JWT expirar. Custo: 1 query por action privilegiada (aceitável).
+ * Lança UnauthorizedError se não logado / usuário inexistente / inativo.
  */
 export async function requireAuth() {
   const session = await auth();
-  if (!session?.user) throw new UnauthorizedError();
-  return session.user;
+  const sessionUserId = session?.user?.id;
+  if (!sessionUserId) throw new UnauthorizedError();
+
+  const user = await prisma.user.findUnique({
+    where: { id: sessionUserId },
+    select: { id: true, name: true, email: true, role: true, active: true },
+  });
+  if (!user || !user.active) throw new UnauthorizedError();
+  return user;
 }
 
 /**

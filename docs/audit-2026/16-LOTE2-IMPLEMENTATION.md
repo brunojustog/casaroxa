@@ -9,7 +9,7 @@
 |---|---|---|
 | 1 | PAY-03 | ✅ **FIXED (staging)** |
 | 2 | PAY-01 | ✅ **FIXED (staging)** |
-| 3 | AUTH-02 | ⏳ |
+| 3 | AUTH-02 | ✅ **FIXED (staging)** |
 | 4 | PAY-04 | ⏳ |
 | 5 | AUTH-01 + PAY-02 | ⏳ |
 
@@ -56,3 +56,23 @@ Bruno pediu para avaliar o impacto de disponibilidade antes de tornar a reconsul
 - Teste: `tests/security/pay-01-webhook-fail-open.test.ts` — **6/6 verde**: sem env → 503 + venda ABERTA + sendText 0; env vazia → 503; sem env com token → 503; env+token errado → 401; env+token certo → conclui 1x; replay → conclui/notifica 1x.
 - Regressões: tsc 0 · lint 0 · unit 32/32 · integração 10/10.
 - Arquivo: `src/app/api/public/webhook/asaas/route.ts`.
+
+---
+
+## 3. AUTH-02 — Sessão obsoleta (autorização pelo JWT) · FIXED (staging)
+
+### Antes → Depois
+- **Antes:** `requireAuth`/`requireRole` (`auth-helpers.ts`) liam identidade/`role` do JWT (`session.user`) sem tocar o banco → desativar (`active=false`) ou rebaixar `role` não tinha efeito por até 30 dias.
+- **Depois (central, backend):** `requireAuth` revalida no banco a CADA action privilegiada — usuário existe, `active===true`, e retorna o **`role` atual do banco**. `requireRole` usa esse role fresco. Não é correção de UI nem só do callback JWT: é o **ponto central de autorização** de todas as server actions. Custo: 1 query por action privilegiada (aceito).
+
+### Decisão arquitetural — tokenVersion/sessionVersion (avaliado)
+- A revalidação no banco já cobre **revogação por desativação e rebaixamento imediatos** (os dois cenários obrigatórios). 
+- **`tokenVersion`/`sessionValidFrom`** (coluna no User, comparada no callback/`requireAuth`) acrescentaria **revogação explícita de TODAS as sessões sob demanda** (ex.: troca de senha, "sair de todos os dispositivos") sem esperar expiração. **Recomendado** como incremento; não é necessário para fechar o AUTH-02 (a revalidação por action já invalida acesso na hora). Reduzir `session.maxAge` é paliativo complementar opcional.
+
+### Evidência (testes obrigatórios do Bruno)
+- Teste: `tests/security/auth-02-stale-session.test.ts` — **3/3 verde**:
+  1. login ADMIN → `active=false` no banco → `requireAuth`/`requireRole('ADMIN')` → **UnauthorizedError**.
+  2. login ADMIN → `role=OPERADOR` no banco → `requireRole('ADMIN')` → **ForbiddenError imediato**; `requireRole('OPERADOR')` passa (role atual).
+  3. baseline: ADMIN ativo passa.
+- Regressões: tsc 0 · lint 0 · unit 32/32 · integração 10/10.
+- Arquivo: `src/server/auth-helpers.ts`.
