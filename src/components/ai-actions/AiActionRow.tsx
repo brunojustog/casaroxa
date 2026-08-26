@@ -45,8 +45,10 @@ const STATUS_TONE: Record<
 > = {
   PENDING: "warning",
   APPROVED: "info",
+  EXECUTING: "info",
   EXECUTED: "success",
   FAILED: "danger",
+  NEEDS_REVIEW: "danger",
   REJECTED: "neutral",
   EXPIRED: "neutral",
 };
@@ -54,8 +56,10 @@ const STATUS_TONE: Record<
 const STATUS_LABEL: Record<AiActionStatus, string> = {
   PENDING: "Pendente",
   APPROVED: "Aprovada",
+  EXECUTING: "Executando",
   EXECUTED: "Executada",
   FAILED: "Falhou",
+  NEEDS_REVIEW: "Revisar",
   REJECTED: "Rejeitada",
   EXPIRED: "Expirada",
 };

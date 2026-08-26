@@ -234,11 +234,13 @@ enum AiActionKind {
 
 enum AiActionStatus {
   PENDING // proposta, aguardando admin
-  APPROVED // admin aprovou, ainda não executou
+  APPROVED // (legado) admin aprovou, ainda não executou
+  EXECUTING // AI-02 3.1 — claim atômico feito; tool.run em andamento
   EXECUTED // já rodou com sucesso
-  FAILED // admin aprovou mas a execução falhou
+  FAILED // falha CONHECIDA antes do efeito (ex.: validação) — seguro
+  NEEDS_REVIEW // AI-02 3.1 — resultado INCERTO (erro inesperado ou crash pós-claim); revisar à mão, NUNCA reexecutar automático
   REJECTED // admin recusou
-  EXPIRED // passou de 24h sem ação
+  EXPIRED // passou do TTL sem ação
 }
 
 // ============================================================
@@ -278,6 +280,7 @@ model User {
   campaignsCreated       Campaign[]               @relation("CampaignCreatedBy")
   aiActionsDecided       AiActionApproval[]       @relation("AiActionDecidedBy")
   aiActionsRequested     AiActionApproval[]       @relation("AiActionRequestedBy")
+  aiActionsApproved      AiActionApproval[]       @relation("AiActionApprovedBy")
   cashSessionsOpened     CashSession[]            @relation("CashOpenedBy")
   cashSessionsClosed     CashSession[]            @relation("CashClosedBy")
   cashMovements          CashMovement[]           @relation("CashMovementBy")
@@ -2182,7 +2185,16 @@ model AiActionApproval {
   decidedAt   DateTime?
   decidedById String?
   decidedBy   User?     @relation("AiActionDecidedBy", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  /// AI-02 3.1 — trilha de auditoria da máquina de estados.
+  /// Quem confirmou/executou (distinto de decidedBy, que cobre rejeição legada).
+  approvedById String?
+  approvedBy   User?     @relation("AiActionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  /// Momento do claim atômico PENDING→EXECUTING.
+  executingAt DateTime?
   executedAt  DateTime?
+  /// Momento em que virou FAILED ou NEEDS_REVIEW.
+  failedAt    DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2191,6 +2203,7 @@ model AiActionApproval {
   @@index([expiresAt])
   @@index([toolName])
   @@index([status, expiresAt])
+  @@index([status, executingAt])
 }
 
 // ============================================================

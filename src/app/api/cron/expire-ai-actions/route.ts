@@ -1,9 +1,15 @@
 /**
- * Cron pra marcar AiActionApproval PENDING > 24h como EXPIRED.
- * Configurar a cada hora no crontab.
+ * Cron da fila de aprovações IA:
+ *  - marca PENDING vencidas (TTL curto) como EXPIRED;
+ *  - marca EXECUTING travadas (processo caiu pós-claim) como NEEDS_REVIEW
+ *    (sem reexecução automática — AI-02 3.1).
+ * Rodar com frequência (ex.: a cada 1-5 min, dado o TTL de 10 min).
  */
 import { NextResponse } from "next/server";
-import { expirePendingActions } from "@/server/services/ai-action.service";
+import {
+  expirePendingActions,
+  sweepStuckExecuting,
+} from "@/server/services/ai-action.service";
 
 export async function POST(req: Request) {
   const expected = process.env.CRON_TOKEN?.trim();
@@ -23,8 +29,9 @@ export async function POST(req: Request) {
     );
   }
   try {
-    const result = await expirePendingActions();
-    return NextResponse.json({ ok: true, ...result });
+    const expired = await expirePendingActions();
+    const stuck = await sweepStuckExecuting();
+    return NextResponse.json({ ok: true, ...expired, ...stuck });
   } catch (e) {
     console.error("[cron/expire-ai-actions]", e);
     return NextResponse.json(

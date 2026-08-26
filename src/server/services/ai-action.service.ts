@@ -2,15 +2,16 @@
  * IA com aprovação humana (Sprint 9).
  *
  * Fluxo:
- *   1. IA (ou admin direto) chama proposeAction(kind, payload) → cria
- *      AiActionApproval PENDING com TTL de 24h.
+ *   1. IA propõe (proposeToolApproval para tools destrutivas do chat; ou
+ *      proposeAction para kinds legados) → AiActionApproval PENDING, TTL curto.
  *   2. Admin vê em /aprovacoes-ia, aprova ou rejeita.
- *   3. approveAction executa o payload conforme o kind, marca EXECUTED
- *      (ou FAILED se a execução falhou).
- *   4. Cron de expiração marca PENDING > 24h como EXPIRED.
+ *   3. approveAction: claim atômico PENDING→EXECUTING, executa, marca
+ *      EXECUTED (ok) / FAILED (falha conhecida) / NEEDS_REVIEW (incerto).
+ *   4. Cron marca PENDING vencidas como EXPIRED e EXECUTING travadas como
+ *      NEEDS_REVIEW (sem reexecução automática).
  *
- * Cada kind tem seu executor isolado e idempotência por status (não
- * executa de novo se já EXECUTED).
+ * AI-02 3.1: TTL centralizado (APPROVAL_TTL_MINUTES), máquina de estados
+ * explícita, ownership pessoal, e nenhuma reexecução de ação já reivindicada.
  */
 import { AiActionKind, AiActionStatus, Prisma, type UserRole } from "@prisma/client";
 import { randomBytes } from "node:crypto";
@@ -20,7 +21,27 @@ import { BusinessError } from "@/server/auth-helpers";
 import { argsHash, canonicalize } from "@/server/ai/args-hash";
 import { describeToolEffect } from "@/server/ai/describe-tool-effect";
 
-const TTL_HOURS = 24;
+/**
+ * AI-02 3.1 — TTL curto e centralizado. Uma proposta destrutiva não deve ficar
+ * aprovável por muito tempo. Default 10 min; override via env.
+ */
+export const APPROVAL_TTL_MINUTES = Math.max(
+  1,
+  Number(process.env.AI_APPROVAL_TTL_MINUTES ?? 10),
+);
+export function approvalExpiryFromNow(now: Date = new Date()): Date {
+  return new Date(now.getTime() + APPROVAL_TTL_MINUTES * 60 * 1000);
+}
+
+/**
+ * AI-02 3.1 — janela para considerar uma execução TRAVADA (processo caiu depois
+ * do claim, status preso em EXECUTING). Acima disso, a varredura move para
+ * NEEDS_REVIEW — nunca reexecuta.
+ */
+export const EXECUTING_STUCK_MINUTES = Math.max(
+  1,
+  Number(process.env.AI_EXECUTING_STUCK_MINUTES ?? 5),
+);
 
 /** Contexto do usuário que CONFIRMA/executa a ação (revalidado na borda). */
 export type Approver = { id: string; role: UserRole; active?: boolean };
@@ -94,7 +115,7 @@ export async function proposeAction(input: {
   messageId?: string | null;
 }): Promise<{ id: string }> {
   const validated = validatePayload(input.kind, input.payload);
-  const expiresAt = new Date(Date.now() + TTL_HOURS * 60 * 60 * 1000);
+  const expiresAt = approvalExpiryFromNow();
   const created = await prisma.aiActionApproval.create({
     data: {
       kind: input.kind,
@@ -134,7 +155,7 @@ export async function proposeToolApproval(input: {
     input.toolName,
     (input.args ?? {}) as Record<string, unknown>,
   );
-  const expiresAt = new Date(Date.now() + TTL_HOURS * 60 * 60 * 1000);
+  const expiresAt = approvalExpiryFromNow();
   const created = await prisma.aiActionApproval.create({
     data: {
       kind: AiActionKind.CHAT_TOOL,
@@ -212,18 +233,22 @@ export async function rejectAction(id: string, userId: string) {
  * Fase 2 — CONFIRMA e EXECUTA. `approver` vem de `requireRole("ADMIN")` na
  * server action (usuário já revalidado: existe + active + role atual).
  *
- * Revalidação de binding (para CHAT_TOOL), ANTES de consumir a proposta:
- *   - a proposta existe e está PENDING; não expirada;
- *   - toolName confere (registrada e destrutiva);
- *   - argsHash confere (payload não foi adulterado depois da proposta);
- *   - role atual do approver permite a tool;
- *   - se `opts.expectToolName` vier, tem que bater (não reaproveitar approval de
- *     outra ação para outra tool).
+ * Máquina de estados (AI-02 3.1):
+ *   PENDING ──(claim atômico)──▶ EXECUTING ──ok──▶ EXECUTED
+ *                                          └─falha conhecida──▶ FAILED
+ *                                          └─erro incerto─────▶ NEEDS_REVIEW
+ *   PENDING ──expirou──▶ EXPIRED    PENDING ──rejeita──▶ REJECTED
  *
- * Uso único / concorrência: a transição PENDING→APPROVED é um **claim atômico**
- * (`updateMany` condicional). Sob N confirmações concorrentes da MESMA proposta,
- * exatamente uma vence (executa 1×); as demais viram no-op/erro. Replay depois
- * de EXECUTED também é no-op (não está mais PENDING).
+ * Revalidação ANTES de consumir a proposta:
+ *   - existe e está PENDING; não expirada (TTL curto); approver active;
+ *   - OWNERSHIP: só o próprio proponente (`requestedById`) confirma;
+ *   - (CHAT_TOOL) toolName registrada+destrutiva; argsHash confere; role atual
+ *     permite; `expectToolName`/`expectArgsHash` batem.
+ *
+ * Uso único / concorrência: a transição PENDING→EXECUTING é um **claim atômico**
+ * (`updateMany` condicional). Exatamente uma confirmação vence (executa 1×); as
+ * demais (concorrência ou replay) veem `count===0` e são recusadas ANTES de
+ * qualquer efeito. Uma ação já reivindicada (EXECUTING/EXECUTED) nunca reexecuta.
  */
 export async function approveAction(
   id: string,
@@ -253,6 +278,14 @@ export async function approveAction(
     throw new BusinessError("Usuário inativo não pode executar ações.");
   }
 
+  // OWNERSHIP (política pessoal 3.1): só quem propôs confirma/executa. Outro
+  // ADMIN não consome uma proposta criada na sessão de outro ADMIN.
+  if (action.requestedById && action.requestedById !== approver.id) {
+    throw new BusinessError(
+      "Só quem solicitou a ação pode confirmá-la (aprovação pessoal).",
+    );
+  }
+
   // --- Revalidação de binding (CHAT_TOOL) ANTES do claim ---
   if (action.kind === AiActionKind.CHAT_TOOL) {
     const tool = await resolveDestructiveTool(action.toolName);
@@ -277,17 +310,20 @@ export async function approveAction(
     }
   }
 
-  // --- Claim atômico: PENDING → APPROVED (uso único / concorrência) ---
+  // --- Claim atômico: PENDING → EXECUTING (uso único / concorrência) ---
   const claim = await prisma.aiActionApproval.updateMany({
     where: { id, status: AiActionStatus.PENDING, expiresAt: { gt: now } },
     data: {
-      status: AiActionStatus.APPROVED,
-      decidedAt: now,
+      status: AiActionStatus.EXECUTING,
+      approvedById: approver.id,
       decidedById: approver.id,
+      decidedAt: now,
+      executingAt: now,
     },
   });
   if (claim.count === 0) {
-    // Perdeu a corrida, já foi processada ou expirou entre a checagem e o claim.
+    // Perdeu a corrida, já foi reivindicada/processada ou expirou entre a
+    // checagem e o claim. NUNCA reexecuta.
     const cur = await prisma.aiActionApproval.findUnique({
       where: { id },
       select: { status: true },
@@ -297,7 +333,7 @@ export async function approveAction(
     );
   }
 
-  // --- Só o vencedor do claim executa ---
+  // --- Só o vencedor do claim executa (status já EXECUTING) ---
   try {
     const result = await executeAction(action.kind, action.payload, {
       toolName: action.toolName,
@@ -314,12 +350,44 @@ export async function approveAction(
     return { id, status: "EXECUTED", result };
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Erro desconhecido.";
+    // Política de resultado (3.1): BusinessError é falha CONHECIDA e controlada
+    // (validação/guarda, tipicamente ANTES do efeito, e execuções transacionais
+    // fazem rollback) → FAILED. Qualquer outro erro deixa o resultado INCERTO
+    // (ex.: falha após envio externo não-transacional) → NEEDS_REVIEW, para um
+    // humano checar. NUNCA reexecuta automaticamente.
+    const known = e instanceof BusinessError;
+    const status = known ? AiActionStatus.FAILED : AiActionStatus.NEEDS_REVIEW;
     await prisma.aiActionApproval.update({
       where: { id },
-      data: { status: AiActionStatus.FAILED, failureMessage: msg },
+      data: { status, failedAt: new Date(), failureMessage: msg },
     });
-    throw new BusinessError(`Aprovada mas falhou ao executar: ${msg}`);
+    throw new BusinessError(
+      known
+        ? `Não executada (falha conhecida): ${msg}`
+        : `Resultado INCERTO — marcada para revisão manual: ${msg}`,
+    );
   }
+}
+
+/**
+ * AI-02 3.1 — varredura de execuções TRAVADAS: se o processo caiu depois do
+ * claim, a proposta fica presa em EXECUTING. Move para NEEDS_REVIEW (nunca
+ * reexecuta). Idempotente; roda no mesmo cron da expiração.
+ */
+export async function sweepStuckExecuting(
+  stuckMinutes = EXECUTING_STUCK_MINUTES,
+): Promise<{ flagged: number }> {
+  const cutoff = new Date(Date.now() - stuckMinutes * 60 * 1000);
+  const result = await prisma.aiActionApproval.updateMany({
+    where: { status: AiActionStatus.EXECUTING, executingAt: { lt: cutoff } },
+    data: {
+      status: AiActionStatus.NEEDS_REVIEW,
+      failedAt: new Date(),
+      failureMessage:
+        "Processo interrompido durante a execução — resultado incerto, revisar manualmente (sem reexecução automática).",
+    },
+  });
+  return { flagged: result.count };
 }
 
 // ---------- Executor por kind ----------
@@ -355,10 +423,20 @@ async function executeChatTool(
 ): Promise<unknown> {
   if (!approver) throw new Error("Contexto do aprovador ausente.");
   const tool = await resolveDestructiveTool(toolName);
-  return tool.run(payload as Record<string, unknown>, {
+  const result = await tool.run(payload as Record<string, unknown>, {
     userId: approver.id,
     userRole: approver.role,
   });
+  // Convenção das write tools do chat: `{ ok:false, erro }` numa falha de
+  // negócio (validação/guarda; as mutações rodam em $transaction → rollback,
+  // sem efeito). Traduzimos para um BusinessError → a aprovação vira FAILED
+  // (falha conhecida). Um throw ESCAPADO (não capturado pela tool) mantém-se
+  // como erro inesperado → NEEDS_REVIEW.
+  if (result && typeof result === "object" && (result as { ok?: unknown }).ok === false) {
+    const erro = (result as { erro?: unknown }).erro;
+    throw new BusinessError(typeof erro === "string" ? erro : "Falha ao executar a ação.");
+  }
+  return result;
 }
 
 async function executeCreateCoupon(raw: Prisma.JsonValue) {
