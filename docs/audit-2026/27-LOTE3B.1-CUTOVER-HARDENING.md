@@ -5,10 +5,12 @@
 >
 > Gates: security **15/80** · integração 10/10 · unit 32/32 · tsc 0 · lint 0.
 
-## STATUS DO GATE A+B (2026-08-27, captura real controlada)
-- **A = CONFIRMADO** — webhook real do FZAP confirmou **`event.Info.ID`** (casing `ID`, tudo maiúsculo; bloco `Info` presente com `ID/Chat/SenderAlt/PushName/IsGroup/IsFromMe`; corpo `event:{Info,Message}` do whatsmeow). Instância **ausente do body** → confirma `resolveInstance()` server-side. Host `casaroxa.com.br`, User-Agent `go-resty` (cliente Go do FZAP).
-- **B = PENDENTE** — o header **`x-webhook-token` NÃO chegou** na requisição real; a autenticação ocorreu **somente por `?token=` (query)**. Falta o FZAP enviar o header (config `headers` do webhook).
-- **Decisão:** como A+B exige os dois, **não marcado PASS**; RC do AI-03 **não** preparado até B fechar. Telefone/texto sempre REDACTED; nenhum valor de segredo registrado.
+## STATUS DO GATE A+B (2026-08-27, captura real controlada) — ✅ **A+B = PASS**
+- **A = CONFIRMADO** — webhook real do FZAP confirmou **`event.Info.ID`** (casing `ID`; `type:"Message"`; bloco `Info` presente; corpo `event:{Info,Message}` do whatsmeow; SHA256(Info.ID) trunc `d77c3bfec681643a`). Host `casaroxa.com.br`, User-Agent `go-resty` (cliente Go do FZAP).
+- **B = CONFIRMADO** — após configurar o campo `headers` do FZAP, uma 2ª captura restrita (só 3 fatos, sem dump) mostrou **`x-webhook-token present = true`**. O FZAP entrega o header custom (capacidade da versão comprovada na prática).
+- **Instância no body:** o payload traz uma chave `token` (valor não registrado). Reforça a decisão do 3B.1 de **ignorar o body e derivar `instance` server-side** (`resolveInstance()`), já que campos do corpo são influenciáveis.
+- **Método (pós-incidente SEC-OPS):** captura filtrada + extração **restrita** via python (emite só `x-webhook-token present`, `Info.ID present`, `sha256(id)`), sem dump de headers/body → sem risco de vazar segredo; pcap apagado na hora; nenhum código de prod alterado. Telefone/texto REDACTED.
+- **Decisão:** A+B **PASS** → liberado preparar o RC do AI-03 (ainda **sem deploy**).
 
 ### SEC-OPS — CRON_TOKEN exposto acidentalmente durante captura diagnóstica (2026-08-27)
 Durante a captura diagnóstica (tcpdump amplo no hop Traefik→app), um dump de headers para inspeção **expôs o valor do `X-Cron-Token`** (de uma chamada de cron legítima capturada na mesma janela) — o mascaramento cobria `?token=`/`x-webhook-token` mas **não** `X-Cron-Token`. **Causa:** captura ampla + regex de máscara incompleto. **Ação imediata:** rotacionar `CRON_TOKEN` antes de qualquer novo teste; validar cron autenticado (200) e sem token (401); confirmar todos os crons no novo valor. **Correção de processo:** para fechar B, **não usar mais captura ampla** — instrumentar **só o webhook** e emitir apenas `x-webhook-token present=true/false`, `Info.ID present`, SHA256 do ID (sem logar o ID), PII REDACTED; remover a instrumentação logo após.
