@@ -5,7 +5,18 @@
 >
 > Gates: security **15/80** · integração 10/10 · unit 32/32 · tsc 0 · lint 0.
 
-## A. Payload real confirmado — ⚠️ PENDENTE (captura operacional)
+## STATUS DO GATE A+B (2026-08-27, captura real controlada)
+- **A = CONFIRMADO** — webhook real do FZAP confirmou **`event.Info.ID`** (casing `ID`, tudo maiúsculo; bloco `Info` presente com `ID/Chat/SenderAlt/PushName/IsGroup/IsFromMe`; corpo `event:{Info,Message}` do whatsmeow). Instância **ausente do body** → confirma `resolveInstance()` server-side. Host `casaroxa.com.br`, User-Agent `go-resty` (cliente Go do FZAP).
+- **B = PENDENTE** — o header **`x-webhook-token` NÃO chegou** na requisição real; a autenticação ocorreu **somente por `?token=` (query)**. Falta o FZAP enviar o header (config `headers` do webhook).
+- **Decisão:** como A+B exige os dois, **não marcado PASS**; RC do AI-03 **não** preparado até B fechar. Telefone/texto sempre REDACTED; nenhum valor de segredo registrado.
+
+### SEC-OPS — CRON_TOKEN exposto acidentalmente durante captura diagnóstica (2026-08-27)
+Durante a captura diagnóstica (tcpdump amplo no hop Traefik→app), um dump de headers para inspeção **expôs o valor do `X-Cron-Token`** (de uma chamada de cron legítima capturada na mesma janela) — o mascaramento cobria `?token=`/`x-webhook-token` mas **não** `X-Cron-Token`. **Causa:** captura ampla + regex de máscara incompleto. **Ação imediata:** rotacionar `CRON_TOKEN` antes de qualquer novo teste; validar cron autenticado (200) e sem token (401); confirmar todos os crons no novo valor. **Correção de processo:** para fechar B, **não usar mais captura ampla** — instrumentar **só o webhook** e emitir apenas `x-webhook-token present=true/false`, `Info.ID present`, SHA256 do ID (sem logar o ID), PII REDACTED; remover a instrumentação logo após.
+
+---
+
+## A. Payload real confirmado — ✅ CONFIRMADO (event.Info.ID) — captura real 2026-08-27
+Ver "STATUS DO GATE A+B" acima. Histórico do procedimento (quando ainda pendente) abaixo. ⤵
 - **Não foi possível capturar um webhook REAL agora:** o app em produção registrou **0 linhas `[wa-webhook]`** desde o deploy (sem tráfego de WhatsApp na janela). Não há amostra real nos logs.
 - **Evidência forte (indireta), sem valores pessoais:**
   - o parser existente lê `Info.Sender/Chat/PushName/IsGroup/IsFromMe` (PascalCase do **whatsmeow**), então o id de mensagem é `Info.ID` no mesmo padrão;
