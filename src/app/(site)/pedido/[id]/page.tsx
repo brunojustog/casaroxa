@@ -5,7 +5,8 @@ import {
 } from "@/server/services/sales.service";
 import { getSiteSettings } from "@/server/services/public-menu.service";
 import { OrderTrackingClient } from "@/components/public/OrderTrackingClient";
-import { hasSaleAccessRSC } from "@/server/services/guest-access-rsc.service";
+import { hasSaleAccessRSC, shouldOfferLoginRSC } from "@/server/services/guest-access-rsc.service";
+import { LegacyAccessPrompt } from "@/components/public/auth/LegacyAccessPrompt";
 
 export const dynamic = "force-dynamic";
 
@@ -32,8 +33,13 @@ export default async function OrderTrackingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  // PAY-09.2: gate central (dono autenticado OU capability na sessão guest) ANTES
-  // de ler/renderizar. Atacante que só conhece o saleId → notFound (indistinguível).
+  // PAY-09.2 (Opção A): guest sem sessão E sem capability → oferece login OTP de
+  // recuperação (sem revelar existência). Dono autenticado/guest-com-capability
+  // seguem pelo gate abaixo.
+  if (await shouldOfferLoginRSC("SALE", id)) {
+    return <LegacyAccessPrompt kind="pedido" returnTo={`/pedido/${id}`} />;
+  }
+  // Gate central (dono autenticado OU capability). Terceiro/inexistente → 404.
   if (!(await hasSaleAccessRSC(id))) notFound();
   const [sale, settings] = await Promise.all([
     getPublicSaleTracking(id),

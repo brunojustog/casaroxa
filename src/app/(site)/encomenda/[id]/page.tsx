@@ -12,7 +12,8 @@ import {
 } from "lucide-react";
 import { getPublicOrderRequestTracking } from "@/server/services/order-request.service";
 import { DepositPaymentSection } from "@/components/public/encomenda/DepositPaymentSection";
-import { hasOrderRequestAccessRSC } from "@/server/services/guest-access-rsc.service";
+import { hasOrderRequestAccessRSC, shouldOfferLoginRSC } from "@/server/services/guest-access-rsc.service";
+import { LegacyAccessPrompt } from "@/components/public/auth/LegacyAccessPrompt";
 
 export const dynamic = "force-dynamic";
 
@@ -122,7 +123,11 @@ export default async function EncomendaTrackingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  // PAY-09.2: gate (dono OU capability) antes de renderizar a encomenda.
+  // PAY-09.2 (Opção A): guest sem sessão E sem capability → oferece login OTP.
+  if (await shouldOfferLoginRSC("ORDER_REQUEST", id)) {
+    return <LegacyAccessPrompt kind="encomenda" returnTo={`/encomenda/${id}`} />;
+  }
+  // Gate (dono OU capability). Terceiro/inexistente → 404.
   if (!(await hasOrderRequestAccessRSC(id))) notFound();
   const req = await getPublicOrderRequestTracking(id);
   if (!req) notFound();

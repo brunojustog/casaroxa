@@ -4,10 +4,13 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { MessageCircle } from "lucide-react";
 import { OtpLoginDialog } from "./OtpLoginDialog";
+import { safeReturnTo } from "@/lib/safe-return-to";
 
 /** Botão "Entrar" + integração com o OtpLoginDialog pra autenticar em
- *  /meus-pedidos sem precisar mostrar o checkout. */
-export function MyOrdersLogin() {
+ *  /meus-pedidos sem precisar mostrar o checkout. Se `returnTo` for um path
+ *  interno permitido, redireciona pra lá após o login (recuperação de link
+ *  legado); senão, apenas atualiza a página atual. */
+export function MyOrdersLogin({ returnTo }: { returnTo?: string } = {}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
 
@@ -27,7 +30,12 @@ export function MyOrdersLogin() {
         onClose={() => setOpen(false)}
         onSuccess={() => {
           setOpen(false);
-          router.refresh();
+          if (returnTo) {
+            // returnTo validado: só path interno permitido (bloqueia open redirect).
+            router.push(safeReturnTo(returnTo));
+          } else {
+            router.refresh();
+          }
         }}
       />
     </div>

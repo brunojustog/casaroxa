@@ -38,6 +38,17 @@ const PROGRESS_LABEL: Record<string, string> = {
   ENTREGUE: "Entregue",
 };
 
+const ORDER_REQUEST_STATUS_LABEL: Record<string, string> = {
+  PENDENTE: "Aguardando confirmação",
+  APROVADA: "Confirmada",
+  RECUSADA: "Não atendida",
+  EM_PRODUCAO: "Em produção",
+  PRONTA: "Pronta",
+  ENTREGUE: "Entregue",
+  CANCELADA: "Cancelada",
+};
+const ORDER_REQUEST_ACTIVE = new Set(["PENDENTE", "APROVADA", "EM_PRODUCAO", "PRONTA"]);
+
 export default async function MyOrdersPage() {
   const customer = await getAuthedCustomer();
 
@@ -59,8 +70,9 @@ export default async function MyOrdersPage() {
     );
   }
 
-  // Busca pedidos + cupons + sorteios do cliente
-  const [sales, coupons, raffleEntries] = await Promise.all([
+  // Busca pedidos + encomendas + cupons + sorteios do cliente (SEMPRE por
+  // customerId da sessão — nunca por id de recurso; sem IDOR).
+  const [sales, orderRequests, coupons, raffleEntries] = await Promise.all([
     prisma.sale.findMany({
       where: { customerId: customer.id },
       orderBy: { occurredAt: "desc" },
@@ -76,6 +88,12 @@ export default async function MyOrdersPage() {
         couponCode: true,
         source: true,
       },
+    }),
+    prisma.orderRequest.findMany({
+      where: { customerId: customer.id },
+      orderBy: { requestedFor: "desc" },
+      take: 20,
+      select: { id: true, number: true, requestedFor: true, status: true, deliveryMode: true },
     }),
     // Cupons "do cliente" — descontos fidelidade (FID_) e aniversário (ANIVER_)
     // criados pra ele. Como hoje não vinculamos por customerId, filtramos pela
@@ -241,6 +259,43 @@ export default async function MyOrdersPage() {
                       )}
                     </div>
                     <ChevronRight className="h-4 w-4 text-slate-400" />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {/* Encomendas (OrderRequest) — recuperação de link legado descobrível */}
+      {orderRequests.length > 0 && (
+        <section>
+          <h2 className="font-serif text-lg font-semibold text-roxa-900 mb-2 inline-flex items-center gap-1.5">
+            <ShoppingBag className="h-4 w-4" />
+            Minhas encomendas
+          </h2>
+          <ul className="divide-y divide-roxa-50 rounded-xl border border-roxa-100 bg-white shadow-sm">
+            {orderRequests.map((r) => {
+              const active = ORDER_REQUEST_ACTIVE.has(r.status);
+              return (
+                <li key={r.id}>
+                  <Link href={`/encomenda/${r.id}`} className="flex items-center justify-between gap-3 p-4 hover:bg-roxa-50/30">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">Encomenda ER-{r.number}</p>
+                      <p className="text-xs text-slate-500">
+                        Para {fmtDateTime(r.requestedFor)} · {r.deliveryMode === "PICKUP" ? "Retirada" : "Entrega"}
+                      </p>
+                      <span
+                        className={
+                          active
+                            ? "mt-1 inline-block rounded-full bg-roxa-100 px-2 py-0.5 text-[10px] font-medium text-roxa-700"
+                            : "mt-1 inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600"
+                        }
+                      >
+                        {ORDER_REQUEST_STATUS_LABEL[r.status] ?? r.status}
+                      </span>
+                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
                   </Link>
                 </li>
               );

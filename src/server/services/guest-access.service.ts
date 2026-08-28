@@ -74,6 +74,19 @@ async function authorize(
   throw new GuestAccessDeniedError(!rl.allowed);
 }
 
+/**
+ * PAY-09 (Opção A) — SÓ verifica se há uma capability válida (Bearer ou sessão
+ * guest) para o recurso/ação. Sem checagem de dono, sem rate-limit. Usado para
+ * decidir se oferecemos login de recuperação SEM revelar a existência do recurso.
+ */
+export async function hasValidCapability(req: Request, resourceType: CapabilityResourceType, resourceId: string, action: CapabilityAction = "read"): Promise<boolean> {
+  const bt = bearerToken(req);
+  if (bt && (await verifyCapability(resourceType, resourceId, bt, action))) return true;
+  const sessionId = await resolveGuestSessionId(req);
+  if (sessionId && (await sessionHasCapability(sessionId, resourceType, resourceId, action))) return true;
+  return false;
+}
+
 export async function requireSaleAccess(req: Request, saleId: string, action: CapabilityAction = "read"): Promise<{ id: string; customerId: string | null }> {
   const sale = await prisma.sale.findUnique({ where: { id: saleId }, select: { id: true, customerId: true } });
   await authorize(req, "SALE", saleId, sale?.customerId ?? null, action);
