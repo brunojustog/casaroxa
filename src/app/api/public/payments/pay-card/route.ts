@@ -13,6 +13,7 @@ import {
   checkRateLimit,
   ipFromRequest,
 } from "@/server/services/rate-limit.service";
+import { requireSaleAccess, guestAccessDeniedStatus, assertSameOrigin } from "@/server/services/guest-access.service";
 
 const digits = (v: string) => v.replace(/\D/g, "");
 
@@ -57,6 +58,14 @@ export async function POST(req: Request) {
   }
 
   const { saleId, card, billing } = parsed.data;
+
+  // PAY-09/09.1: CSRF + autorização (escopo PAYMENT) ANTES de qualquer efeito.
+  try {
+    assertSameOrigin(req);
+    await requireSaleAccess(req, saleId, "payment");
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: "Pedido não encontrado." }, { status: guestAccessDeniedStatus(e) });
+  }
 
   // PAY-02: cap de tentativas de cartão por IP+saleId (impede card-testing —
   // testar N cartões roubados na mesma venda pela conta Asaas da loja).

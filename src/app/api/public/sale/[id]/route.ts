@@ -7,26 +7,25 @@
  */
 import { NextResponse } from "next/server";
 import { getPublicSaleTracking } from "@/server/services/sales.service";
-import { getAuthedCustomer } from "@/server/services/customer-session.service";
+import { requireSaleAccess, guestAccessDeniedStatus } from "@/server/services/guest-access.service";
 
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  const sale = await getPublicSaleTracking(id);
-  if (!sale) {
-    return NextResponse.json(
-      { ok: false, error: "Pedido não encontrado." },
-      { status: 404 },
-    );
+
+  // PAY-09: autorização ANTES de qualquer leitura. Dono autenticado OU capability
+  // válida; guest sem capability é negado (404 indistinguível). resourceId sozinho
+  // NÃO autoriza.
+  try {
+    await requireSaleAccess(req, id);
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: "Pedido não encontrado." }, { status: guestAccessDeniedStatus(e) });
   }
 
-  // PAY-04: posse — se há sessão de cliente e ela NÃO é a dona do pedido, nega
-  // (não expõe pedido de terceiro a um cliente autenticado diferente). Guest
-  // (sem sessão) segue vendo o tracking já minimizado (sem PII).
-  const me = await getAuthedCustomer();
-  if (me && sale.customerId && me.id !== sale.customerId) {
+  const sale = await getPublicSaleTracking(id);
+  if (!sale) {
     return NextResponse.json(
       { ok: false, error: "Pedido não encontrado." },
       { status: 404 },

@@ -28,6 +28,7 @@ import {
 import { BusinessError } from "@/server/auth-helpers";
 import { sendText } from "./whatsapp.service";
 import { upsertCustomerFromCheckout } from "./customer.service";
+import { issueCapability } from "./capability.service";
 import type {
   AdminOrderRequestData,
   ApproveOrderRequestData,
@@ -355,6 +356,7 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
     }
   }
 
+  let capabilityId: string | null = null;
   const created = await prisma.$transaction(async (tx) => {
     // Upsert do cliente — falha de telefone não bloqueia o pedido
     let customerId: string | null = null;
@@ -375,7 +377,7 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
       customerId = null;
     }
 
-    return tx.orderRequest.create({
+    const or = await tx.orderRequest.create({
       data: {
         customerName: input.customerName,
         customerPhone: input.customerPhone,
@@ -407,6 +409,10 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
       },
       select: { id: true, number: true },
     });
+    // PAY-09: capability guest emitida ATOMICAMENTE com a encomenda.
+    const cap = await issueCapability(tx, "ORDER_REQUEST", or.id);
+    capabilityId = cap.id;
+    return or;
   });
 
   // Confirmação automática ao cliente (fire and forget)
@@ -436,7 +442,7 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
   const totalCents = Math.round(
     items.reduce((acc, it) => acc + it.unitPriceCents * it.quantity, 0),
   );
-  return { ...created, totalCents };
+  return { ...created, totalCents, capabilityId };
 }
 
 export async function createAdminOrderRequest(

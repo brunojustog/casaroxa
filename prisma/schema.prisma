@@ -2305,3 +2305,62 @@ model RateLimitHit {
   @@index([scope, key, createdAt])
   @@index([createdAt])
 }
+
+/// PAY-09 — capability de acesso guest a um recurso (Sale/OrderRequest).
+/// `resourceId` NUNCA autoriza sozinho; o guest precisa apresentar uma capability
+/// válida. Token opaco (>=256 bits, CSPRNG), NÃO derivado do id nem de PII,
+/// armazenado APENAS como hash SHA-256. Suporta expiração, revogação e escopo.
+enum GuestCapabilityResourceType {
+  SALE
+  ORDER_REQUEST
+}
+
+/// PAY-09.1 — sessão guest única (1 cookie httpOnly) que referencia N capabilities
+/// server-side. Evita crescimento indefinido de cookies quando o cliente tem
+/// vários pedidos. Token opaco (256 bits), hash-only.
+model GuestSession {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+
+  capabilities GuestCapability[]
+}
+
+model GuestCapability {
+  id           String                      @id @default(cuid())
+  resourceType GuestCapabilityResourceType
+  resourceId   String
+  /// SHA-256 (hex) do token (transporte Bearer/API). O claro só existe na emissão.
+  tokenHash    String                      @unique
+  /// PAY-09.1 — escopo mínimo: full | read | payment | reorder.
+  scope        String                      @default("full")
+  createdAt    DateTime                    @default(now())
+  expiresAt    DateTime?
+  revokedAt    DateTime?
+  lastUsedAt   DateTime?
+
+  /// PAY-09.1 — capability pode pertencer a uma sessão guest (transporte cookie).
+  guestSessionId String?
+  guestSession   GuestSession? @relation(fields: [guestSessionId], references: [id], onDelete: Cascade)
+
+  @@index([resourceType, resourceId])
+  @@index([guestSessionId, resourceType, resourceId])
+}
+
+/// PAY-09.1 — token de BOOTSTRAP: curta duração, USO ÚNICO, hash-only, vinculado
+/// ao recurso. É o ÚNICO token que pode viajar em link. Trocado por uma capability
+/// real em cookie; nunca é a capability permanente.
+model GuestBootstrapToken {
+  id           String                      @id @default(cuid())
+  tokenHash    String                      @unique
+  resourceType GuestCapabilityResourceType
+  resourceId   String
+  scope        String                      @default("full")
+  createdAt    DateTime                    @default(now())
+  expiresAt    DateTime
+  consumedAt   DateTime?
+
+  @@index([resourceType, resourceId])
+}

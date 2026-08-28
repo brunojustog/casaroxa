@@ -22,6 +22,7 @@ import {
 } from "@/lib/enums";
 import type { SaleProgress, SaleStatus } from "@prisma/client";
 import { ReorderButton } from "@/components/public/ReorderButton";
+import { ShareOrderButton } from "@/components/public/ShareOrderButton";
 
 type SaleData = {
   id: string;
@@ -304,6 +305,14 @@ export function OrderTrackingClient({
           <ReorderButton saleId={saleId} variant="block" />
         </div>
       )}
+
+      {/* PAY-09.2: compartilhar acompanhamento via link bootstrap one-time */}
+      <div className="rounded-xl border border-roxa-100 bg-white p-4">
+        <p className="text-sm font-semibold text-roxa-900 mb-2">
+          Acompanhar em outro aparelho?
+        </p>
+        <ShareOrderButton resourceType="SALE" resourceId={saleId} />
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link

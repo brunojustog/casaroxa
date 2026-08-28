@@ -15,6 +15,7 @@ import {
   createPublicOrder,
   PublicOrderError,
 } from "@/server/services/public-order.service";
+import { attachCapabilityToSession, GUEST_SESSION_COOKIE, guestSessionCookieOptions } from "@/server/services/guest-session.service";
 
 export async function POST(request: Request) {
   let body: unknown;
@@ -39,6 +40,13 @@ export async function POST(request: Request) {
   try {
     const result = await createPublicOrder(parsed.data);
 
+    // PAY-09.1: vincula a capability do dono à sessão guest (cookie httpOnly setado
+    // na resposta abaixo). Nenhum token em claro no JSON/URL.
+    let guestSessionToken: string | null = null;
+    if (result.capabilityId) {
+      guestSessionToken = (await attachCapabilityToSession(request, result.capabilityId)).sessionToken;
+    }
+
     // CAPI: Purchase servidor→Meta, deduplicado com o Pixel do navegador
     // (página de sucesso dispara o mesmo event_id purchase-<saleId>).
     sendMetaEvent({
@@ -48,7 +56,7 @@ export async function POST(request: Request) {
       context: capiContextFromRequest(request),
     });
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       ok: true,
       saleId: result.saleId,
       saleNumber: result.saleNumber,
@@ -59,6 +67,8 @@ export async function POST(request: Request) {
       whatsappLink: result.whatsappLink,
       trackingUrl: result.trackingUrl,
     });
+    if (guestSessionToken) res.cookies.set(GUEST_SESSION_COOKIE, guestSessionToken, guestSessionCookieOptions());
+    return res;
   } catch (e) {
     if (e instanceof PublicOrderError) {
       return NextResponse.json({ ok: false, error: e.message }, { status: 400 });

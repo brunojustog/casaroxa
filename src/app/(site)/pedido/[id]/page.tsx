@@ -5,6 +5,7 @@ import {
 } from "@/server/services/sales.service";
 import { getSiteSettings } from "@/server/services/public-menu.service";
 import { OrderTrackingClient } from "@/components/public/OrderTrackingClient";
+import { hasSaleAccessRSC } from "@/server/services/guest-access-rsc.service";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,8 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
+  // PAY-09.2: não revela nem o número do pedido sem capability válida.
+  if (!(await hasSaleAccessRSC(id))) return { title: "Pedido não encontrado", robots: { index: false } };
   const sale = await getPublicSaleTracking(id);
   if (!sale) return { title: "Pedido não encontrado", robots: { index: false } };
   return {
@@ -29,6 +32,9 @@ export default async function OrderTrackingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  // PAY-09.2: gate central (dono autenticado OU capability na sessão guest) ANTES
+  // de ler/renderizar. Atacante que só conhece o saleId → notFound (indistinguível).
+  if (!(await hasSaleAccessRSC(id))) notFound();
   const [sale, settings] = await Promise.all([
     getPublicSaleTracking(id),
     getSiteSettings(),

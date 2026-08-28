@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { getSaleComprovante } from "@/server/services/sales.service";
 import { ComprovanteSaleQrCode } from "@/components/public/pedido/ComprovanteSaleQrCode";
+import { hasSaleAccessRSC } from "@/server/services/guest-access-rsc.service";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,8 @@ export default async function ComprovantePedidoPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  // PAY-09.2: o comprovante expõe PII (nome/endereço) → exige capability válida.
+  if (!(await hasSaleAccessRSC(id))) notFound();
   const sale = await getSaleComprovante(id);
   if (!sale) notFound();
 

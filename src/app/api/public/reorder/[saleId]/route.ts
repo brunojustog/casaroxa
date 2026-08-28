@@ -11,12 +11,20 @@
  */
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireSaleAccess, guestAccessDeniedStatus } from "@/server/services/guest-access.service";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ saleId: string }> },
 ) {
   const { saleId } = await params;
+
+  // PAY-09/09.1: só dono autenticado ou capability com escopo REORDER.
+  try {
+    await requireSaleAccess(request, saleId, "reorder");
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: "Pedido não encontrado." }, { status: guestAccessDeniedStatus(e) });
+  }
 
   const sale = await prisma.sale.findUnique({
     where: { id: saleId },

@@ -5,6 +5,7 @@ import {
 } from "@/server/services/payment.service";
 import { BusinessError } from "@/server/auth-helpers";
 import { getAuthedCustomer } from "@/server/services/customer-session.service";
+import { requireSaleAccess, guestAccessDeniedStatus, assertSameOrigin } from "@/server/services/guest-access.service";
 import { z } from "zod";
 
 /** Endpoint pra pagamento online de Sale (pedido). Rifa tem endpoint próprio. */
@@ -44,6 +45,15 @@ export async function POST(req: Request) {
       );
     }
     cpfCnpj = clean;
+  }
+
+  // PAY-09/09.1: CSRF (Origin/Referer) + autorização com escopo PAYMENT, ANTES de
+  // criar/recuperar cobrança ou chamar Asaas.
+  try {
+    assertSameOrigin(req);
+    await requireSaleAccess(req, parsed.data.saleId, "payment");
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: "Pedido não encontrado." }, { status: guestAccessDeniedStatus(e) });
   }
 
   try {

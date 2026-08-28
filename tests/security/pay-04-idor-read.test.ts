@@ -32,6 +32,7 @@ vi.mock("@/server/services/customer-session.service", () => ({
 
 import { prisma } from "@/lib/prisma";
 import { GET as saleTrackingGET } from "@/app/api/public/sale/[id]/route";
+import { issueCapability } from "@/server/services/capability.service";
 
 const PFX = "pay04-";
 let saleAId = "";
@@ -39,16 +40,20 @@ let customerAId = "";
 let customerBId = "";
 
 async function clearFixtures() {
+  await prisma.guestCapability.deleteMany({ where: { resourceId: saleAId || "none" } });
   await prisma.saleItem.deleteMany({
     where: { sale: { customerName: { startsWith: PFX } } },
   });
   await prisma.sale.deleteMany({ where: { customerName: { startsWith: PFX } } });
   await prisma.product.deleteMany({ where: { name: { startsWith: PFX } } });
   await prisma.customer.deleteMany({ where: { name: { startsWith: PFX } } });
+  await prisma.rateLimitHit.deleteMany({ where: { scope: "guest-cap-verify" } });
 }
 
-function trackingReq(id: string) {
-  return saleTrackingGET(new Request(`http://localhost/api/public/sale/${id}`), {
+function trackingReq(id: string, bearer?: string) {
+  const headers = new Headers({ "x-forwarded-for": `198.51.100.${Math.floor(Math.random() * 250) + 1}` });
+  if (bearer) headers.set("authorization", `Bearer ${bearer}`);
+  return saleTrackingGET(new Request(`http://localhost/api/public/sale/${id}`, { headers }), {
     params: Promise.resolve({ id }),
   });
 }
@@ -101,9 +106,16 @@ describe("PAY-04 · tracking público: data minimization + posse", () => {
     await prisma.$disconnect();
   });
 
-  it("GUEST (sem sessão): 200 com tracking, SEM customerName (data minimization)", async () => {
+  it("GUEST sem capability: NEGADO (404) — PAY-09 supera o guest-aberto do PAY-04", async () => {
     authedCustomer.current = null;
     const res = await trackingReq(saleAId);
+    expect(res.status).toBe(404);
+  });
+
+  it("GUEST com capability: 200 com tracking, SEM PII (data minimization mantida)", async () => {
+    authedCustomer.current = null;
+    const { token } = await issueCapability(prisma, "SALE", saleAId);
+    const res = await trackingReq(saleAId, token);
     const body = await res.json();
     expect(res.status).toBe(200);
     expect(body.ok).toBe(true);

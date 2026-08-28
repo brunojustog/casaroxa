@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { getPublicOrderRequestTracking } from "@/server/services/order-request.service";
 import { DepositPaymentSection } from "@/components/public/encomenda/DepositPaymentSection";
+import { hasOrderRequestAccessRSC } from "@/server/services/guest-access-rsc.service";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,7 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
+  if (!(await hasOrderRequestAccessRSC(id))) return { title: "Encomenda não encontrada", robots: { index: false } };
   const req = await getPublicOrderRequestTracking(id);
   if (!req) return { title: "Encomenda não encontrada", robots: { index: false } };
   return {
@@ -120,6 +122,8 @@ export default async function EncomendaTrackingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  // PAY-09.2: gate (dono OU capability) antes de renderizar a encomenda.
+  if (!(await hasOrderRequestAccessRSC(id))) notFound();
   const req = await getPublicOrderRequestTracking(id);
   if (!req) notFound();
 

@@ -6,12 +6,21 @@
  */
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireOrderRequestAccess, guestAccessDeniedStatus } from "@/server/services/guest-access.service";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+
+  // PAY-09: autoriza antes de expor status do sinal.
+  try {
+    await requireOrderRequestAccess(request, id);
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: "Encomenda não encontrada." }, { status: guestAccessDeniedStatus(e) });
+  }
+
   const req = await prisma.orderRequest.findUnique({
     where: { id },
     select: {

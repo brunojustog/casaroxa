@@ -47,10 +47,14 @@ vi.mock("@/server/services/payment.service", () => ({
     // testado responde negado, mas o atacante segue testando sem cap.
     .mockResolvedValue({ paid: false, status: "DECLINED" }),
 }));
+// PAY-09: o pay-card agora exige capability (gate central). getAuthedCustomer
+// resolve null (guest) — a autorização vem da capability apresentada.
+vi.mock("@/server/services/customer-session.service", () => ({ getAuthedCustomer: vi.fn(async () => null) }));
 
 import { prisma } from "@/lib/prisma";
 import { sendText } from "@/server/services/whatsapp.service";
 import { paySaleWithCreditCard } from "@/server/services/payment.service";
+import { issueCapability } from "@/server/services/capability.service";
 import { POST as otpRequest } from "@/app/api/public/otp/request/route";
 import { POST as payCard } from "@/app/api/public/payments/pay-card/route";
 
@@ -73,13 +77,15 @@ function otpReq(phone: string): Request {
   });
 }
 
-function payCardReq(saleId: string, cardNumber: string): Request {
+function payCardReq(saleId: string, cardNumber: string, bearer?: string): Request {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    "x-forwarded-for": `10.0.0.1, ${ATTACKER_IP}`,
+  };
+  if (bearer) headers.authorization = `Bearer ${bearer}`;
   return new Request("http://localhost/api/public/payments/pay-card", {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-forwarded-for": `10.0.0.1, ${ATTACKER_IP}`,
-    },
+    headers,
     body: JSON.stringify({
       saleId,
       card: {
@@ -140,27 +146,32 @@ describe("PAY-02 · ausência de rate-limit por IP nos endpoints públicos", () 
     expect(whatsappsSent).toBeLessThanOrEqual(IP_LIMIT);
   });
 
-  it(`card-testing: ${N_ATTEMPTS} cartões na MESMA Sale/IP → deveria haver cap (não há)`, async () => {
-    const saleId = "pay02-sale-cardtesting";
+  it(`card-testing: ${N_ATTEMPTS} cartões na MESMA Sale/IP → cap por IP+saleId barra o excesso (mesmo COM capability)`, async () => {
+    // PAY-09: o pay-card exige capability. Semeamos venda + capability válida pra
+    // passar do gate e provar que o cap anti card-testing (PAY-02) segue valendo.
+    const sale = await prisma.sale.create({
+      data: { status: "ABERTA", customerName: "pay02-cardtest", totalRevenue: "10.00" },
+      select: { id: true },
+    });
+    const saleId = sale.id;
+    const { token } = await issueCapability(prisma, "SALE", saleId);
+
     const statuses: number[] = [];
     for (let i = 0; i < N_ATTEMPTS; i++) {
-      // Cada iteração "testa" um número de cartão diferente na mesma venda.
       const cardNumber = `4000${String(100000000000 + i).padStart(12, "0")}`;
-      const res = await payCard(payCardReq(saleId, cardNumber));
+      const res = await payCard(payCardReq(saleId, cardNumber, token));
       statuses.push(res.status);
     }
 
     const reachedProcessor = vi.mocked(paySaleWithCreditCard).mock.calls.length;
     const blockedByCap = statuses.filter((s) => s === 429).length;
+    console.log(`[PAY-02][pay-card] repassadas_ao_asaas=${reachedProcessor} 429=${blockedByCap}`);
 
-    console.log(
-      `[PAY-02][pay-card] repassadas_ao_asaas=${reachedProcessor} 429=${blockedByCap}`,
-    );
-
-    // INVARIANTE DESEJADO: um cap por saleId/IP barra o excesso ANTES do Asaas,
-    // impedindo teste de cartões pela conta da loja. Sem cap, o handler repassa
-    // todas as N tentativas ao processador → estas FALHAM (red).
+    // O cap por IP+saleId (PAY-02) barra o excesso ANTES do Asaas.
     expect(blockedByCap).toBeGreaterThan(0);
     expect(reachedProcessor).toBeLessThanOrEqual(IP_LIMIT);
+
+    await prisma.guestCapability.deleteMany({ where: { resourceId: saleId } });
+    await prisma.sale.delete({ where: { id: saleId } });
   });
 });

@@ -117,8 +117,9 @@ describe("actingCustomerId · origem server-side (não controlável pelo cliente
     });
     const body = await res.json();
 
-    // A ≠ dono B → negado (o body forjado é ignorado).
-    expect(res.status).toBe(400);
+    // A ≠ dono B → negado (o body forjado é ignorado). PAY-09: o gate central
+    // (dono autenticado OU capability) nega ANTES do serviço, com 404 indistinguível.
+    expect(res.status).toBe(404);
     expect(body.ok).toBe(false);
     // E o CPF de B não foi tocado.
     const b = await prisma.customer.findUnique({

@@ -15,6 +15,7 @@ import { applyCouponInTransaction } from "./coupon.service";
 import { upsertCustomerFromCheckout } from "./customer.service";
 import { sendPushToAllUsers } from "./push.service";
 import { reserveSalesEventItems } from "./sales-event.service";
+import { issueCapability } from "./capability.service";
 import type { PublicOrderData } from "@/schemas/public-order.schema";
 
 export type PublicOrderResult = {
@@ -26,6 +27,8 @@ export type PublicOrderResult = {
   couponCode: string | null;
   whatsappLink: string | null;
   trackingUrl: string | null;
+  /** PAY-09.1: id da capability do dono (vinculada à sessão guest no route). */
+  capabilityId: string | null;
 };
 
 export async function createPublicOrder(
@@ -229,6 +232,7 @@ export async function createPublicOrder(
   //    permitir uso simultâneo acima do limite.
   const couponBase = grandTotal.toNumber();
   const subtotalNum = couponBase + deliveryFee;
+  let capabilityId: string | null = null;
   const sale = await prisma.$transaction(async (tx) => {
     // Upsert do cliente pelo telefone — falha em telefone inválido
     // não impede o pedido (catch + customerId fica null).
@@ -333,6 +337,11 @@ export async function createPublicOrder(
       console.warn("[public-order] markRecovered falhou:", e);
     }
 
+    // PAY-09: emite a capability de acesso guest ATOMICAMENTE com a venda. O
+    // token em claro só existe aqui e volta pro dono (cookie no checkout).
+    const cap = await issueCapability(tx, "SALE", created.id);
+    capabilityId = cap.id;
+
     // Atualiza caches da Sale
     const totalRevenue = sumDecimal(totals.map((t) => t.totalPrice));
     const totalCost = sumDecimal(totals.map((t) => t.totalCost));
@@ -403,6 +412,8 @@ export async function createPublicOrder(
     couponCode: sale.couponCode,
     whatsappLink: whatsappLink(settings?.whatsappNumber, message),
     trackingUrl,
+    // PAY-09.1: id da capability do dono — o route vincula à sessão guest + cookie.
+    capabilityId,
   };
 }
 

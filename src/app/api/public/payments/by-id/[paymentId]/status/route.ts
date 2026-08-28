@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import {
+  requireSaleAccess,
+  requireOrderRequestAccess,
+  guestAccessDeniedStatus,
+  GuestAccessDeniedError,
+} from "@/server/services/guest-access.service";
 
 /**
  * Polling de status — versão polimórfica (paymentId direto).
@@ -7,10 +13,26 @@ import { prisma } from "@/lib/prisma";
  *   - Rifa: ao menos uma entry confirmed = pagamento entrou
  */
 export async function GET(
-  _req: Request,
+  req: Request,
   ctx: { params: Promise<{ paymentId: string }> },
 ) {
   const { paymentId } = await ctx.params;
+
+  // PAY-09: resolve o pagamento ao recurso e autoriza pela capability DO RECURSO
+  // (sale/order). Rifa não tem tracking guest por aqui → negado.
+  try {
+    const owner = await prisma.onlinePayment.findUnique({
+      where: { id: paymentId },
+      select: { saleId: true, orderRequestId: true },
+    });
+    if (!owner) throw new GuestAccessDeniedError(false);
+    if (owner.saleId) await requireSaleAccess(req, owner.saleId);
+    else if (owner.orderRequestId) await requireOrderRequestAccess(req, owner.orderRequestId);
+    else throw new GuestAccessDeniedError(false);
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: "Pagamento não encontrado." }, { status: guestAccessDeniedStatus(e) });
+  }
+
   const payment = await prisma.onlinePayment.findUnique({
     where: { id: paymentId },
     include: {

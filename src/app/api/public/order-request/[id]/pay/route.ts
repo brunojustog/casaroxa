@@ -13,6 +13,7 @@ import { isValidCpfOrCnpj } from "@/lib/cpf-cnpj";
 import { BusinessError } from "@/server/auth-helpers";
 import { initiateOrderRequestDepositPayment } from "@/server/services/payment.service";
 import { getAuthedCustomer } from "@/server/services/customer-session.service";
+import { requireOrderRequestAccess, guestAccessDeniedStatus, assertSameOrigin } from "@/server/services/guest-access.service";
 
 const schema = z.object({
   cpfCnpj: z
@@ -47,6 +48,14 @@ export async function POST(
       },
       { status: 400 },
     );
+  }
+
+  // PAY-09/09.1: CSRF + autorização (escopo PAYMENT) ANTES do Asaas.
+  try {
+    assertSameOrigin(request);
+    await requireOrderRequestAccess(request, id, "payment");
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: "Encomenda não encontrada." }, { status: guestAccessDeniedStatus(e) });
   }
 
   try {

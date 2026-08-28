@@ -18,6 +18,7 @@ import { publicOrderRequestSchema } from "@/schemas/order-request.schema";
 import { createPublicOrderRequest } from "@/server/services/order-request.service";
 import { BusinessError } from "@/server/auth-helpers";
 import { sendPushToAllUsers } from "@/server/services/push.service";
+import { attachCapabilityToSession, GUEST_SESSION_COOKIE, guestSessionCookieOptions } from "@/server/services/guest-session.service";
 
 export async function POST(request: Request) {
   let body: unknown;
@@ -46,6 +47,12 @@ export async function POST(request: Request) {
   try {
     const result = await createPublicOrderRequest(parsed.data);
 
+    // PAY-09.1: vincula a capability do dono à sessão guest (cookie setado na resposta).
+    let guestSessionToken: string | null = null;
+    if (result.capabilityId) {
+      guestSessionToken = (await attachCapabilityToSession(request, result.capabilityId)).sessionToken;
+    }
+
     // CAPI: Lead servidor→Meta, deduplicado com o Pixel (lead-<id>).
     sendMetaEvent({
       eventName: "Lead",
@@ -67,11 +74,13 @@ export async function POST(request: Request) {
       tag: `order-request-${result.id}`,
     }).catch((e) => console.error("[order-request] push falhou:", e));
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       ok: true,
       id: result.id,
       number: result.number,
     });
+    if (guestSessionToken) res.cookies.set(GUEST_SESSION_COOKIE, guestSessionToken, guestSessionCookieOptions());
+    return res;
   } catch (e) {
     if (e instanceof BusinessError) {
       return NextResponse.json({ ok: false, error: e.message }, { status: 400 });

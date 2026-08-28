@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { PaymentClient } from "@/components/public/checkout/PaymentClient";
+import { hasSaleAccessRSC } from "@/server/services/guest-access-rsc.service";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,8 @@ export default async function CheckoutPaymentPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { saleId } = await params;
+  // PAY-09.2: página de pagamento expõe dados do pedido → exige capability (payment).
+  if (!(await hasSaleAccessRSC(saleId, "payment"))) notFound();
   const sp = await searchParams;
   const initialMethod =
     typeof sp.method === "string" && (sp.method === "PIX" || sp.method === "CREDIT_CARD")
