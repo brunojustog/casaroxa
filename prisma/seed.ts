@@ -22,13 +22,14 @@ import {
   UserRole,
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { pathToFileURL } from "node:url";
 
-const prisma = new PrismaClient();
+export const prisma = new PrismaClient();
 
 // ============================================================
 // 1. ADMIN
 // ============================================================
-async function seedAdmin() {
+export async function seedAdmin() {
   const email = process.env.SEED_ADMIN_EMAIL ?? "admin@casaroxa.local";
   const password = process.env.SEED_ADMIN_PASSWORD ?? "casa-roxa-2026";
   const name = process.env.SEED_ADMIN_NAME ?? "Administrador";
@@ -45,7 +46,7 @@ async function seedAdmin() {
 // ============================================================
 // 2. SETTINGS
 // ============================================================
-async function seedSettings() {
+export async function seedSettings() {
   await prisma.settings.upsert({
     where: { id: 1 },
     update: {},
@@ -149,7 +150,7 @@ const INGREDIENTS: IngredientSeed[] = [
   { name: "Suco (insumo)",           category: "BEBIDA", unit: "UNIDADE", unitCost: 5.00 },
 ];
 
-async function seedIngredients() {
+export async function seedIngredients() {
   for (const i of INGREDIENTS) {
     // NUNCA sobrescrever dados reais: o seed roda a cada deploy (entrypoint)
     // e os custos/preços de produção são a fonte da verdade, não este arquivo.
@@ -229,7 +230,7 @@ const PRODUCTS: ProductSeed[] = [
   { name: "Suco",                        category: "BEBIDAS", type: "BEBIDA", portionLabel: "300ml",    salePrice: 7.90,  targetCmv: 0.70 },
 ];
 
-async function seedProducts() {
+export async function seedProducts() {
   for (const p of PRODUCTS) {
     // Só cria se não existir — preços em produção são geridos pelo Bruno.
     await prisma.product.upsert({
@@ -578,7 +579,7 @@ const RECIPES: RecipeSeed[] = [
   },
 ];
 
-async function seedRecipes() {
+export async function seedRecipes() {
   for (const r of RECIPES) {
     const product = await prisma.product.findUnique({ where: { name: r.product } });
     if (!product) continue;
@@ -816,7 +817,7 @@ const COMBOS: ComboSeed[] = [
   },
 ];
 
-async function seedCombos() {
+export async function seedCombos() {
   for (const c of COMBOS) {
     // Combo já existe → NÃO tocar (preço/composição geridos em produção).
     const already = await prisma.combo.findUnique({
@@ -868,7 +869,7 @@ async function seedCombos() {
 // ============================================================
 // MAIN
 // ============================================================
-async function main() {
+export async function main() {
   console.log("→ Seed Casa Roxa\n");
   await seedAdmin();
   await seedSettings();
@@ -879,11 +880,19 @@ async function main() {
   console.log("\n✔ Seed concluído");
 }
 
-main()
-  .catch((e) => {
-    console.error("✖ Seed falhou:", e);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+// Só auto-executa quando este arquivo é o módulo de entrada (npm run db:seed / tsx prisma/seed.ts).
+// Quando importado por seed-critical.ts / seed-content.ts, NÃO roda o seed completo.
+const isEntrypoint =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isEntrypoint) {
+  main()
+    .catch((e) => {
+      console.error("✖ Seed falhou:", e);
+      process.exit(1);
+    })
+    .finally(async () => {
+      await prisma.$disconnect();
+    });
+}

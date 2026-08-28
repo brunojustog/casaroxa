@@ -35,8 +35,23 @@ echo "  Postgres respondeu (após ${i}s)."
 echo "→ Aplicando migrations..."
 npx prisma migrate deploy
 
-echo "→ Rodando seed (idempotente — admin é upserted)..."
-npx tsx prisma/seed.ts || echo "⚠ Seed falhou ou já aplicado, seguindo..."
+# Seed dividido (OPS/SEED-01):
+#  - BOOT-CRITICAL (admin + Settings): FAIL-FAST. Sem estes o app não está
+#    inicializado (ninguém loga; Settings id=1 é lido por findUniqueOrThrow em
+#    fluxos centrais). `set -e` faz uma falha aqui ABORTAR o boot → Next NÃO sobe
+#    → sem "health falso". NÃO usar `|| echo` neste passo.
+echo "→ Seed BOOT-CRITICAL (admin + Settings) — fail-fast..."
+npx tsx prisma/seed-critical.ts
+
+#  - CONTEÚDO (catálogo demo): best-effort. Ausência não impede boot (em prod os
+#    dados reais já existem). Falha é LOGADA e tolerada EXPLICITAMENTE aqui — o exit
+#    do script não é mascarado, é tratado neste bloco separado.
+echo "→ Seed de conteúdo (catálogo demo) — best-effort..."
+if npx tsx prisma/seed-content.ts; then
+  echo "  Conteúdo aplicado."
+else
+  echo "⚠ Seed de conteúdo (NÃO boot-critical) falhou — seguindo o boot. O app sobe; o catálogo demo pode estar incompleto. Verifique os logs."
+fi
 
 echo "→ Iniciando Next..."
 exec node node_modules/.bin/next start -H 0.0.0.0 -p 3000
