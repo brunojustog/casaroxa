@@ -52,7 +52,7 @@ export async function applyEarnForSale(
   });
   if (!sale || !sale.customerId) return null;
 
-  // Idempotência: se já tem EARN dessa venda, sai.
+  // Fast-path de idempotência (retry sequencial já creditado) — no-op.
   const existing = await tx.loyaltyTransaction.findFirst({
     where: { saleId: sale.id, type: LoyaltyTransactionType.EARN },
     select: { id: true },
@@ -66,20 +66,50 @@ export async function applyEarnForSale(
   const earned = Math.floor(liquido) * POINTS_PER_REAL;
   if (earned <= 0) return null;
 
-  // Atualiza saldo do cliente + cria a transação EARN.
+  // DATA-009: GATE atômico do invariant "1 EARN por Sale". Sob corrida, o
+  // fast-path acima não basta (READ COMMITTED). Tentamos inserir o EARN com
+  // ON CONFLICT DO NOTHING (via createMany skipDuplicates) — o índice único
+  // parcial `ux_loyalty_earn_one_per_sale` serializa: exatamente um caller
+  // insere (count=1); os demais recebem count=0 SEM erro (não envenena a
+  // transação chamadora, ao contrário de create→catch P2002). `balanceAfter`
+  // provisório: corrigido abaixo só pelo vencedor, depois do increment.
+  const insert = await tx.loyaltyTransaction.createMany({
+    data: [
+      {
+        customerId: sale.customerId,
+        type: LoyaltyTransactionType.EARN,
+        points: earned,
+        balanceAfter: 0,
+        saleId: sale.id,
+      },
+    ],
+    skipDuplicates: true,
+  });
+  if (insert.count === 0) {
+    // Outro caller venceu a corrida → no-op idempotente. Confirma que o EARN
+    // realmente existe (senão é estado inesperado, não engolir silenciosamente).
+    const now = await tx.loyaltyTransaction.findFirst({
+      where: { saleId: sale.id, type: LoyaltyTransactionType.EARN },
+      select: { id: true },
+    });
+    if (!now) {
+      throw new BusinessError(
+        "DATA-009: EARN não inserido por conflito, mas nenhum EARN existe para a venda — estado inconsistente.",
+      );
+    }
+    return null;
+  }
+
+  // Vencedor do gate: credita o saldo (increment atômico) e corrige o
+  // balanceAfter do EARN recém-criado com o saldo pós-crédito.
   const customer = await tx.customer.update({
     where: { id: sale.customerId },
     data: { loyaltyPoints: { increment: earned } },
     select: { id: true, loyaltyPoints: true },
   });
-  await tx.loyaltyTransaction.create({
-    data: {
-      customerId: customer.id,
-      type: LoyaltyTransactionType.EARN,
-      points: earned,
-      balanceAfter: customer.loyaltyPoints,
-      saleId: sale.id,
-    },
+  await tx.loyaltyTransaction.updateMany({
+    where: { saleId: sale.id, type: LoyaltyTransactionType.EARN },
+    data: { balanceAfter: customer.loyaltyPoints },
   });
 
   // Resgate automático: bateu o limiar? Cria cupom + REDEEM.
