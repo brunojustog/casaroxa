@@ -109,3 +109,97 @@ resolvidos com o restart). Rebuild/empacotar sempre em Node 20 clean-room.
 **Parado no gate do RC. NÃO deployado. AI-05 intocado. Sem marketing.**
 Containers throwaway do smoke (`rc-smoke-app2`, `rc-smoke-pg2`, rede `rc-smoke-net2`)
 ficaram (teardown `docker rm` é bloqueado no ambiente).
+
+---
+
+# GATES FINAIS PRÉ-DEPLOY (2026-08-28)
+
+## Gate 1 — SBOM · ✅ PASS
+
+**Diferença 538 (AI-03) × 145 (PAY-09) explicada:** metodologia. O RC AI-03 usou
+`npm sbom --sbom-format cyclonedx` (lock completo: prod+dev+optional) = **538**. O
+primeiro SBOM do PAY-09 usou `--omit dev` (só prod) = **145**. Mesmo lock
+(`08bde82c`) → mesmo conjunto de deps; só o escopo do SBOM diferia. **SBOM
+regenerado com a metodologia do AI-03 = 538 componentes** (idêntico), sha256
+`74b67d91…` (novo hash do arquivo 538).
+
+**Cobertura runtime comprovada (sem perda silenciosa):**
+- A imagem carrega `node_modules` de `npm ci` (determinístico) do lock `08bde82c`
+  — o MESMO lock do SBOM e da produção. `npm ci` instala EXATAMENTE o lock; o
+  `npm sbom` enumera EXATAMENTE o lock. Logo todo pacote real instalado está no SBOM.
+- Comparação `node_modules` da imagem (582 name@version, incl. aninhados) × SBOM:
+  cada diferença foi rastreada e é **atribuível**, com **0 perda genuína**:
+  - 16 binários **linux** de optional-families (`@next/swc`, `@esbuild`, `@img/sharp`,
+    `lightningcss`, `@rolldown`, `@unrs/resolver`, `@emnapi`) — o SBOM (gerado no
+    host Windows) lista as variantes **win32** das MESMAS optionalDependencies
+    (delta cross-plataforma, idêntico ao documentado no RC AI-03);
+  - cópias **vendored dentro de `next/dist/compiled/`** (`@vercel/og`, `server-only`,
+    `react-refresh`, `@edge-runtime/*`, `@babel/runtime@7.27`, `regenerator-runtime@0.13.4`)
+    — o `next` está no SBOM e as contém;
+  - **subpaths/fixtures** dentro de deps listadas (`@hookform/resolvers/*`,
+    `preact/jsx-runtime`, `resolve/test/mylib`, `@types/react-dom/test-utils`);
+  - o **client Prisma gerado** (`prisma-client-<hash>`, gerado no build, não é dep).
+- **`xlsx@0.20.3` (SUPPLY-02) presente na imagem E no SBOM** — segue rastreado.
+
+**Conclusão Gate 1:** metodologia documentada + cobertura comprovada, **0 perda
+silenciosa**. SBOM final = 538 (arquivo `SBOM-RC-PAY09.json`).
+
+## Gate 2 — cutover de recursos guest legados · ⛔ NO-GO (gap de UI de recuperação)
+
+**Recon read-only de produção (só agregados, sem PII):**
+
+| tipo | status | qtd | customerId | telefone |
+|---|---|---|---|---|
+| Sale SITE | CONCLUIDA (final) | 3 | ✓ | via customer |
+| Sale SITE | CANCELADA (final) | 1 | ✓ | — |
+| OnlinePayment | RECEIVED (pago) | 2 | — | — |
+| OnlinePayment | OVERDUE (morto) | 1 | — | — |
+| OrderRequest | **EM_PRODUCAO (ativo)** | **4** | ✓ | ✓ |
+| OrderRequest | **PRONTA (ativo)** | **2** | ✓ | ✓ |
+| OrderRequest | ENTREGUE (final) | 18 | misto | misto |
+
+**Quantificação do impacto:** **0** SITE sales sem customerId; **0** OnlinePayment
+PENDING (ninguém travado no meio de um pagamento); os únicos recursos **ativos** que
+perderiam acesso por `saleId` após o deploy são **6 OrderRequests (EM_PRODUCAO/PRONTA),
+TODAS com customerId + telefone**.
+
+**Recuperação de legado — mecanismo PROVADO em staging** (`pay-09-2-ui-wiring` +
+`pay-09-1-e2e`): `saleId` sozinho → 404; **dono autenticado (sessão OTP) → acesso
+mesmo sem capability** (o gate concede dono); claim após prova de posse → emite
+capability; não-dono/sem-sessão → negado.
+
+**Teste de realidade da UI:**
+- **Vendas:** fluxo utilizável EXISTE — header "Meus pedidos" → `/meus-pedidos` →
+  login OTP (`MyOrdersLogin`/`OtpLoginDialog`) → lista as vendas → link `/pedido/[id]`
+  (acesso como dono autenticado).
+- **Encomendas:** **GAP** — `/meus-pedidos` lista **só vendas**, **não lista
+  encomendas** nem liga a `/encomenda/[id]`; a página not-found não orienta login; o
+  `/capability/claim` só existe como API (sem tela). O único caminho é "logar por OTP
+  e reabrir o link antigo" (funciona como dono, mas **não é descobrível**).
+
+**Decisão:** conforme a regra ("se não existe tela/fluxo utilizável para recuperar um
+link antigo, PARAR; não aceitar 'o endpoint existe'"), o deploy fica **NO-GO** até
+fechar a recuperação descobrível das encomendas.
+
+**Proposta de cutover seguro (NÃO implementada — aguardando aprovação; NÃO reautoriza
+por `saleId`):**
+1. **Opção A (recomendada, geral):** (a) listar encomendas em `/meus-pedidos`
+   (`OrderRequest` por `customerId`, link `/encomenda/[id]`); (b) na página not-found
+   de `/pedido/[id]` e `/encomenda/[id]`, mostrar "Este link precisa de confirmação —
+   entre com seu telefone" abrindo o login OTP → dono autenticado acessa. Fecha o gap
+   de descoberta para TODOS os links antigos, sem tocar na autorização por id.
+2. **Opção B (cutover dirigido às 6 ativas, antes do deploy):** emitir um
+   `GuestBootstrapToken` one-time por encomenda ativa e enviar o link ao **telefone já
+   cadastrado** (todas têm) via WhatsApp; o cliente troca por cookie e acessa. Sem
+   reautorizar por `saleId`.
+
+## Conclusão dos gates finais
+
+- **Gate 1 (SBOM):** ✅ PASS.
+- **Gate 2 (legado):** ⛔ NO-GO — recuperação de vendas OK; **encomendas ativas (6)
+  sem UI descobrível de recuperação**. Proposta A/B apresentada.
+
+**NÃO `READY FOR DEPLOY`.** Deploy permanece NO-GO até implementar a recuperação
+descobrível das encomendas (Opção A) e/ou o cutover dirigido (Opção B). O RC técnico
+segue aprovado e íntegro; o bloqueio é de compatibilidade operacional do legado, não
+do artefato. Parar antes do deploy.
