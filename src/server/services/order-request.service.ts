@@ -28,6 +28,7 @@ import {
 import { BusinessError } from "@/server/auth-helpers";
 import { sendText } from "./whatsapp.service";
 import { concludeSaleCore } from "./sales.service";
+import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.service";
 import { upsertCustomerFromCheckout } from "./customer.service";
 import { issueCapability } from "./capability.service";
 import type {
@@ -811,28 +812,29 @@ export async function rejectOrderRequest(
         requestedFor: true,
       },
     });
-    return { ...updated, didReject: true } as const;
-  });
 
-  // Avisa cliente — SÓ o vencedor da transição (fora da transação, pós-commit).
-  if (result.didReject) {
-    const businessName = await loadBusinessName();
-    void notifyCustomer({
-      phone: result.customerPhone,
-      event: "ORDER_REQUEST_REJECTED",
-      toggleField: "whatsappNotifyOrderRequestRejected",
+    // OPS/EXT-02: intenção durável de notificação criada NA MESMA tx do claim.
+    // UNIQUE(REJECTED, orderRequestId) → retry/concorrência não duplica. O worker
+    // entrega depois (o service não chama mais sendText direto).
+    const businessName = await loadBusinessNameTx(tx);
+    await enqueueOutbound(tx, {
+      purpose: OUTBOUND_PURPOSE.ORDER_REQUEST_REJECTED,
+      aggregateType: "ORDER_REQUEST",
+      aggregateId: id,
+      recipient: updated.customerPhone,
       message: [
         `*${businessName}*`,
         ``,
-        `Olá, ${result.customerName.split(/\s+/)[0]}.`,
-        `Não conseguimos atender sua encomenda *ER-${result.number}* pra ${fmtDate(result.requestedFor)}.`,
+        `Olá, ${updated.customerName.split(/\s+/)[0]}.`,
+        `Não conseguimos atender sua encomenda *ER-${updated.number}* pra ${fmtDate(updated.requestedFor)}.`,
         ``,
         `Motivo: ${input.rejectionReason}`,
         ``,
         `Se quiser tentar outra data, é só chamar.`,
       ].join("\n"),
     });
-  }
+    return { ...updated, didReject: true } as const;
+  });
 
   return { id: result.id };
 }
@@ -873,7 +875,7 @@ export async function setOrderRequestStatus(
           where: { id },
           select: selectFields,
         });
-        return { ...cur, didTransition: false, loyaltyRedeem: null } as const;
+        return { ...cur, didTransition: false } as const;
       }
       throw new BusinessError(
         `Transição ${req.status} → ${next} não permitida.`,
@@ -895,7 +897,7 @@ export async function setOrderRequestStatus(
         select: selectFields,
       });
       if (current.status === next) {
-        return { ...current, didTransition: false, loyaltyRedeem: null } as const; // idempotente, sem reenvio
+        return { ...current, didTransition: false } as const; // idempotente, sem reenvio
       }
       throw new BusinessError(
         "A encomenda mudou de estado durante a operação.",
@@ -922,62 +924,51 @@ export async function setOrderRequestStatus(
     // concluída no PDV/online (status != ABERTA), é no-op — NÃO duplica efeitos e NÃO
     // sobrescreve closedAt/closedById originais. Reserva não é tocada (encomenda tem
     // salesEventId=null e concludeSaleCore não mexe em reserva).
-    let loyaltyRedeem: string | null = null;
     if (next === "ENTREGUE") {
       // DATA-018: invariante — toda encomenda que chega a ENTREGUE passou pela
       // aprovação, que cria a Sale atomicamente (approveOrderRequest); e ENTREGUE só
       // é alcançável via APROVADA→EM_PRODUCAO→PRONTA. Nenhum fluxo moderno coloca uma
       // encomenda em ENTREGUE sem `saleId` (não há hard-delete de Sale no app). Logo,
-      // ausência de Sale é VIOLAÇÃO do invariant → falha fechada (rollback), em vez de
-      // concluir a "entrega" silenciosamente sem efeito de venda.
+      // ausência de Sale é VIOLAÇÃO do invariant → falha fechada (rollback).
       if (!req.saleId) {
         throw new BusinessError(
           "Encomenda sem venda vinculada não pode ser entregue. Aprove a encomenda primeiro.",
         );
       }
-      const core = await concludeSaleCore(tx, req.saleId, { byUserId: userId ?? null });
-      loyaltyRedeem = core.loyalty?.redeemedCouponCode ?? null;
+      // A notificação de resgate de fidelidade (LOYALTY_REDEEM) é enfileirada DENTRO de
+      // `concludeSaleCore` (OPS/EXT-02), na mesma tx que cria o redeem — centralizado
+      // para balcão/online/encomenda. Aqui não tratamos loyalty diretamente.
+      await concludeSaleCore(tx, req.saleId, { byUserId: userId ?? null });
+    }
+
+    // OPS/EXT-02: READY enfileirado NA MESMA tx do claim (só o vencedor). UNIQUE(READY,
+    // orderRequestId) → retry/concorrência não duplica. Worker entrega depois.
+    if (next === "PRONTA") {
+      const businessName = await loadBusinessNameTx(tx);
+      const pickupOrDelivery =
+        req.deliveryMode === "PICKUP"
+          ? "Pode vir buscar! 🛍"
+          : "Estamos saindo pra entrega! 🛵";
+      await enqueueOutbound(tx, {
+        purpose: OUTBOUND_PURPOSE.ORDER_REQUEST_READY,
+        aggregateType: "ORDER_REQUEST",
+        aggregateId: id,
+        recipient: req.customerPhone,
+        message: [
+          `*${businessName}*`,
+          ``,
+          `Sua encomenda *ER-${req.number}* está *pronta*, ${req.customerName.split(/\s+/)[0]}!`,
+          pickupOrDelivery,
+        ].join("\n"),
+      });
     }
 
     const updated = await tx.orderRequest.findUniqueOrThrow({
       where: { id },
       select: selectFields,
     });
-    return { ...updated, didTransition: true, loyaltyRedeem } as const;
+    return { ...updated, didTransition: true } as const;
   });
-
-  // Notifica cliente só quando PRONTA E somente o vencedor que de fato transicionou
-  // (não reenvia em retry idempotente). Pós-commit, fire-and-forget.
-  if (result.status === "PRONTA" && result.didTransition) {
-    const businessName = await loadBusinessName();
-    const pickupOrDelivery =
-      result.deliveryMode === "PICKUP"
-        ? "Pode vir buscar! 🛍"
-        : "Estamos saindo pra entrega! 🛵";
-    void notifyCustomer({
-      phone: result.customerPhone,
-      event: "ORDER_REQUEST_READY",
-      toggleField: "whatsappNotifyOrderRequestReady",
-      message: [
-        `*${businessName}*`,
-        ``,
-        `Sua encomenda *ER-${result.number}* está *pronta*, ${result.customerName.split(/\s+/)[0]}!`,
-        pickupOrDelivery,
-      ].join("\n"),
-    });
-  }
-
-  // DATA-018: se a conclusão (ENTREGUE) gerou cupom de resgate de fidelidade, avisa
-  // o cliente — mesma paridade do balcão/online. Pós-commit, fire-and-forget, só o
-  // vencedor (loyaltyRedeem só é preenchido no caminho que de fato concluiu a venda).
-  if (result.didTransition && result.loyaltyRedeem) {
-    void notifyCustomer({
-      phone: result.customerPhone,
-      event: "LOYALTY_REDEEM",
-      toggleField: "whatsappNotifyLoyaltyRedeem",
-      message: `Parabéns, ${result.customerName.split(/\s+/)[0]}! 🎉 Você atingiu 100 pontos no cartão fidelidade da Casa Roxa e ganhou um cupom de R$ 10: *${result.loyaltyRedeem}* (válido por 30 dias).`,
-    });
-  }
 
   return { id: result.id, status: result.status };
 }
@@ -1033,6 +1024,15 @@ async function notifyCustomer(args: {
 
 async function loadBusinessName(): Promise<string> {
   const s = await prisma.settings.findUnique({
+    where: { id: 1 },
+    select: { businessName: true },
+  });
+  return s?.businessName ?? "Casa Roxa";
+}
+
+/** Versão dentro de transação — renderiza a mensagem no momento do evento (snapshot). */
+async function loadBusinessNameTx(tx: Prisma.TransactionClient): Promise<string> {
+  const s = await tx.settings.findUnique({
     where: { id: 1 },
     select: { businessName: true },
   });

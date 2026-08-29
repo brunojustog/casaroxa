@@ -849,12 +849,10 @@ export async function handlePaymentWebhook(payload: {
 
     // Conclusão da venda online pela MESMA abstração do balcão (baixa estoque +
     // fidelidade + totais). closedById = null (não há operador). Idempotente.
-    let concludeLoyalty:
-      | Awaited<ReturnType<typeof concludeSaleCore>>["loyalty"]
-      | null = null;
+    // OPS/EXT-02: a notificação de resgate (LOYALTY_REDEEM) é enfileirada dentro de
+    // concludeSaleCore (mesma tx) — não precisamos mais capturar o loyalty aqui.
     if (isReceivedNow && local.sale) {
-      const core = await concludeSaleCore(tx, local.sale.id, {});
-      concludeLoyalty = core.loyalty;
+      await concludeSaleCore(tx, local.sale.id, {});
     } else if (isReceivedNow && local.orderRequest) {
       await tx.orderRequest.update({
         where: { id: local.orderRequest.id },
@@ -867,14 +865,13 @@ export async function handlePaymentWebhook(payload: {
       isReceivedNow,
       isExpiredNow,
       local,
-      concludeLoyalty,
     };
   });
 
   if (!outcome.processed) return outcome;
 
   // ---- I/O externo e efeitos não-transacionais, FORA da transação ----
-  const { local, isReceivedNow, isExpiredNow, concludeLoyalty } = outcome;
+  const { local, isReceivedNow, isExpiredNow } = outcome;
   if (isReceivedNow) {
     if (local.sale) {
       // PAYMENT_RECEIVED — responsabilidade do fluxo de pagamento.
@@ -888,21 +885,8 @@ export async function handlePaymentWebhook(payload: {
           saleId: local.sale.id,
         }).catch((e) => console.error("[payment-webhook] whatsapp:", e));
       }
-      // Paridade com o balcão: resgate de fidelidade gerado na conclusão.
-      if (
-        concludeLoyalty?.redeemedCouponCode &&
-        local.sale.customerId &&
-        local.sale.customer?.phone
-      ) {
-        sendText({
-          phone: local.sale.customer.phone,
-          message: `🎉 Você atingiu 100 pontos no cartão fidelidade da Casa Roxa e ganhou um cupom de R$ 10: *${concludeLoyalty.redeemedCouponCode}* (válido por 30 dias).`,
-          event: "LOYALTY_REDEEM",
-          toggleField: "whatsappNotifyLoyaltyRedeem",
-          customerId: local.sale.customerId,
-          saleId: local.sale.id,
-        }).catch((e) => console.error("[payment-webhook] whatsapp loyalty:", e));
-      }
+      // OPS/EXT-02: a notificação de resgate de fidelidade é enfileirada DENTRO de
+      // `concludeSaleCore` (na tx da conclusão) — não mais enviada aqui.
     } else if (local.raffleId && local.raffleEntries.length > 0) {
       await confirmRaffleEntriesFromPayment(local.id);
     } else if (local.orderRequest) {

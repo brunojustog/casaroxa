@@ -1,0 +1,231 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+
+vi.mock("@/server/auth-helpers", () => {
+  class BusinessError extends Error {}
+  return { BusinessError };
+});
+// Provider mockado — controla o desfecho do envio (SENT/definitivo/ambíguo/SKIPPED).
+const wa = vi.hoisted(() => ({ sends: 0, mode: "sent" as "sent" | "definitive" | "ambiguous" | "skipped" }));
+vi.mock("@/server/services/whatsapp.service", async (orig) => {
+  const actual = await orig<typeof import("@/server/services/whatsapp.service")>();
+  return {
+    ...actual,
+    sendText: vi.fn(async (_input: any) => {
+      wa.sends++;
+      if (wa.mode === "sent") return { ok: true, status: "SENT", logId: "x", externalId: "prov-123" };
+      if (wa.mode === "skipped") return { ok: true, status: "SKIPPED", logId: "x", reason: "toggle off" };
+      if (wa.mode === "definitive") return { ok: false, status: "FAILED", logId: "x", error: "HTTP 400", failureKind: "definitive" };
+      return { ok: false, status: "FAILED", logId: "x", error: "timeout", failureKind: "ambiguous" };
+    }),
+  };
+});
+
+import { prisma } from "@/lib/prisma";
+import {
+  approveOrderRequest,
+  setOrderRequestStatus,
+  rejectOrderRequest,
+} from "@/server/services/order-request.service";
+import { concludeSaleCore } from "@/server/services/sales.service";
+import { dispatchOutbound, recoverStaleOutbound, enqueueOutbound } from "@/server/services/outbound-notification.service";
+
+const PFX = "opsext02i-";
+const PHONE_PFX = "559190";
+function synthPhone() { return PHONE_PFX + Math.floor(1000000 + Math.random() * 8999999); }
+let adminId: string;
+let productId: string;
+let connBefore = 0;
+
+async function conns(): Promise<number> {
+  const r = await prisma.$queryRawUnsafe<{ c: bigint }[]>("SELECT count(*)::int AS c FROM pg_stat_activity");
+  return Number(r[0].c);
+}
+function resetWa() { wa.sends = 0; wa.mode = "sent"; }
+async function intents(purpose: string, aggregateId: string) {
+  return prisma.outboundNotification.findMany({ where: { purpose, aggregateId } });
+}
+async function cleanup() {
+  await prisma.outboundNotification.deleteMany({ where: { OR: [{ recipient: { startsWith: "559190" } }, { aggregateId: { startsWith: PFX } }] } }).catch(() => {});
+  await prisma.stockMovement.deleteMany({ where: { ingredient: { name: { startsWith: PFX } } } }).catch(() => {});
+  await prisma.loyaltyTransaction.deleteMany({ where: { customer: { name: { startsWith: PFX } } } }).catch(() => {});
+  await prisma.saleItem.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } }).catch(() => {});
+  await prisma.orderRequestItem.deleteMany({ where: { orderRequest: { customerName: { startsWith: PFX } } } }).catch(() => {});
+  await prisma.orderRequest.deleteMany({ where: { customerName: { startsWith: PFX } } }).catch(() => {});
+  await prisma.sale.deleteMany({ where: { customerName: { startsWith: PFX } } }).catch(() => {});
+  await prisma.coupon.deleteMany({ where: { description: { contains: PFX } } }).catch(() => {});
+}
+async function encomendaAprovada(withCustomer: boolean, qty = 2) {
+  const phone = synthPhone();
+  let customerId: string | null = null;
+  if (withCustomer) customerId = (await prisma.customer.create({ data: { name: `${PFX}c`, phone, loyaltyPoints: 0 }, select: { id: true } })).id;
+  const o = await prisma.orderRequest.create({ data: { customerName: `${PFX}o`, customerPhone: phone, customerId, requestedFor: new Date(Date.now() + 86400000), deliveryMode: "PICKUP", status: "PENDENTE", items: { create: [{ productId, quantity: qty, unitPriceSnapshot: "10.00" }] } }, select: { id: true } });
+  const r = await approveOrderRequest(o.id, {} as any, adminId);
+  resetWa(); // descarta o send de APPROVED (fora do escopo deste refactor)
+  return { orderId: o.id, saleId: r.saleId!, customerId, phone };
+}
+
+beforeAll(async () => {
+  adminId = (await prisma.user.upsert({ where: { email: `${PFX}a@t.local` }, update: {}, create: { email: `${PFX}a@t.local`, name: `${PFX}a`, passwordHash: "x", role: "ADMIN" }, select: { id: true } })).id;
+  await cleanup();
+  const i1 = await prisma.ingredient.create({ data: { name: `${PFX}i1`, category: "OUTRO" as any, unit: "KG" as any, unitCost: "1.0000" }, select: { id: true } });
+  productId = (await prisma.product.create({ data: { name: `${PFX}p`, category: "EXTRAS" as any, salePrice: "10.00", totalCost: "3.0000", active: true }, select: { id: true } })).id;
+  const rec = await prisma.recipe.create({ data: { productId }, select: { id: true } });
+  await prisma.recipeItem.create({ data: { recipeId: rec.id, ingredientId: i1.id, quantity: "3.0000", unit: "KG" as any, unitCostSnapshot: "1.0000", totalCost: "3.0000" } });
+  connBefore = await conns();
+});
+afterAll(async () => {
+  await cleanup();
+  await prisma.recipeItem.deleteMany({ where: { ingredient: { name: { startsWith: PFX } } } }).catch(() => {});
+  await prisma.recipe.deleteMany({ where: { product: { name: { startsWith: PFX } } } }).catch(() => {});
+  await prisma.product.deleteMany({ where: { name: { startsWith: PFX } } }).catch(() => {});
+  await prisma.ingredient.deleteMany({ where: { name: { startsWith: PFX } } }).catch(() => {});
+  await prisma.customer.deleteMany({ where: { name: { startsWith: PFX } } }).catch(() => {});
+  await prisma.user.deleteMany({ where: { email: { startsWith: PFX } } }).catch(() => {});
+  const c = await conns();
+  await prisma.$disconnect();
+  expect(c).toBeLessThanOrEqual(connBefore + 3);
+});
+beforeEach(resetWa);
+
+// ===================== atomicidade business + intent =====================
+describe("OPS/EXT-02 — atomicidade business + intent (READY/REJECTED)", () => {
+  it("1) READY normal → 1 intent PENDING (nenhum send direto)", async () => {
+    const { orderId } = await encomendaAprovada(false);
+    await setOrderRequestStatus(orderId, "EM_PRODUCAO" as any, adminId);
+    await setOrderRequestStatus(orderId, "PRONTA" as any, adminId);
+    const i = await intents("ORDER_REQUEST_READY", orderId);
+    expect(i.length).toBe(1);
+    expect(i[0].status).toBe("PENDING");
+    expect(wa.sends).toBe(0); // nada enviado direto — só o worker envia
+  });
+  it("2+3) READY concorrente e retry → continua 1 intent", async () => {
+    const { orderId } = await encomendaAprovada(false);
+    await setOrderRequestStatus(orderId, "EM_PRODUCAO" as any, adminId);
+    await Promise.allSettled([setOrderRequestStatus(orderId, "PRONTA" as any, adminId), setOrderRequestStatus(orderId, "PRONTA" as any, adminId)]);
+    await setOrderRequestStatus(orderId, "PRONTA" as any, adminId).catch(() => {});
+    expect((await intents("ORDER_REQUEST_READY", orderId)).length).toBe(1);
+  });
+  it("4+5) reject normal e concorrente → 1 intent REJECTED", async () => {
+    const { orderId } = await encomendaAprovada(false);
+    // reset: precisa estar PENDENTE — cria nova
+    const o = await prisma.orderRequest.create({ data: { customerName: `${PFX}o`, customerPhone: synthPhone(), requestedFor: new Date(Date.now() + 86400000), deliveryMode: "PICKUP", status: "PENDENTE" }, select: { id: true } });
+    await Promise.allSettled([rejectOrderRequest(o.id, { rejectionReason: "x" } as any), rejectOrderRequest(o.id, { rejectionReason: "x" } as any)]);
+    expect((await intents("ORDER_REQUEST_REJECTED", o.id)).length).toBe(1);
+    void orderId;
+  });
+  it("6) rollback business → 0 intent", async () => {
+    const { orderId, saleId, phone } = await encomendaAprovada(false);
+    await setOrderRequestStatus(orderId, "EM_PRODUCAO" as any, adminId);
+    await setOrderRequestStatus(orderId, "PRONTA" as any, adminId);
+    // ENTREGUE com Sale sem itens → concludeSaleCore lança → tx rollback
+    await prisma.saleItem.deleteMany({ where: { saleId } });
+    await setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId).catch(() => {});
+    // a transição ENTREGUE falhou → nenhum intent novo (nem redeem); READY continua o de PRONTA
+    const redeem = await prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REDEEM", recipient: phone } });
+    expect(redeem).toBe(0);
+  });
+});
+
+// ===================== redeem centralizado =====================
+describe("OPS/EXT-02 — LOYALTY_REDEEM centralizado em concludeSaleCore", () => {
+  it("7) novo redeem → 1 redeem + 1 intent (aggregateId=redeemTxId)", async () => {
+    const { saleId, customerId } = await encomendaAprovada(true, 11); // 110 pts → redeem
+    await prisma.$transaction((tx) => concludeSaleCore(tx, saleId, { byUserId: adminId }));
+    const redeemTx = await prisma.loyaltyTransaction.findFirstOrThrow({ where: { customerId: customerId!, type: "REDEEM" }, select: { id: true } });
+    const i = await intents("LOYALTY_REDEEM", redeemTx.id);
+    expect(i.length).toBe(1);
+    expect(i[0].status).toBe("PENDING");
+    expect(i[0].recipient.startsWith(PHONE_PFX)).toBe(true);
+  });
+  it("8) Sale já CONCLUIDA → 0 novo redeem + 0 nova intent", async () => {
+    const { saleId, phone } = await encomendaAprovada(true, 11);
+    await prisma.$transaction((tx) => concludeSaleCore(tx, saleId, { byUserId: adminId }));
+    const before = await prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REDEEM", recipient: phone } });
+    await prisma.$transaction((tx) => concludeSaleCore(tx, saleId, { byUserId: adminId })); // no-op
+    const after = await prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REDEEM", recipient: phone } });
+    expect(before).toBe(1);
+    expect(after).toBe(before);
+  });
+  it("9) concorrência de conclusão → 1 redeem + 1 intent", async () => {
+    const { saleId, phone } = await encomendaAprovada(true, 11);
+    await Promise.allSettled([
+      prisma.$transaction((tx) => concludeSaleCore(tx, saleId, { byUserId: adminId })),
+      prisma.$transaction((tx) => concludeSaleCore(tx, saleId, { byUserId: adminId })),
+    ]);
+    const earn = await prisma.loyaltyTransaction.count({ where: { saleId, type: "EARN" } });
+    expect(earn).toBe(1); // 1 conclusão (DATA-001/010B)
+    const i = await prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REDEEM", recipient: phone } });
+    expect(i).toBe(1);
+  });
+});
+
+// ===================== worker =====================
+describe("OPS/EXT-02 — worker (claim, estados, recovery)", () => {
+  async function seedIntent(status: string = "PENDING", extra: any = {}) {
+    return prisma.outboundNotification.create({ data: { channel: "WHATSAPP", purpose: "ORDER_REQUEST_READY", aggregateType: "ORDER_REQUEST", aggregateId: `${PFX}${Math.random().toString(36).slice(2, 9)}`, recipient: "5591900000000", message: "m", status: status as any, ...extra }, select: { id: true } });
+  }
+  it("11) dois workers → um claim (5 rodadas)", async () => {
+    for (let r = 0; r < 5; r++) {
+      const n = await seedIntent("PENDING");
+      wa.mode = "sent";
+      const [a, b] = await Promise.allSettled([dispatchOutbound({ limit: 100 }), dispatchOutbound({ limit: 100 })]);
+      void a; void b;
+      const row = await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } });
+      expect(row.status).toBe("SENT");
+      expect(row.attempts).toBe(1); // exatamente 1 claim
+      await prisma.outboundNotification.delete({ where: { id: n.id } });
+    }
+  });
+  it("15) success → SENT + providerMessageId", async () => {
+    const n = await seedIntent(); wa.mode = "sent";
+    await dispatchOutbound({ limit: 100 });
+    const row = await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } });
+    expect(row.status).toBe("SENT"); expect(row.providerMessageId).toBe("prov-123"); expect(row.sentAt).not.toBeNull();
+    await prisma.outboundNotification.delete({ where: { id: n.id } });
+  });
+  it("14) definitive failure → FAILED", async () => {
+    const n = await seedIntent(); wa.mode = "definitive";
+    await dispatchOutbound({ limit: 100 });
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("FAILED");
+    await prisma.outboundNotification.delete({ where: { id: n.id } });
+  });
+  it("16) provider accepts + response lost (ambíguo) → NEEDS_REVIEW", async () => {
+    const n = await seedIntent(); wa.mode = "ambiguous";
+    await dispatchOutbound({ limit: 100 });
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("NEEDS_REVIEW");
+    await prisma.outboundNotification.delete({ where: { id: n.id } });
+  });
+  it("SKIPPED (toggle off) → SKIPPED", async () => {
+    const n = await seedIntent(); wa.mode = "skipped";
+    await dispatchOutbound({ limit: 100 });
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("SKIPPED");
+    await prisma.outboundNotification.delete({ where: { id: n.id } });
+  });
+  it("17) NEEDS_REVIEW não é reprocessado", async () => {
+    const n = await seedIntent("NEEDS_REVIEW"); wa.mode = "sent";
+    await dispatchOutbound({ limit: 100 });
+    expect(wa.sends).toBe(0); // não claima NEEDS_REVIEW
+    await prisma.outboundNotification.delete({ where: { id: n.id } });
+  });
+  it("12+18) CLAIMED stale SEM sendStartedAt → recovery volta a PENDING (crash antes do provider)", async () => {
+    const n = await seedIntent("CLAIMED", { claimedAt: new Date(Date.now() - 5 * 60 * 1000), sendStartedAt: null });
+    const rec = await recoverStaleOutbound();
+    expect(rec.requeued).toBeGreaterThanOrEqual(1);
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("PENDING");
+    await prisma.outboundNotification.delete({ where: { id: n.id } });
+  });
+  it("13+19) SENDING stale → NEEDS_REVIEW (crash após iniciar I/O — não reenvia)", async () => {
+    const n = await seedIntent("SENDING", { sendStartedAt: new Date(Date.now() - 5 * 60 * 1000) });
+    const rec = await recoverStaleOutbound();
+    expect(rec.needsReview).toBeGreaterThanOrEqual(1);
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("NEEDS_REVIEW");
+    await prisma.outboundNotification.delete({ where: { id: n.id } });
+  });
+  it("10) enqueue dedup: 2 enqueues concorrentes mesma identidade → 1 intent", async () => {
+    const agg = `${PFX}dedup-${Math.random().toString(36).slice(2, 7)}`;
+    const en = () => prisma.$transaction((tx) => enqueueOutbound(tx, { purpose: "ORDER_REQUEST_READY" as any, aggregateType: "ORDER_REQUEST", aggregateId: agg, recipient: "5591900000000", message: "m" }));
+    await Promise.allSettled([en(), en(), en()]);
+    expect((await prisma.outboundNotification.count({ where: { aggregateId: agg } }))).toBe(1);
+    await prisma.outboundNotification.deleteMany({ where: { aggregateId: agg } });
+  });
+});

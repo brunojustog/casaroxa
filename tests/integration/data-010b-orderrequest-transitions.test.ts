@@ -40,7 +40,12 @@ async function conns(): Promise<number> {
   return Number(r[0].c);
 }
 function resetWa() { wa.calls = 0; wa.byEvent = {}; wa.fail = false; }
+// OPS/EXT-02: READY/REJECTED agora são INTENÇÕES de outbox (não send direto). O worker
+// entrega depois. Aqui checamos a intenção criada na tx.
+async function readyIntents(orderId: string) { return prisma.outboundNotification.count({ where: { purpose: "ORDER_REQUEST_READY", aggregateId: orderId } }); }
+async function rejectedIntents(orderId: string) { return prisma.outboundNotification.count({ where: { purpose: "ORDER_REQUEST_REJECTED", aggregateId: orderId } }); }
 async function cleanup() {
+  await prisma.outboundNotification.deleteMany({ where: { recipient: "5514900000010" } }).catch(() => {});
   await prisma.saleItem.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } }).catch(() => {});
   await prisma.orderRequestItem.deleteMany({ where: { orderRequest: { customerName: { startsWith: PFX } } } }).catch(() => {});
   await prisma.orderRequest.deleteMany({ where: { customerName: { startsWith: PFX } } }).catch(() => {});
@@ -106,13 +111,12 @@ describe("DATA-010B — setOrderRequestStatus (claim atômico)", () => {
         setOrderRequestStatus(orderId, "PRONTA" as any),
         setOrderRequestStatus(orderId, "PRONTA" as any),
       ]);
-      await new Promise((r) => setTimeout(r, 60)); // notify pós-tx
-      maxReady = Math.max(maxReady, wa.byEvent["ORDER_REQUEST_READY"] ?? 0);
+      maxReady = Math.max(maxReady, await readyIntents(orderId));
       // ambas retornam (winner + loser idempotente); nenhuma lança
       expect(res.every((x) => x.status === "fulfilled")).toBe(true);
       expect((await prisma.orderRequest.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } })).status).toBe("PRONTA");
     }
-    expect(maxReady).toBe(1); // só o vencedor envia
+    expect(maxReady).toBe(1); // só o vencedor cria a intenção (UNIQUE)
   });
 
   it("1b) conflitante EM_PRODUCAO→PRONTA × EM_PRODUCAO→CANCELADA → exatamente 1 vence, sem estado impossível (10 rodadas)", async () => {
@@ -149,15 +153,12 @@ describe("DATA-010B — setOrderRequestStatus (claim atômico)", () => {
     }
   });
 
-  it("1d) retry SEQUENCIAL (já PRONTA) → no-op idempotente, 0 reenvio", async () => {
+  it("1d) retry SEQUENCIAL (já PRONTA) → no-op idempotente, 1 intenção (sem duplicar)", async () => {
     const { orderId } = await order("EM_PRODUCAO", { withSale: true });
-    resetWa();
     await setOrderRequestStatus(orderId, "PRONTA" as any);
-    await new Promise((r) => setTimeout(r, 40));
     const r2 = await setOrderRequestStatus(orderId, "PRONTA" as any); // idempotente, não lança
-    await new Promise((r) => setTimeout(r, 40));
     expect(r2.status).toBe("PRONTA");
-    expect(wa.byEvent["ORDER_REQUEST_READY"] ?? 0).toBe(1); // só o 1º envia
+    expect(await readyIntents(orderId)).toBe(1); // só 1 intenção (UNIQUE)
   });
 
   it("1c) stale/conflito: transição inválida a partir do estado atual → BusinessError, sem efeito", async () => {
@@ -176,8 +177,7 @@ describe("DATA-010B — setOrderRequestStatus (claim atômico)", () => {
     expect((await setOrderRequestStatus(orderId, "EM_PRODUCAO" as any)).status).toBe("EM_PRODUCAO");
     expect((await setOrderRequestStatus(orderId, "PRONTA" as any)).status).toBe("PRONTA");
     expect((await setOrderRequestStatus(orderId, "ENTREGUE" as any)).status).toBe("ENTREGUE");
-    await new Promise((r) => setTimeout(r, 40));
-    expect(wa.byEvent["ORDER_REQUEST_READY"] ?? 0).toBe(1);
+    expect(await readyIntents(orderId)).toBe(1);
     expect((await prisma.sale.findUniqueOrThrow({ where: { id: saleId! }, select: { status: true } })).status).toBe("CONCLUIDA");
   });
 });
@@ -226,12 +226,11 @@ describe("DATA-010B — rejectOrderRequest (claim atômico)", () => {
         rejectOrderRequest(orderId, { rejectionReason: "sem estoque" } as any),
         rejectOrderRequest(orderId, { rejectionReason: "sem estoque" } as any),
       ]);
-      await new Promise((r) => setTimeout(r, 60));
-      maxRej = Math.max(maxRej, wa.byEvent["ORDER_REQUEST_REJECTED"] ?? 0);
+      maxRej = Math.max(maxRej, await rejectedIntents(orderId));
       expect(res.every((x) => x.status === "fulfilled")).toBe(true); // winner + idempotente
       expect((await prisma.orderRequest.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } })).status).toBe("RECUSADA");
     }
-    expect(maxRej).toBe(1);
+    expect(maxRej).toBe(1); // só o vencedor cria a intenção
   });
 
   it("2b) reject × approve concorrente → nunca Sale órfã nem mensagens contraditórias (10 rodadas)", async () => {
@@ -245,8 +244,8 @@ describe("DATA-010B — rejectOrderRequest (claim atômico)", () => {
       ]);
       await new Promise((r) => setTimeout(r, 60));
       const o = await prisma.orderRequest.findUniqueOrThrow({ where: { id: orderId }, select: { status: true, saleId: true } });
-      const approved = wa.byEvent["ORDER_REQUEST_APPROVED"] ?? 0;
-      const rejected = wa.byEvent["ORDER_REQUEST_REJECTED"] ?? 0;
+      const approved = wa.byEvent["ORDER_REQUEST_APPROVED"] ?? 0; // approve ainda envia direto (fora do escopo)
+      const rejected = await rejectedIntents(orderId); // REJECTED agora é intenção de outbox
       const orphan = o.status === "RECUSADA" && o.saleId !== null;
       const contradictory = approved >= 1 && rejected >= 1;
       // coerência: APROVADA↔saleId, RECUSADA↔sem sale
@@ -256,13 +255,11 @@ describe("DATA-010B — rejectOrderRequest (claim atômico)", () => {
     expect(orphanOrContradiction).toBe(0);
   });
 
-  it("8b) reject legítimo único → RECUSADA + 1 WhatsApp REJECTED", async () => {
+  it("8b) reject legítimo único → RECUSADA + 1 intenção REJECTED", async () => {
     const { orderId } = await order("PENDENTE");
-    resetWa();
     await rejectOrderRequest(orderId, { rejectionReason: "fora de área" } as any);
-    await new Promise((r) => setTimeout(r, 40));
     expect((await prisma.orderRequest.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } })).status).toBe("RECUSADA");
-    expect(wa.byEvent["ORDER_REQUEST_REJECTED"] ?? 0).toBe(1);
+    expect(await rejectedIntents(orderId)).toBe(1);
   });
 });
 
@@ -270,19 +267,17 @@ describe("DATA-010B — rejectOrderRequest (claim atômico)", () => {
 // REMOVIDO — DATA-018 foi corrigido: ENTREGUE agora conclui via concludeSaleCore
 // (baixa estoque + fidelidade). Cobertura em `data-018-entregue-sem-efeitos.test.ts`.
 
-// ===================== OPS/EXT-02 residual (caracterização, OPEN) =====================
-describe("DATA-010B — OPS/EXT-02 residual (durabilidade do outbound, OPEN)", () => {
-  it("crash antes do send → transição persiste, mensagem ausente; retry não reenvia", async () => {
+// ===================== OPS/EXT-02 agora RESOLVIDO (intenção durável) =====================
+describe("DATA-010B — OPS/EXT-02 resolvido: intenção durável (não fire-and-forget)", () => {
+  it("PRONTA cria intenção PENDING durável (não depende de send direto); crash do provider não perde o aviso", async () => {
     const { orderId } = await order("EM_PRODUCAO", { withSale: true });
     resetWa();
-    wa.fail = true; // simula provider caído / processo morto antes do ack
+    wa.fail = true; // provider indisponível — irrelevante agora: o send é do worker, não daqui
     await setOrderRequestStatus(orderId, "PRONTA" as any);
-    await new Promise((r) => setTimeout(r, 40));
-    expect((await prisma.orderRequest.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } })).status).toBe("PRONTA");
-    // retry idempotente NÃO reenvia (sem outbox/reprocessamento — risco residual OPS/EXT-02)
-    resetWa();
-    await setOrderRequestStatus(orderId, "PRONTA" as any);
-    await new Promise((r) => setTimeout(r, 40));
-    expect(wa.byEvent["ORDER_REQUEST_READY"] ?? 0).toBe(0);
+    // a intenção existe DURAVELMENTE (PENDING), independente do provider — o worker entrega depois
+    const rows = await prisma.outboundNotification.findMany({ where: { purpose: "ORDER_REQUEST_READY", aggregateId: orderId } });
+    expect(rows.length).toBe(1);
+    expect(rows[0].status).toBe("PENDING");
+    expect(wa.byEvent["ORDER_REQUEST_READY"] ?? 0).toBe(0); // nenhum send direto — foi enfileirado
   });
 });

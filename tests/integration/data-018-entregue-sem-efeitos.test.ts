@@ -14,7 +14,13 @@ vi.mock("@/server/services/whatsapp.service", () => ({
   }),
 }));
 function resetWa() { wa.byEvent = {}; }
-async function redeemSends() { await new Promise((r) => setTimeout(r, 60)); return wa.byEvent["LOYALTY_REDEEM"] ?? 0; }
+// OPS/EXT-02: a notificação de resgate agora é INTENÇÃO de outbox (não send direto).
+// Conta a intenção LOYALTY_REDEEM pelo telefone do cliente (único por teste).
+async function redeemIntents(customerId: string | null): Promise<number> {
+  if (!customerId) return 0;
+  const c = await prisma.customer.findUnique({ where: { id: customerId }, select: { phone: true } });
+  return prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REDEEM", recipient: c?.phone ?? "__none__" } });
+}
 
 import { prisma } from "@/lib/prisma";
 import {
@@ -42,6 +48,7 @@ async function conns(): Promise<number> {
 }
 async function cleanup() {
   await prisma.stockMovement.deleteMany({ where: { ingredient: { name: { startsWith: PFX } } } }).catch(() => {});
+  await prisma.outboundNotification.deleteMany({ where: { OR: [{ recipient: { startsWith: PFX } }, { recipient: "5514900000010" }] } }).catch(() => {});
   await prisma.loyaltyTransaction.deleteMany({ where: { customer: { name: { startsWith: PFX } } } }).catch(() => {});
   await prisma.saleItem.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } }).catch(() => {});
   await prisma.orderRequestItem.deleteMany({ where: { orderRequest: { customerName: { startsWith: PFX } } } }).catch(() => {});
@@ -239,52 +246,49 @@ describe("DATA-018 micro-gate — notificação de resgate (pós-commit, só ven
     resetWa();
     await setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId);
     expect(await prisma.loyaltyTransaction.count({ where: { customerId: customerId!, type: "REDEEM" } })).toBe(1);
-    expect(await redeemSends()).toBe(1); // exatamente 1 intenção de notificação
+    expect(await redeemIntents(customerId)).toBe(1); // exatamente 1 intenção de notificação
     void saleId;
   });
 
-  it("Sale já CONCLUIDA → ENTREGUE → concludeSaleCore no-op → 0 novo redeem + 0 notificação", async () => {
+  it("Sale já CONCLUIDA → ENTREGUE → concludeSaleCore no-op → 0 novo redeem + intenção não duplica", async () => {
     const { orderId, saleId, customerId } = await encomendaAprovada(true, 11);
     await toPronta(orderId);
-    await concludeSale(saleId, adminId); // conclui no PDV (gera o redeem + sua própria notificação, fora deste escopo)
-    const redeems0 = await prisma.loyaltyTransaction.count({ where: { customerId: customerId!, type: "REDEEM" } });
-    resetWa();
-    await setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId); // no-op
-    expect(await prisma.loyaltyTransaction.count({ where: { customerId: customerId!, type: "REDEEM" } })).toBe(redeems0); // 0 novo redeem
-    expect(await redeemSends()).toBe(0); // 0 notificação de resgate pelo ENTREGUE
+    await concludeSale(saleId, adminId); // conclui no PDV (enfileira 1 intenção de resgate)
+    const before = await redeemIntents(customerId);
+    await setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId); // no-op (Sale já CONCLUIDA)
+    expect(await prisma.loyaltyTransaction.count({ where: { customerId: customerId!, type: "REDEEM" } })).toBe(1); // 0 novo redeem
+    expect(before).toBe(1);
+    expect(await redeemIntents(customerId)).toBe(before); // ENTREGUE não adiciona nova intenção
   });
 
-  it("retry de ENTREGUE → 0 resend de resgate", async () => {
-    const { orderId } = await encomendaAprovada(true, 11);
+  it("retry de ENTREGUE → intenção de resgate não duplica", async () => {
+    const { orderId, customerId } = await encomendaAprovada(true, 11);
     await toPronta(orderId);
     await setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId);
-    resetWa();
     await setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId); // idempotente
-    expect(await redeemSends()).toBe(0);
+    expect(await redeemIntents(customerId)).toBe(1);
   });
 
-  it("concorrência 2× ENTREGUE (com redeem) → no máximo 1 notificação (5 rodadas)", async () => {
-    let maxRedeemSends = 0;
+  it("concorrência 2× ENTREGUE (com redeem) → no máximo 1 intenção (5 rodadas)", async () => {
+    let maxRedeem = 0;
     for (let r = 0; r < 5; r++) {
-      const { orderId } = await encomendaAprovada(true, 11);
+      const { orderId, customerId } = await encomendaAprovada(true, 11);
       await toPronta(orderId);
-      resetWa();
       await Promise.allSettled([
         setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId),
         setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId),
       ]);
-      maxRedeemSends = Math.max(maxRedeemSends, await redeemSends());
+      maxRedeem = Math.max(maxRedeem, await redeemIntents(customerId));
     }
-    expect(maxRedeemSends).toBe(1); // só o vencedor notifica
+    expect(maxRedeem).toBe(1); // só o vencedor cria a intenção
   });
 
-  it("rollback do core → 0 notificação de resgate", async () => {
-    const { orderId, saleId } = await encomendaAprovada(true, 11);
+  it("rollback do core → 0 intenção de resgate", async () => {
+    const { orderId, saleId, customerId } = await encomendaAprovada(true, 11);
     await toPronta(orderId);
     await prisma.saleItem.deleteMany({ where: { saleId } }); // força concludeSaleCore a lançar
-    resetWa();
     await setOrderRequestStatus(orderId, "ENTREGUE" as any, adminId).catch(() => {});
-    expect(await redeemSends()).toBe(0); // tx lançou antes do commit → nenhuma notificação
+    expect(await redeemIntents(customerId)).toBe(0); // tx lançou antes do commit → nenhuma intenção
     // limpa: restaura item e conclui (evita residual PRONTA com Sale sem item)
     await prisma.saleItem.create({ data: { saleId, productId, quantity: 1, unitPrice: "10.00", unitCost: "5.0000", totalPrice: "10.00", totalCost: "5.0000" } }).catch(() => {});
   });

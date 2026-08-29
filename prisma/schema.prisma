@@ -336,6 +336,59 @@ model WhatsAppMessageLog {
 }
 
 // ============================================================
+// OPS/EXT-02 — OUTBOX de notificações outbound (durabilidade)
+// ============================================================
+
+enum OutboundChannel {
+  WHATSAPP
+}
+
+enum OutboundStatus {
+  PENDING // criada na tx de negócio, aguardando worker
+  CLAIMED // worker reivindicou localmente, ANTES de qualquer I/O externo
+  SENDING // marcado e commitado ANTES de chamar o provider (durável)
+  SENT // provider confirmou envio
+  FAILED // definitivamente NÃO entregue (rejeição do provider / falha local pré-I/O)
+  NEEDS_REVIEW // ambíguo (timeout/rede/crash após iniciar I/O) — revisão manual, sem auto-retry
+  SKIPPED // gate de toggle/config desligado
+}
+
+/// Intenção durável de notificação outbound. Criada NA MESMA transação do claim de
+/// negócio (READY/REJECTED no OrderRequest; LOYALTY_REDEEM na conclusão da venda).
+/// UNIQUE de negócio garante 1 intenção por evento mesmo sob concorrência/retry.
+/// Sem FK (aggregateType+aggregateId como referência lógica) — desacoplado, genérico.
+model OutboundNotification {
+  id                String          @id @default(cuid())
+  channel           OutboundChannel @default(WHATSAPP)
+  /// ORDER_REQUEST_READY | ORDER_REQUEST_REJECTED | LOYALTY_REDEEM
+  purpose           String
+  /// ORDER_REQUEST | LOYALTY_TRANSACTION
+  aggregateType     String
+  aggregateId       String
+  /// Snapshot no momento do evento (telefone normalizado + texto já renderizado).
+  recipient         String
+  message           String
+  status            OutboundStatus  @default(PENDING)
+  attempts          Int             @default(0)
+  nextAttemptAt     DateTime        @default(now())
+  claimedAt         DateTime?
+  sendStartedAt     DateTime?
+  providerMessageId String?
+  lastErrorClass    String?
+  lastErrorMessage  String?
+  createdAt         DateTime        @default(now())
+  sentAt            DateTime?
+  updatedAt         DateTime        @updatedAt
+
+  // Identidade de negócio — impede 2 intenções para o mesmo evento (dedup/idempotência).
+  @@unique([channel, purpose, aggregateType, aggregateId])
+  // Índices do worker.
+  @@index([status, nextAttemptAt])
+  @@index([status, sendStartedAt])
+  @@index([status, claimedAt])
+}
+
+// ============================================================
 // PUSH NOTIFICATIONS (Web Push API)
 // ============================================================
 

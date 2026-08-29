@@ -19,7 +19,11 @@ import { prisma } from "@/lib/prisma";
 export type SendTextResult =
   | { ok: true; status: "SENT"; logId: string; externalId?: string }
   | { ok: true; status: "SKIPPED"; logId: string; reason: string }
-  | { ok: false; status: "FAILED"; logId: string; error: string };
+  // OPS/EXT-02: `failureKind` distingue erro DEFINITIVO (request completou e o
+  // provider rejeitou / falha local antes do I/O → não entregue) de AMBÍGUO
+  // (timeout/rede após iniciar o request → não sabemos se entregou). O worker do
+  // outbox usa isso: definitivo → FAILED; ambíguo → NEEDS_REVIEW (nunca auto-retry cego).
+  | { ok: false; status: "FAILED"; logId: string; error: string; failureKind: "definitive" | "ambiguous" };
 
 export type SendTextInput = {
   phone: string;
@@ -216,6 +220,7 @@ export async function sendText(input: SendTextInput): Promise<SendTextResult> {
       status: "FAILED",
       logId: log.id,
       error: "WhatsApp não configurado",
+      failureKind: "definitive", // falha local antes de qualquer I/O — não foi entregue
     };
   }
 
@@ -261,7 +266,9 @@ export async function sendText(input: SendTextInput): Promise<SendTextResult> {
         status: WhatsAppMessageStatus.FAILED,
         errorMessage: errMsg,
       });
-      return { ok: false, status: "FAILED", logId: log.id, error: errMsg };
+      // O request completou e o servidor respondeu com erro (HTTP !ok) → o provider
+      // recebeu e rejeitou (payload/destinatário inválido) → NÃO entregue = DEFINITIVO.
+      return { ok: false, status: "FAILED", logId: log.id, error: errMsg, failureKind: "definitive" };
     }
 
     const externalId =
@@ -290,7 +297,9 @@ export async function sendText(input: SendTextInput): Promise<SendTextResult> {
       status: WhatsAppMessageStatus.FAILED,
       errorMessage: msg,
     });
-    return { ok: false, status: "FAILED", logId: log.id, error: msg };
+    // fetch lançou (timeout/ECONNRESET/rede) DEPOIS de iniciar o request → não
+    // sabemos se o provider recebeu = AMBÍGUO. O worker do outbox trata como NEEDS_REVIEW.
+    return { ok: false, status: "FAILED", logId: log.id, error: msg, failureKind: "ambiguous" };
   }
 }
 

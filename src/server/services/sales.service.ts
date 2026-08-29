@@ -28,6 +28,7 @@ import { BusinessError } from "@/server/auth-helpers";
 import { toDecimal, sumDecimal } from "@/lib/decimal";
 import { applyEarnForSale } from "./loyalty.service";
 import { sendText } from "./whatsapp.service";
+import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.service";
 import type {
   SaleHeaderFormData,
   SaleItemFormData,
@@ -701,34 +702,37 @@ export async function concludeSaleCore(
   await recomputeSaleTotals(tx, saleId);
   const loyaltyResult = await applyEarnForSale(tx, saleId);
   const closed = await tx.sale.findUniqueOrThrow({ where: { id: saleId } });
-  return { concluded: true, closed, loyalty: loyaltyResult };
-}
 
-export async function concludeSale(saleId: string, userId: string) {
-  // Roda a transação primeiro (atômica) e depois dispara o WhatsApp fora —
-  // I/O externo nunca dentro de transação, pra não prender locks.
-  const { closed, loyalty } = await prisma.$transaction((tx) =>
-    concludeSaleCore(tx, saleId, { byUserId: userId }),
-  );
-
-  // Se gerou cupom de resgate fidelidade e a config ligada, avisa cliente.
-  if (loyalty?.redeemedCouponCode && closed.customerId) {
-    const customer = await prisma.customer.findUnique({
+  // OPS/EXT-02: notificação de resgate de fidelidade CENTRALIZADA aqui — nasce SÓ se um
+  // novo redeem foi criado, na MESMA tx da conclusão. UNIQUE(LOYALTY_REDEEM, redeemTxId)
+  // → concorrência/retry não duplica. Cobre balcão/online/encomenda (todos passam por
+  // concludeSaleCore). Os callers NÃO enviam LOYALTY_REDEEM diretamente.
+  if (loyaltyResult?.redeemedTransactionId && closed.customerId) {
+    const customer = await tx.customer.findUnique({
       where: { id: closed.customerId },
       select: { name: true, phone: true },
     });
     if (customer?.phone) {
-      sendText({
-        phone: customer.phone,
-        message: `Olá ${customer.name}! 🎉 Você atingiu 100 pontos no cartão fidelidade da Casa Roxa e ganhou um cupom de R$ 10: *${loyalty.redeemedCouponCode}* (válido por 30 dias). É só usar no próximo pedido!`,
-        event: "LOYALTY_REDEEM",
-        toggleField: "whatsappNotifyLoyaltyRedeem",
-        customerId: closed.customerId,
-        saleId: closed.id,
-      }).catch((e) => console.error("[concludeSale] whatsapp loyalty:", e));
+      const first = customer.name?.split(/\s+/)[0] ?? "";
+      await enqueueOutbound(tx, {
+        purpose: OUTBOUND_PURPOSE.LOYALTY_REDEEM,
+        aggregateType: "LOYALTY_TRANSACTION",
+        aggregateId: loyaltyResult.redeemedTransactionId,
+        recipient: customer.phone,
+        message: `Parabéns${first ? `, ${first}` : ""}! 🎉 Você atingiu 100 pontos no cartão fidelidade da Casa Roxa e ganhou um cupom de R$ 10: *${loyaltyResult.redeemedCouponCode}* (válido por 30 dias).`,
+      });
     }
   }
 
+  return { concluded: true, closed, loyalty: loyaltyResult };
+}
+
+export async function concludeSale(saleId: string, userId: string) {
+  // OPS/EXT-02: a notificação de resgate de fidelidade é enfileirada DENTRO de
+  // `concludeSaleCore` (mesma tx que cria o redeem), não mais enviada aqui via sendText.
+  const { closed } = await prisma.$transaction((tx) =>
+    concludeSaleCore(tx, saleId, { byUserId: userId }),
+  );
   return closed;
 }
 

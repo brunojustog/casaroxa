@@ -40,6 +40,8 @@ export async function applyEarnForSale(
   earned: number;
   balance: number;
   redeemedCouponCode: string | null;
+  /// OPS/EXT-02: id da última LoyaltyTransaction REDEEM criada (chave da intenção de notificação).
+  redeemedTransactionId: string | null;
 } | null> {
   const sale = await tx.sale.findUnique({
     where: { id: saleId },
@@ -116,6 +118,7 @@ export async function applyEarnForSale(
   // Loop pra cobrir caso de venda muito grande que cruze múltiplos limiares.
   let balance = customer.loyaltyPoints;
   let lastRedeemedCode: string | null = null;
+  let lastRedeemedTxId: string | null = null;
   while (balance >= REDEEM_THRESHOLD) {
     const code = generateLoyaltyCouponCode();
     const validUntil = new Date(
@@ -137,7 +140,7 @@ export async function applyEarnForSale(
       data: { loyaltyPoints: { decrement: REDEEM_THRESHOLD } },
       select: { loyaltyPoints: true },
     });
-    await tx.loyaltyTransaction.create({
+    const redeemTx = await tx.loyaltyTransaction.create({
       data: {
         customerId: customer.id,
         type: LoyaltyTransactionType.REDEEM,
@@ -146,15 +149,18 @@ export async function applyEarnForSale(
         couponId: coupon.id,
         notes: `Cupom ${code} gerado — válido até ${validUntil.toISOString().slice(0, 10)}`,
       },
+      select: { id: true },
     });
     balance = updated.loyaltyPoints;
     lastRedeemedCode = code;
+    lastRedeemedTxId = redeemTx.id;
   }
 
   return {
     earned,
     balance,
     redeemedCouponCode: lastRedeemedCode,
+    redeemedTransactionId: lastRedeemedTxId,
   };
 }
 
