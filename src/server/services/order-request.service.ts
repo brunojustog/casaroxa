@@ -27,6 +27,7 @@ import {
 } from "@/lib/kitchen-schedule";
 import { BusinessError } from "@/server/auth-helpers";
 import { sendText } from "./whatsapp.service";
+import { concludeSaleCore } from "./sales.service";
 import { upsertCustomerFromCheckout } from "./customer.service";
 import { issueCapability } from "./capability.service";
 import type {
@@ -840,6 +841,7 @@ export async function rejectOrderRequest(
 export async function setOrderRequestStatus(
   id: string,
   next: OrderRequestStatus,
+  userId?: string | null,
 ) {
   const result = await prisma.$transaction(async (tx) => {
     const req = await tx.orderRequest.findUnique({ where: { id } });
@@ -871,7 +873,7 @@ export async function setOrderRequestStatus(
           where: { id },
           select: selectFields,
         });
-        return { ...cur, didTransition: false } as const;
+        return { ...cur, didTransition: false, loyaltyRedeem: null } as const;
       }
       throw new BusinessError(
         `Transição ${req.status} → ${next} não permitida.`,
@@ -893,7 +895,7 @@ export async function setOrderRequestStatus(
         select: selectFields,
       });
       if (current.status === next) {
-        return { ...current, didTransition: false } as const; // idempotente, sem reenvio
+        return { ...current, didTransition: false, loyaltyRedeem: null } as const; // idempotente, sem reenvio
       }
       throw new BusinessError(
         "A encomenda mudou de estado durante a operação.",
@@ -913,21 +915,35 @@ export async function setOrderRequestStatus(
       });
     }
 
-    // Se ENTREGUE, fecha a Sale (CONCLUIDA). DATA-018: comportamento pré-existente
-    // PRESERVADO — update plano, NÃO usa concludeSaleCore (não baixa estoque nem
-    // credita fidelidade). Fora do escopo do DATA-010B; DATA-018 segue OPEN.
-    if (next === "ENTREGUE" && req.saleId) {
-      await tx.sale.update({
-        where: { id: req.saleId },
-        data: { status: SaleStatus.CONCLUIDA, closedAt: new Date() },
-      });
+    // DATA-018: a entrega CONCLUI a venda pela primitive canônica `concludeSaleCore`
+    // (NÃO mais um `sale.update` plano). Baixa estoque (SAIDA por ficha), credita
+    // fidelidade (EARN), recalcula totais, seta closedAt/closedById — tudo na MESMA
+    // transação do claim (rollback atômico se falhar). Idempotente: se a venda já foi
+    // concluída no PDV/online (status != ABERTA), é no-op — NÃO duplica efeitos e NÃO
+    // sobrescreve closedAt/closedById originais. Reserva não é tocada (encomenda tem
+    // salesEventId=null e concludeSaleCore não mexe em reserva).
+    let loyaltyRedeem: string | null = null;
+    if (next === "ENTREGUE") {
+      // DATA-018: invariante — toda encomenda que chega a ENTREGUE passou pela
+      // aprovação, que cria a Sale atomicamente (approveOrderRequest); e ENTREGUE só
+      // é alcançável via APROVADA→EM_PRODUCAO→PRONTA. Nenhum fluxo moderno coloca uma
+      // encomenda em ENTREGUE sem `saleId` (não há hard-delete de Sale no app). Logo,
+      // ausência de Sale é VIOLAÇÃO do invariant → falha fechada (rollback), em vez de
+      // concluir a "entrega" silenciosamente sem efeito de venda.
+      if (!req.saleId) {
+        throw new BusinessError(
+          "Encomenda sem venda vinculada não pode ser entregue. Aprove a encomenda primeiro.",
+        );
+      }
+      const core = await concludeSaleCore(tx, req.saleId, { byUserId: userId ?? null });
+      loyaltyRedeem = core.loyalty?.redeemedCouponCode ?? null;
     }
 
     const updated = await tx.orderRequest.findUniqueOrThrow({
       where: { id },
       select: selectFields,
     });
-    return { ...updated, didTransition: true } as const;
+    return { ...updated, didTransition: true, loyaltyRedeem } as const;
   });
 
   // Notifica cliente só quando PRONTA E somente o vencedor que de fato transicionou
@@ -948,6 +964,18 @@ export async function setOrderRequestStatus(
         `Sua encomenda *ER-${result.number}* está *pronta*, ${result.customerName.split(/\s+/)[0]}!`,
         pickupOrDelivery,
       ].join("\n"),
+    });
+  }
+
+  // DATA-018: se a conclusão (ENTREGUE) gerou cupom de resgate de fidelidade, avisa
+  // o cliente — mesma paridade do balcão/online. Pós-commit, fire-and-forget, só o
+  // vencedor (loyaltyRedeem só é preenchido no caminho que de fato concluiu a venda).
+  if (result.didTransition && result.loyaltyRedeem) {
+    void notifyCustomer({
+      phone: result.customerPhone,
+      event: "LOYALTY_REDEEM",
+      toggleField: "whatsappNotifyLoyaltyRedeem",
+      message: `Parabéns, ${result.customerName.split(/\s+/)[0]}! 🎉 Você atingiu 100 pontos no cartão fidelidade da Casa Roxa e ganhou um cupom de R$ 10: *${result.loyaltyRedeem}* (válido por 30 dias).`,
     });
   }
 
@@ -988,7 +1016,8 @@ async function notifyCustomer(args: {
     | "whatsappNotifyOrderRequestReceived"
     | "whatsappNotifyOrderRequestApproved"
     | "whatsappNotifyOrderRequestRejected"
-    | "whatsappNotifyOrderRequestReady";
+    | "whatsappNotifyOrderRequestReady"
+    | "whatsappNotifyLoyaltyRedeem";
 }) {
   try {
     await sendText({

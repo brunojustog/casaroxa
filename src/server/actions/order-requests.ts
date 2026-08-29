@@ -111,8 +111,8 @@ export async function setOrderRequestStatusAction(
   next: OrderRequestStatus,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
-    await setOrderRequestStatus(id, next);
+    const user = await requireRole("ADMIN");
+    await setOrderRequestStatus(id, next, user.id);
   });
   if (result.ok) revalidate(id);
   return result;

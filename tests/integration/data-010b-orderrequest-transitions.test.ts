@@ -47,10 +47,20 @@ async function cleanup() {
   await prisma.sale.deleteMany({ where: { customerName: { startsWith: PFX } } }).catch(() => {});
 }
 
+let productId: string;
+
 async function order(status: any, opts: { withSale?: boolean } = {}): Promise<{ orderId: string; saleId: string | null }> {
   let saleId: string | null = null;
   if (opts.withSale) {
-    const s = await prisma.sale.create({ data: { status: "ABERTA", customerName: `${PFX}o`, source: "OUTRO" }, select: { id: true } });
+    // DATA-018: a Sale precisa de ≥1 item — ENTREGUE agora conclui via concludeSaleCore
+    // (produto sem ficha → 0 SAIDA, mas conclui). Sem item, concludeSaleCore recusaria.
+    const s = await prisma.sale.create({
+      data: {
+        status: "ABERTA", customerName: `${PFX}o`, source: "OUTRO",
+        items: { create: [{ productId, quantity: 1, unitPrice: "10.00", unitCost: "0.0000", totalPrice: "10.00", totalCost: "0.0000" }] },
+      },
+      select: { id: true },
+    });
     saleId = s.id;
   }
   const o = await prisma.orderRequest.create({
@@ -72,10 +82,13 @@ beforeAll(async () => {
   });
   adminId = u.id;
   await cleanup();
+  const prod = await prisma.product.upsert({ where: { name: `${PFX}prod` }, update: {}, create: { name: `${PFX}prod`, category: "EXTRAS" as any, salePrice: "10.00", totalCost: "0.0000", active: true }, select: { id: true } });
+  productId = prod.id;
   connBefore = await conns();
 });
 afterAll(async () => {
   await cleanup();
+  await prisma.product.deleteMany({ where: { name: { startsWith: PFX } } }).catch(() => {});
   await prisma.user.deleteMany({ where: { email: { startsWith: PFX } } }).catch(() => {});
   const c = await conns();
   await prisma.$disconnect();
@@ -253,20 +266,9 @@ describe("DATA-010B — rejectOrderRequest (claim atômico)", () => {
   });
 });
 
-// ===================== DATA-018 marcador (H) — NÃO resolvido neste lote =====================
-describe("DATA-010B — DATA-018 preservado (marcador, NÃO corrigido)", () => {
-  it("H) ENTREGUE conclui a Sale mas NÃO baixa estoque nem credita fidelidade (DATA-018 OPEN)", async () => {
-    const { orderId, saleId } = await order("PRONTA", { withSale: true });
-    await setOrderRequestStatus(orderId, "ENTREGUE" as any);
-    const sale = await prisma.sale.findUniqueOrThrow({ where: { id: saleId! }, select: { status: true } });
-    const saidas = await prisma.stockMovement.count({ where: { referenceType: "SALE", referenceId: saleId!, type: "SAIDA" } });
-    const earns = await prisma.loyaltyTransaction.count({ where: { saleId: saleId!, type: "EARN" } });
-    expect(sale.status).toBe("CONCLUIDA"); // conclui (comportamento pré-existente)
-    // MARCADOR: DATA-018 continua OPEN — a entrega NÃO gera SAIDA/EARN (via update plano).
-    expect(saidas).toBe(0);
-    expect(earns).toBe(0);
-  });
-});
+// NOTA: o antigo marcador "DATA-018 preservado" (ENTREGUE sem SAIDA/EARN) foi
+// REMOVIDO — DATA-018 foi corrigido: ENTREGUE agora conclui via concludeSaleCore
+// (baixa estoque + fidelidade). Cobertura em `data-018-entregue-sem-efeitos.test.ts`.
 
 // ===================== OPS/EXT-02 residual (caracterização, OPEN) =====================
 describe("DATA-010B — OPS/EXT-02 residual (durabilidade do outbound, OPEN)", () => {
