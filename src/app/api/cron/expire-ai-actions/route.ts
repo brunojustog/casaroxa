@@ -11,24 +11,13 @@ import {
   sweepStuckExecuting,
 } from "@/server/services/ai-action.service";
 import { sweepStuckWaEvents, cleanupWaWebhookEvents } from "@/server/ai/wa-webhook.service";
+import { authorizeCronRequest } from "@/server/cron-auth";
 
+// OPS/SECRET-01: auth SOMENTE header `x-cron-token`, timing-safe (sem `?token=` de query).
+// Crontab via curl --config (token fora do argv).
 export async function POST(req: Request) {
-  const expected = process.env.CRON_TOKEN?.trim();
-  if (!expected) {
-    return NextResponse.json(
-      { ok: false, error: "CRON_TOKEN não configurado." },
-      { status: 503 },
-    );
-  }
-  const url = new URL(req.url);
-  const received =
-    req.headers.get("x-cron-token") ?? url.searchParams.get("token");
-  if (received !== expected) {
-    return NextResponse.json(
-      { ok: false, error: "Unauthorized." },
-      { status: 401 },
-    );
-  }
+  const denied = authorizeCronRequest(req);
+  if (denied) return denied;
   try {
     const expired = await expirePendingActions();
     const stuck = await sweepStuckExecuting();

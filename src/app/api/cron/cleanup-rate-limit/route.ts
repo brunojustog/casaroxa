@@ -1,31 +1,21 @@
 import { NextResponse } from "next/server";
 import { cleanupRateLimitHits } from "@/server/services/rate-limit.service";
+import { authorizeCronRequest } from "@/server/cron-auth";
 
 /**
  * Cron: limpeza (TTL) da tabela RateLimitHit. Protegido por `CRON_TOKEN`
- * (header `x-cron-token` ou query `?token=`, mesmo padrão dos demais crons).
+ * (OPS/SECRET-01: SOMENTE header `x-cron-token`, timing-safe — sem `?token=` de query).
  *
  * Retenção padrão: 24h (muito acima de todas as janelas de rate-limit atuais).
- * Sugestão de crontab (1x/hora basta):
- *   "0 * * * *" + curl -s -H "x-cron-token: $TOKEN" \
+ * Crontab (1x/hora basta) — token fora do argv, via curl --config:
+ *   "0 * * * *" + curl -sS -m 60 --config /etc/casaroxa/cron-token.curl \
  *     https://gestao.casaroxa.com.br/api/cron/cleanup-rate-limit
  *
  * NÃO está no caminho de login/pagamento — uma falha aqui não os bloqueia.
  */
 export async function POST(req: Request) {
-  const expected = process.env.CRON_TOKEN?.trim();
-  if (!expected) {
-    return NextResponse.json(
-      { ok: false, error: "CRON_TOKEN não configurado no servidor." },
-      { status: 503 },
-    );
-  }
-  const url = new URL(req.url);
-  const received =
-    req.headers.get("x-cron-token") ?? url.searchParams.get("token");
-  if (received !== expected) {
-    return NextResponse.json({ ok: false, error: "Unauthorized." }, { status: 401 });
-  }
+  const denied = authorizeCronRequest(req);
+  if (denied) return denied;
   try {
     const removed = await cleanupRateLimitHits(24);
     return NextResponse.json({ ok: true, removed });
