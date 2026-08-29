@@ -778,6 +778,24 @@ export async function cancelSale(
       throw new BusinessError("Venda já está cancelada.");
     }
 
+    // DATA-010A: claim atômico da transição a partir do status lido. Só o vencedor
+    // (count===1) reverte estoque/reserva; concorrentes recebem count===0 e saem
+    // idempotentes (já cancelada) ou por conflito — nunca duplicam efeitos.
+    const claim = await tx.sale.updateMany({
+      where: { id: saleId, status: sale.status },
+      data: {
+        status: SaleStatus.CANCELADA,
+        cancelledAt: new Date(),
+        cancelledById: userId,
+        cancelReason: reason,
+      },
+    });
+    if (claim.count === 0) {
+      const current = await tx.sale.findUniqueOrThrow({ where: { id: saleId } });
+      if (current.status === SaleStatus.CANCELADA) return current; // idempotente
+      throw new BusinessError("A venda mudou de estado durante o cancelamento.");
+    }
+
     if (sale.status === SaleStatus.CONCLUIDA) {
       // Reverte movimentos de estoque com AJUSTE positivo
       const saidas = await tx.stockMovement.findMany({
@@ -811,15 +829,7 @@ export async function cancelSale(
       await releaseSalesEventReservation(tx, saleId);
     }
 
-    return tx.sale.update({
-      where: { id: saleId },
-      data: {
-        status: SaleStatus.CANCELADA,
-        cancelledAt: new Date(),
-        cancelledById: userId,
-        cancelReason: reason,
-      },
-    });
+    return tx.sale.findUniqueOrThrow({ where: { id: saleId } });
   });
 }
 

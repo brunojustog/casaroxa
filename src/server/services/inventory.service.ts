@@ -233,6 +233,21 @@ export async function closeInventory(id: string, userId: string) {
       );
     }
 
+    // DATA-010A: claim atômico ABERTA→FECHADA. Só o vencedor (count===1) gera os
+    // ajustes de estoque; um fechamento concorrente recebe count===0 e sai — nunca
+    // duplica os StockMovement de ajuste.
+    const claim = await tx.inventory.updateMany({
+      where: { id, status: InventoryStatus.ABERTA },
+      data: {
+        status: InventoryStatus.FECHADA,
+        closedAt: new Date(),
+        closedById: userId,
+      },
+    });
+    if (claim.count === 0) {
+      throw new BusinessError("Esta contagem já foi fechada ou cancelada.");
+    }
+
     let movementsCreated = 0;
     for (const item of counted) {
       const expected = toDecimal(item.expectedQuantity);
@@ -258,14 +273,7 @@ export async function closeInventory(id: string, userId: string) {
       movementsCreated += 1;
     }
 
-    const closed = await tx.inventory.update({
-      where: { id },
-      data: {
-        status: InventoryStatus.FECHADA,
-        closedAt: new Date(),
-        closedById: userId,
-      },
-    });
+    const closed = await tx.inventory.findUniqueOrThrow({ where: { id } });
     return { inventory: closed, movementsCreated };
   });
 }

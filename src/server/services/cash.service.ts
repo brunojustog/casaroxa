@@ -215,8 +215,12 @@ export async function closeSession(
     const counted = roundMoney(data.countedCash);
     const difference = roundMoney(counted.minus(expected));
 
-    await tx.cashSession.update({
-      where: { id },
+    // DATA-010A: claim atômico ABERTA→FECHADA. Só a primeira operação vence
+    // (count===1) e persiste a conferência; uma segunda concorrente recebe
+    // count===0 e é rejeitada — NUNCA sobrescreve valor/operador/timestamps
+    // (proíbe last-writer-wins / lost update).
+    const claim = await tx.cashSession.updateMany({
+      where: { id, status: CashSessionStatus.ABERTA },
       data: {
         status: CashSessionStatus.FECHADA,
         closedAt: now,
@@ -228,6 +232,9 @@ export async function closeSession(
         notes: data.notes ?? session.notes,
       },
     });
+    if (claim.count === 0) {
+      throw new BusinessError("Este caixa já foi fechado.");
+    }
 
     return {
       openingFloat: Number(roundMoney(session.openingFloat)),

@@ -224,16 +224,29 @@ export async function confirmPurchase(id: string, userId?: string) {
  * o impacto no estoque (não desfaz mudança de custo, pois isso afetaria histórico).
  */
 export async function cancelPurchase(id: string, userId?: string) {
-  const purchase = await prisma.purchase.findUnique({
-    where: { id },
-    include: { items: true },
-  });
-  if (!purchase) throw new BusinessError("Compra não encontrada.");
-  if (purchase.status === "CANCELADA") {
-    throw new BusinessError("Compra já está cancelada.");
-  }
-
   return prisma.$transaction(async (tx) => {
+    const purchase = await tx.purchase.findUnique({
+      where: { id },
+      include: { items: true },
+    });
+    if (!purchase) throw new BusinessError("Compra não encontrada.");
+    if (purchase.status === "CANCELADA") {
+      throw new BusinessError("Compra já está cancelada.");
+    }
+
+    // DATA-010A: claim atômico da transição a partir do status lido. Só o vencedor
+    // (count===1) reverte estoque; concorrentes recebem count===0 e saem idempotentes
+    // (já cancelada) ou por conflito — nunca duplicam a PERDA de estorno.
+    const claim = await tx.purchase.updateMany({
+      where: { id: purchase.id, status: purchase.status },
+      data: { status: "CANCELADA", cancelledAt: new Date() },
+    });
+    if (claim.count === 0) {
+      const current = await tx.purchase.findUniqueOrThrow({ where: { id } });
+      if (current.status === "CANCELADA") return current.id; // idempotente
+      throw new BusinessError("A compra mudou de estado durante o cancelamento.");
+    }
+
     if (purchase.status === "CONFIRMADA") {
       // Reverter movimentos no estoque com PERDA equivalente
       for (const item of purchase.items) {
@@ -250,14 +263,6 @@ export async function cancelPurchase(id: string, userId?: string) {
         });
       }
     }
-
-    await tx.purchase.update({
-      where: { id: purchase.id },
-      data: {
-        status: "CANCELADA",
-        cancelledAt: new Date(),
-      },
-    });
 
     return purchase.id;
   });
