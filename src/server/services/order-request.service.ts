@@ -770,42 +770,70 @@ export async function rejectOrderRequest(
   id: string,
   input: RejectOrderRequestData,
 ) {
-  const req = await prisma.orderRequest.findUnique({ where: { id } });
-  if (!req) throw new BusinessError("Encomenda não encontrada.");
-  if (req.status !== "PENDENTE") {
-    throw new BusinessError("Apenas encomendas pendentes podem ser recusadas.");
+  // DATA-010B: claim atômico PENDENTE→RECUSADA dentro de transação. Só o vencedor
+  // (count===1) grava a recusa e, depois, dispara o WhatsApp. Duas recusas
+  // concorrentes ou uma recusa correndo com uma aprovação: apenas uma casa; a
+  // outra recebe count===0 e sai idempotente (já RECUSADA) ou por conflito
+  // (mudou para outro estado, ex.: APROVADA) — nunca sobrescreve nem reenvia.
+  const result = await prisma.$transaction(async (tx) => {
+    const req = await tx.orderRequest.findUnique({
+      where: { id },
+      select: { id: true, status: true },
+    });
+    if (!req) throw new BusinessError("Encomenda não encontrada.");
+
+    const claim = await tx.orderRequest.updateMany({
+      where: { id, status: "PENDENTE" },
+      data: { status: "RECUSADA", rejectionReason: input.rejectionReason },
+    });
+    if (claim.count === 0) {
+      const current = await tx.orderRequest.findUniqueOrThrow({
+        where: { id },
+        select: { id: true, status: true },
+      });
+      if (current.status === "RECUSADA") {
+        // Outra operação já recusou → idempotente, sem reenviar WhatsApp.
+        return { id: current.id, didReject: false } as const;
+      }
+      throw new BusinessError(
+        "Apenas encomendas pendentes podem ser recusadas.",
+      );
+    }
+
+    const updated = await tx.orderRequest.findUniqueOrThrow({
+      where: { id },
+      select: {
+        id: true,
+        number: true,
+        customerName: true,
+        customerPhone: true,
+        requestedFor: true,
+      },
+    });
+    return { ...updated, didReject: true } as const;
+  });
+
+  // Avisa cliente — SÓ o vencedor da transição (fora da transação, pós-commit).
+  if (result.didReject) {
+    const businessName = await loadBusinessName();
+    void notifyCustomer({
+      phone: result.customerPhone,
+      event: "ORDER_REQUEST_REJECTED",
+      toggleField: "whatsappNotifyOrderRequestRejected",
+      message: [
+        `*${businessName}*`,
+        ``,
+        `Olá, ${result.customerName.split(/\s+/)[0]}.`,
+        `Não conseguimos atender sua encomenda *ER-${result.number}* pra ${fmtDate(result.requestedFor)}.`,
+        ``,
+        `Motivo: ${input.rejectionReason}`,
+        ``,
+        `Se quiser tentar outra data, é só chamar.`,
+      ].join("\n"),
+    });
   }
-  const updated = await prisma.orderRequest.update({
-    where: { id },
-    data: { status: "RECUSADA", rejectionReason: input.rejectionReason },
-    select: {
-      id: true,
-      number: true,
-      customerName: true,
-      customerPhone: true,
-      requestedFor: true,
-    },
-  });
 
-  // Avisa cliente
-  const businessName = await loadBusinessName();
-  void notifyCustomer({
-    phone: updated.customerPhone,
-    event: "ORDER_REQUEST_REJECTED",
-    toggleField: "whatsappNotifyOrderRequestRejected",
-    message: [
-      `*${businessName}*`,
-      ``,
-      `Olá, ${updated.customerName.split(/\s+/)[0]}.`,
-      `Não conseguimos atender sua encomenda *ER-${updated.number}* pra ${fmtDate(updated.requestedFor)}.`,
-      ``,
-      `Motivo: ${input.rejectionReason}`,
-      ``,
-      `Se quiser tentar outra data, é só chamar.`,
-    ].join("\n"),
-  });
-
-  return { id: updated.id };
+  return { id: result.id };
 }
 
 /** Avança o status do fluxo pós-aprovação. */
@@ -817,7 +845,16 @@ export async function setOrderRequestStatus(
     const req = await tx.orderRequest.findUnique({ where: { id } });
     if (!req) throw new BusinessError("Encomenda não encontrada.");
 
-    // Validações simples de transição
+    const selectFields = {
+      id: true,
+      status: true,
+      number: true,
+      customerName: true,
+      customerPhone: true,
+      deliveryMode: true,
+    } as const;
+
+    // Validações simples de transição (a partir do estado lido)
     const allowed: Record<OrderRequestStatus, OrderRequestStatus[]> = {
       PENDENTE: ["APROVADA", "RECUSADA", "CANCELADA"],
       APROVADA: ["EM_PRODUCAO", "CANCELADA"],
@@ -828,12 +865,43 @@ export async function setOrderRequestStatus(
       CANCELADA: [],
     };
     if (!allowed[req.status].includes(next)) {
+      // Idempotência: já está no destino → no-op (retorna estado atual, NÃO reenvia).
+      if (req.status === next) {
+        const cur = await tx.orderRequest.findUniqueOrThrow({
+          where: { id },
+          select: selectFields,
+        });
+        return { ...cur, didTransition: false } as const;
+      }
       throw new BusinessError(
         `Transição ${req.status} → ${next} não permitida.`,
       );
     }
 
-    // Se cancelando após ter Sale vinculada, cancela a Sale também
+    // DATA-010B: claim atômico da transição a partir do status REAL lido. Só o
+    // vencedor (count===1) segue para os efeitos na Sale e habilita a notificação;
+    // um caller concorrente/stale recebe count===0 → idempotente (mesmo destino)
+    // ou conflito (destino divergente). Efeitos + claim na MESMA transação:
+    // se qualquer efeito falhar, o claim de status é desfeito junto (rollback).
+    const claim = await tx.orderRequest.updateMany({
+      where: { id, status: req.status },
+      data: { status: next },
+    });
+    if (claim.count === 0) {
+      const current = await tx.orderRequest.findUniqueOrThrow({
+        where: { id },
+        select: selectFields,
+      });
+      if (current.status === next) {
+        return { ...current, didTransition: false } as const; // idempotente, sem reenvio
+      }
+      throw new BusinessError(
+        "A encomenda mudou de estado durante a operação.",
+      );
+    }
+
+    // ---- efeitos do VENCEDOR (mesma tx) ----
+    // Se cancelando após ter Sale vinculada, cancela a Sale também.
     if (next === "CANCELADA" && req.saleId) {
       await tx.sale.update({
         where: { id: req.saleId },
@@ -845,7 +913,9 @@ export async function setOrderRequestStatus(
       });
     }
 
-    // Se ENTREGUE, fecha a Sale (CONCLUIDA)
+    // Se ENTREGUE, fecha a Sale (CONCLUIDA). DATA-018: comportamento pré-existente
+    // PRESERVADO — update plano, NÃO usa concludeSaleCore (não baixa estoque nem
+    // credita fidelidade). Fora do escopo do DATA-010B; DATA-018 segue OPEN.
     if (next === "ENTREGUE" && req.saleId) {
       await tx.sale.update({
         where: { id: req.saleId },
@@ -853,23 +923,16 @@ export async function setOrderRequestStatus(
       });
     }
 
-    const updated = await tx.orderRequest.update({
+    const updated = await tx.orderRequest.findUniqueOrThrow({
       where: { id },
-      data: { status: next },
-      select: {
-        id: true,
-        status: true,
-        number: true,
-        customerName: true,
-        customerPhone: true,
-        deliveryMode: true,
-      },
+      select: selectFields,
     });
-    return updated;
+    return { ...updated, didTransition: true } as const;
   });
 
-  // Notifica cliente só quando PRONTA (entrega vai ser feita logo após — não duplica)
-  if (result.status === "PRONTA") {
+  // Notifica cliente só quando PRONTA E somente o vencedor que de fato transicionou
+  // (não reenvia em retry idempotente). Pós-commit, fire-and-forget.
+  if (result.status === "PRONTA" && result.didTransition) {
     const businessName = await loadBusinessName();
     const pickupOrDelivery =
       result.deliveryMode === "PICKUP"
