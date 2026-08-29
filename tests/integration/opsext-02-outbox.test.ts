@@ -228,4 +228,43 @@ describe("OPS/EXT-02 — worker (claim, estados, recovery)", () => {
     expect((await prisma.outboundNotification.count({ where: { aggregateId: agg } }))).toBe(1);
     await prisma.outboundNotification.deleteMany({ where: { aggregateId: agg } });
   });
+  it("10b) dedup por CONSTRAINT do banco: insert direto duplicado é recusado (P2002)", async () => {
+    const agg = `${PFX}dup-${Math.random().toString(36).slice(2, 7)}`;
+    const base = { channel: "WHATSAPP" as any, purpose: "ORDER_REQUEST_READY", aggregateType: "ORDER_REQUEST", aggregateId: agg, recipient: "5591900000000", message: "m" };
+    await prisma.outboundNotification.create({ data: base });
+    // Segundo insert com a MESMA identidade de negócio → o UNIQUE do Postgres recusa.
+    let code: string | undefined;
+    await prisma.outboundNotification.create({ data: base }).catch((e: any) => { code = e?.code; });
+    expect(code).toBe("P2002");
+    expect(await prisma.outboundNotification.count({ where: { aggregateId: agg } })).toBe(1);
+    await prisma.outboundNotification.deleteMany({ where: { aggregateId: agg } });
+  });
+  it("11b) concorrência em LOTE: N PENDING + 2 dispatchers → cada uma enviada exatamente 1x", async () => {
+    const N = 8;
+    const ids: string[] = [];
+    for (let k = 0; k < N; k++) ids.push((await seedIntent("PENDING")).id);
+    wa.mode = "sent"; wa.sends = 0;
+    await Promise.allSettled([dispatchOutbound({ limit: 100 }), dispatchOutbound({ limit: 100 })]);
+    expect(wa.sends).toBe(N); // nenhuma enviada 2x, nenhuma perdida
+    const rows = await prisma.outboundNotification.findMany({ where: { id: { in: ids } }, select: { status: true, attempts: true } });
+    expect(rows.length).toBe(N);
+    expect(rows.every((r) => r.status === "SENT")).toBe(true);
+    expect(rows.every((r) => r.attempts === 1)).toBe(true); // claim único por linha
+    await prisma.outboundNotification.deleteMany({ where: { id: { in: ids } } });
+  });
+  it("12b) crash-B: SENDING pendurado → recovery vira NEEDS_REVIEW e NÃO há auto-retry (provider não é chamado de novo)", async () => {
+    // Simula: worker commitou SENDING, provider recebeu, processo morreu antes do desfecho.
+    const n = await seedIntent("SENDING", { sendStartedAt: new Date(Date.now() - 5 * 60 * 1000) });
+    wa.mode = "sent"; wa.sends = 0;
+    await dispatchOutbound({ limit: 100 }); // recovery roda primeiro
+    let row = await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } });
+    expect(row.status).toBe("NEEDS_REVIEW");
+    expect(wa.sends).toBe(0); // ambíguo NUNCA é reenviado automaticamente
+    // Segundo ciclo: continua intocado (terminal p/ o worker).
+    await dispatchOutbound({ limit: 100 });
+    row = await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } });
+    expect(row.status).toBe("NEEDS_REVIEW");
+    expect(wa.sends).toBe(0);
+    await prisma.outboundNotification.delete({ where: { id: n.id } });
+  });
 });

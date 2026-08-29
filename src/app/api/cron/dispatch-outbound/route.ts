@@ -24,8 +24,10 @@ export async function POST(req: Request) {
   if (!expected) {
     return NextResponse.json({ ok: false, error: "CRON_TOKEN não configurado." }, { status: 503 });
   }
-  const url = new URL(req.url);
-  const received = req.headers.get("x-cron-token") ?? url.searchParams.get("token");
+  // OPS/EXT-02 micro-gate 15: SOMENTE header `x-cron-token`. Rota nova → não herdamos o
+  // fallback `?token=` dos crons legados: token em query string vaza em access log/proxy/
+  // histórico. A chamada do crontab usa `curl --config` (header em arquivo 600), fora do argv.
+  const received = req.headers.get("x-cron-token");
   if (!tokenOk(received, expected)) {
     return NextResponse.json({ ok: false, error: "Unauthorized." }, { status: 401 });
   }

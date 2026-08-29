@@ -266,9 +266,17 @@ export async function sendText(input: SendTextInput): Promise<SendTextResult> {
         status: WhatsAppMessageStatus.FAILED,
         errorMessage: errMsg,
       });
-      // O request completou e o servidor respondeu com erro (HTTP !ok) → o provider
-      // recebeu e rejeitou (payload/destinatário inválido) → NÃO entregue = DEFINITIVO.
-      return { ok: false, status: "FAILED", logId: log.id, error: errMsg, failureKind: "definitive" };
+      // Classificação conservadora (OPS/EXT-02 micro-gate 4). A wuzapi não documenta um
+      // contrato que prove entrega/não-entrega por código, então:
+      //   4xx (client error) — request REJEITADO pela API antes de aceitar p/ entrega
+      //     (payload/destinatário/token inválido): evidência de não-aceitação = DEFINITIVO.
+      //   5xx / demais não-2xx — o servidor (ou um proxy no caminho) falhou; a wuzapi PODE
+      //     já ter enfileirado a mensagem no whatsmeow antes do erro. Sem prova do contrato,
+      //     NÃO afirmar não-entrega → AMBÍGUO → o worker manda p/ NEEDS_REVIEW (nunca FAILED
+      //     cego nem auto-retry). Preferimos revisão manual a duplicar ou perder silenciosamente.
+      const failureKind: "definitive" | "ambiguous" =
+        res.status >= 400 && res.status < 500 ? "definitive" : "ambiguous";
+      return { ok: false, status: "FAILED", logId: log.id, error: errMsg, failureKind };
     }
 
     const externalId =
