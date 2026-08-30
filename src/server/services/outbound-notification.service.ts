@@ -23,6 +23,7 @@ export const OUTBOUND_PURPOSE = {
   ORDER_REQUEST_READY: "ORDER_REQUEST_READY",
   ORDER_REQUEST_REJECTED: "ORDER_REQUEST_REJECTED",
   LOYALTY_REDEEM: "LOYALTY_REDEEM",
+  LOYALTY_REVERSAL: "LOYALTY_REVERSAL", // DATA-019: aviso de estorno de pontos por cancelamento
 } as const;
 export type OutboundPurpose = (typeof OUTBOUND_PURPOSE)[keyof typeof OUTBOUND_PURPOSE];
 
@@ -36,6 +37,7 @@ function purposeToEvent(purpose: string): WhatsAppEvent {
     case OUTBOUND_PURPOSE.ORDER_REQUEST_READY: return "ORDER_REQUEST_READY";
     case OUTBOUND_PURPOSE.ORDER_REQUEST_REJECTED: return "ORDER_REQUEST_REJECTED";
     case OUTBOUND_PURPOSE.LOYALTY_REDEEM: return "LOYALTY_REDEEM";
+    case OUTBOUND_PURPOSE.LOYALTY_REVERSAL: return "LOYALTY_REVERSAL";
     default: return "MANUAL";
   }
 }
@@ -44,6 +46,8 @@ function purposeToToggle(purpose: string): NonNullable<SendTextInput["toggleFiel
     case OUTBOUND_PURPOSE.ORDER_REQUEST_READY: return "whatsappNotifyOrderRequestReady";
     case OUTBOUND_PURPOSE.ORDER_REQUEST_REJECTED: return "whatsappNotifyOrderRequestRejected";
     case OUTBOUND_PURPOSE.LOYALTY_REDEEM: return "whatsappNotifyLoyaltyRedeem";
+    // DATA-019: reversão reusa o toggle de fidelidade (mesma família de aviso) — sem coluna nova.
+    case OUTBOUND_PURPOSE.LOYALTY_REVERSAL: return "whatsappNotifyLoyaltyRedeem";
     default: return undefined;
   }
 }

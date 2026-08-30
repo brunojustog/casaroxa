@@ -124,16 +124,19 @@ describe("DATA-010A semântica — cancelPurchase por estado", () => {
   });
 });
 
-describe("DATA-010A semântica — loyalty NÃO é revertida no cancelSale (caracterização)", () => {
-  it("CONCLUIDA com EARN cancelada → EARN permanece (comportamento atual, NÃO revertido — finding separado)", async () => {
+describe("DATA-010A semântica — loyalty é revertida no cancelSale (DATA-019 Regra D)", () => {
+  it("CONCLUIDA com EARN cancelada → EARN preservado + REVERSAL(EARN) + saldo estornado", async () => {
     const cust = await prisma.customer.create({ data: { name: `${PFX}c`, phone: `${PFX}5514900000200`, loyaltyPoints: 10 }, select: { id: true } });
     const sale = await prisma.sale.create({ data: { status: "CONCLUIDA", customerName: `${PFX}s`, customerId: cust.id, closedAt: new Date() }, select: { id: true } });
     await prisma.loyaltyTransaction.create({ data: { customerId: cust.id, type: "EARN", points: 10, balanceAfter: 10, saleId: sale.id } });
     await cancelSale(sale.id, adminId, "cancelamento com loyalty");
     const earnStill = await prisma.loyaltyTransaction.count({ where: { saleId: sale.id, type: "EARN" } });
+    const reversal = await prisma.loyaltyTransaction.count({ where: { saleId: sale.id, type: "REVERSAL" } });
     const pts = (await prisma.customer.findUniqueOrThrow({ where: { id: cust.id }, select: { loyaltyPoints: true } })).loyaltyPoints;
-    expect(earnStill).toBe(1); // EARN NÃO é estornado
-    expect(pts).toBe(10);      // pontos permanecem
+    expect(earnStill).toBe(1); // EARN histórico preservado (DATA-009)
+    expect(reversal).toBe(1);  // DATA-019: 1 REVERSAL(EARN)
+    expect(pts).toBe(0);       // 10 - 10 estornado
+    await prisma.outboundNotification.deleteMany({ where: { purpose: "LOYALTY_REVERSAL", aggregateType: "LOYALTY_TRANSACTION" } }).catch(() => {});
     await prisma.loyaltyTransaction.deleteMany({ where: { customerId: cust.id } });
     await prisma.customer.deleteMany({ where: { id: cust.id } });
   });

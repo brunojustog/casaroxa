@@ -26,7 +26,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { BusinessError } from "@/server/auth-helpers";
 import { toDecimal, sumDecimal } from "@/lib/decimal";
-import { applyEarnForSale } from "./loyalty.service";
+import { applyEarnForSale, reverseLoyaltyForCancelledSale } from "./loyalty.service";
 import { sendText } from "./whatsapp.service";
 import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.service";
 import type {
@@ -822,6 +822,41 @@ export async function cancelSale(
             userId,
           },
         });
+      }
+
+      // DATA-019 (Regra D): estorno contábil da fidelidade NA MESMA transação. Falha aqui
+      // faz rollback do cancelamento inteiro (atomicidade). Idempotente (UNIQUE reversesId).
+      const rev = await reverseLoyaltyForCancelledSale(tx, saleId);
+      if (rev && sale.customerId) {
+        const customer = await tx.customer.findUnique({
+          where: { id: sale.customerId },
+          select: { name: true, phone: true },
+        });
+        if (customer?.phone) {
+          const s = await tx.settings.findUnique({ where: { id: 1 }, select: { businessName: true } });
+          const businessName = s?.businessName ?? "Casa Roxa";
+          const first = customer.name?.split(/\s+/)[0] ?? "";
+          const lines = [
+            `*${businessName}*`,
+            ``,
+            `Olá${first ? `, ${first}` : ""}. Uma compra sua foi cancelada e ajustamos seu cartão fidelidade.`,
+            `Pontos estornados: -${rev.earnReversed}. Saldo atual: ${rev.balanceAfter} pts.`,
+          ];
+          if (rev.couponsInvalidated.length > 0) {
+            lines.push(`O cupom de recompensa gerado nessa compra foi cancelado.`);
+          }
+          if (rev.balanceAfter < 0) {
+            lines.push(`Seu saldo ficou negativo; seus próximos pontos serão usados para compensar.`);
+          }
+          // OPS/EXT-02: intenção durável (mesma tx). aggregateId = REVERSAL do EARN → dedup no retry.
+          await enqueueOutbound(tx, {
+            purpose: OUTBOUND_PURPOSE.LOYALTY_REVERSAL,
+            aggregateType: "LOYALTY_TRANSACTION",
+            aggregateId: rev.reversalEarnTxId,
+            recipient: customer.phone,
+            message: lines.join("\n"),
+          });
+        }
       }
     }
 

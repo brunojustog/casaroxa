@@ -147,9 +147,8 @@ export async function applyEarnForSale(
         points: REDEEM_THRESHOLD,
         balanceAfter: updated.loyaltyPoints,
         couponId: coupon.id,
-        // DATA-019 BRIDGE: vínculo determinístico REDEEM→Sale que provocou o auto-redeem
-        // (junto do couponId já existente, identifica o cupom de forma inequívoca). Linkage
-        // PROSPECTIVO, sem mudança de comportamento observável — nenhuma reversão aqui.
+        // DATA-019: vínculo determinístico REDEEM→Sale que provocou o auto-redeem.
+        // Prospectivo (REDEEMs históricos têm saleId NULL; não são revertidos — sem backfill).
         saleId: sale.id,
         notes: `Cupom ${code} gerado — válido até ${validUntil.toISOString().slice(0, 10)}`,
       },
@@ -165,6 +164,105 @@ export async function applyEarnForSale(
     balance,
     redeemedCouponCode: lastRedeemedCode,
     redeemedTransactionId: lastRedeemedTxId,
+  };
+}
+
+/**
+ * DATA-019 (Regra D) — estorno contábil da fidelidade ao cancelar uma Sale CONCLUIDA.
+ * Chamado DENTRO da transação de `cancelSale` (só o vencedor do claim DATA-010A).
+ *
+ * Política:
+ *   - EARN da Sale → REVERSAL(EARN) de `-earn.points` SEMPRE (saldo pode ficar negativo).
+ *   - Cada REDEEM (auto-redeem) da Sale cujo cupom NÃO foi usado → invalida o cupom
+ *     (active=false, preservado p/ auditoria) + REVERSAL(REDEEM) de `+100`.
+ *   - REDEEM cujo cupom JÁ foi usado → NÃO reverte (benefício consumido preservado);
+ *     o saldo naturalmente fica menor/negativo.
+ *   - Idempotente por DB: UNIQUE(reversesTransactionId) + createMany skipDuplicates →
+ *     retry de cancelamento não cria 2ª reversão. EARN/REDEEM originais NUNCA são alterados.
+ *
+ * Retorna null quando não há EARN (Sale sem customer / líquido<=0 / não concluída).
+ */
+export async function reverseLoyaltyForCancelledSale(
+  tx: Prisma.TransactionClient,
+  saleId: string,
+): Promise<{
+  earnReversed: number;
+  redeemsReversed: number;
+  couponsInvalidated: string[];
+  balanceAfter: number;
+  reversalEarnTxId: string;
+} | null> {
+  const earn = await tx.loyaltyTransaction.findFirst({
+    where: { saleId, type: LoyaltyTransactionType.EARN },
+    select: { id: true, customerId: true, points: true },
+  });
+  if (!earn) return null; // sem fidelidade a reverter
+
+  // Cria (idempotente) uma REVERSAL apontando `reversesId`; aplica `delta` ao saldo só
+  // se a REVERSAL foi realmente criada agora (skipDuplicates count===1). Corrige balanceAfter.
+  async function applyReversal(reversesId: string, points: number, delta: number, notes: string): Promise<string> {
+    const ins = await tx.loyaltyTransaction.createMany({
+      data: [{
+        customerId: earn!.customerId,
+        type: LoyaltyTransactionType.REVERSAL,
+        points,
+        balanceAfter: 0,
+        saleId,
+        reversesTransactionId: reversesId,
+        notes,
+      }],
+      skipDuplicates: true,
+    });
+    let balance: number | null = null;
+    if (ins.count === 1) {
+      const c = await tx.customer.update({
+        where: { id: earn!.customerId },
+        data: { loyaltyPoints: { increment: delta } },
+        select: { loyaltyPoints: true },
+      });
+      balance = c.loyaltyPoints;
+      await tx.loyaltyTransaction.updateMany({
+        where: { reversesTransactionId: reversesId, type: LoyaltyTransactionType.REVERSAL },
+        data: { balanceAfter: balance },
+      });
+    }
+    const row = await tx.loyaltyTransaction.findFirstOrThrow({
+      where: { reversesTransactionId: reversesId, type: LoyaltyTransactionType.REVERSAL },
+      select: { id: true },
+    });
+    return row.id;
+  }
+
+  // 1) REDEEMs da Sale (auto-redeems). Cupom NÃO usado → invalida + reverte (+100). Usado → preserva.
+  const redeems = await tx.loyaltyTransaction.findMany({
+    where: { saleId, type: LoyaltyTransactionType.REDEEM },
+    select: { id: true, points: true, couponId: true },
+  });
+  const couponsInvalidated: string[] = [];
+  let redeemsReversed = 0;
+  for (const r of redeems) {
+    if (!r.couponId) continue;
+    const coupon = await tx.coupon.findUnique({ where: { id: r.couponId }, select: { id: true, code: true, usedCount: true, active: true } });
+    if (!coupon || coupon.usedCount > 0) continue; // usado (ou inexistente) → preserva, não reverte
+    await applyReversal(r.id, r.points, r.points, `Estorno de resgate (venda cancelada) — cupom ${coupon.code} invalidado.`);
+    // invalida o cupom (idempotente); preserva a linha p/ auditoria
+    if (coupon.active) {
+      await tx.coupon.update({ where: { id: coupon.id }, data: { active: false } });
+    }
+    couponsInvalidated.push(coupon.code);
+    redeemsReversed += 1;
+  }
+
+  // 2) REVERSAL do EARN (sempre) — saldo pode ficar negativo (aprovado).
+  const reversalEarnTxId = await applyReversal(earn.id, earn.points, -earn.points, "Estorno de pontos por cancelamento da venda.");
+
+  const cust = await tx.customer.findUniqueOrThrow({ where: { id: earn.customerId }, select: { loyaltyPoints: true } });
+  return {
+    earnReversed: earn.points,
+    redeemsReversed,
+    couponsInvalidated,
+    balanceAfter: cust.loyaltyPoints,
+    reversalEarnTxId,
   };
 }
 

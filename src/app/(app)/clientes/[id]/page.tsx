@@ -174,7 +174,7 @@ export default async function EditarClientePage({
                     <div
                       className="h-full bg-amber-500 transition-all"
                       style={{
-                        width: `${Math.min(100, (c.loyaltyPoints / LOYALTY_RULE.redeemThreshold) * 100)}%`,
+                        width: `${Math.max(0, Math.min(100, (c.loyaltyPoints / LOYALTY_RULE.redeemThreshold) * 100))}%`,
                       }}
                     />
                   </div>
