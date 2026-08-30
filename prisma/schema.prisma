@@ -296,6 +296,7 @@ enum WhatsAppEvent {
   ORDER_ON_DELIVERY
   BIRTHDAY_COUPON
   LOYALTY_REDEEM
+  LOYALTY_REVERSAL // DATA-019: aviso de estorno de pontos por cancelamento de venda
   OTP // código de verificação pra "Já sou cliente" no checkout
   RAFFLE_WIN // ganhador de sorteio
   PAYMENT_RECEIVED // pagamento online recebido (Asaas)
@@ -1411,6 +1412,7 @@ enum LoyaltyTransactionType {
   EARN // ganho ao concluir venda
   REDEEM // resgate (vira cupom)
   ADJUST // ajuste manual (admin)
+  REVERSAL // DATA-019: estorno contábil de EARN/REDEEM por cancelamento de venda (aponta reversesTransactionId)
 }
 
 model LoyaltyTransaction {
@@ -1425,10 +1427,16 @@ model LoyaltyTransaction {
   saleId       String?
   /// Cupom que originou o REDEEM (opcional).
   couponId     String?
+  /// DATA-019: quando type=REVERSAL, aponta a LoyaltyTransaction original (EARN ou REDEEM)
+  /// que este lançamento estorna. @unique (Postgres NULLS DISTINCT) → no máximo 1 REVERSAL
+  /// por transação original; retry de cancelamento não cria 2ª reversão.
+  reversesTransactionId String? @unique
   notes        String?
   createdAt    DateTime               @default(now())
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  reverses   LoyaltyTransaction?  @relation("LoyaltyReversal", fields: [reversesTransactionId], references: [id], onDelete: SetNull)
+  reversedBy LoyaltyTransaction?  @relation("LoyaltyReversal")
 
   @@index([customerId, createdAt])
   @@index([saleId])

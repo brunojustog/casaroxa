@@ -218,6 +218,10 @@ export default async function EditarClientePage({
                           {t.type === "EARN" && "+ ganho"}
                           {t.type === "REDEEM" && "- resgate"}
                           {t.type === "ADJUST" && "ajuste"}
+                          {t.type === "REVERSAL" &&
+                            (t.reverses?.type === "REDEEM"
+                              ? "estorno de resgate"
+                              : "estorno")}
                         </span>
                       </span>
                       <span
@@ -227,7 +231,11 @@ export default async function EditarClientePage({
                             : "text-amber-700"
                         }`}
                       >
-                        {t.type === "EARN" ? "+" : "−"}
+                        {/* DATA-019 BRIDGE: REVERSAL de REDEEM soma (+); de EARN reduz (−). */}
+                        {t.type === "EARN" ||
+                        (t.type === "REVERSAL" && t.reverses?.type === "REDEEM")
+                          ? "+"
+                          : "−"}
                         {t.points}
                       </span>
                     </li>

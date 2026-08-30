@@ -67,6 +67,9 @@ export async function getCustomerWithSales(id: string) {
       loyaltyTransactions: {
         orderBy: { createdAt: "desc" },
         take: 20,
+        // DATA-019 BRIDGE: expõe o tipo revertido p/ a UI renderizar REVERSAL com o sinal
+        // correto (reversão de EARN reduz; de REDEEM soma). Compat de leitura, sem comportamento.
+        include: { reverses: { select: { type: true } } },
       },
     },
   });

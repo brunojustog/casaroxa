@@ -147,6 +147,10 @@ export async function applyEarnForSale(
         points: REDEEM_THRESHOLD,
         balanceAfter: updated.loyaltyPoints,
         couponId: coupon.id,
+        // DATA-019 BRIDGE: vínculo determinístico REDEEM→Sale que provocou o auto-redeem
+        // (junto do couponId já existente, identifica o cupom de forma inequívoca). Linkage
+        // PROSPECTIVO, sem mudança de comportamento observável — nenhuma reversão aqui.
+        saleId: sale.id,
         notes: `Cupom ${code} gerado — válido até ${validUntil.toISOString().slice(0, 10)}`,
       },
       select: { id: true },
