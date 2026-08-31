@@ -219,10 +219,18 @@ async function initiateSalePayment(input: {
       totalRevenue: true,
       couponDiscount: true,
       customerId: true,
+      salesEventId: true,
       onlinePayment: true,
     },
   });
   if (!sale) throw new BusinessError("Pedido não encontrado.");
+  // DATA-013 (Opção 1): pré-venda (Sale vinculada a SalesEvent) é paga NA RETIRADA
+  // — nunca inicia pagamento online, em NENHUM método (PIX/cartão/qualquer um que
+  // passe por aqui). Rejeita ANTES de tocar no provider ou criar/retornar
+  // OnlinePayment, fechando o cenário cleanup×late-payment por construção.
+  if (sale.salesEventId) {
+    throw new BusinessError("Pré-vendas são pagas na retirada.");
+  }
   // PAY-03: posse explícita — cliente autenticado ≠ dono do pedido é negado.
   if (
     sale.customerId &&

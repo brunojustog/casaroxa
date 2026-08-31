@@ -342,17 +342,17 @@ export async function reserveSalesEventItems(
     throw new BusinessError("Pré-venda fora da janela de atendimento.");
   }
 
-  // Valida janela
+  // Valida existência da janela — a CAPACIDADE é imposta pelo UPDATE condicional
+  // abaixo (não por checagem em JS).
   const window = event.windows.find((w) => w.id === args.salesEventWindowId);
   if (!window) throw new BusinessError("Janela escolhida inválida.");
-  if (window.capacity > 0 && window.reservedCount >= window.capacity) {
-    throw new BusinessError(
-      `Janela "${window.label}" já está cheia. Escolha outra.`,
-    );
-  }
 
-  // Valida cada item
-  for (const item of args.items) {
+  // DATA-013A: resolve cada item -> SalesEventProduct e valida pertencimento.
+  // A disponibilidade NÃO é decidida em JS (aquilo era um read→check→write
+  // sujeito a TOCTOU/oversell sob concorrência): cada limite é imposto por um
+  // UPDATE condicional atômico no Postgres. READ COMMITTED basta, pois o teto
+  // está no WHERE do próprio UPDATE.
+  const claims = args.items.map((item) => {
     const sep = event.products.find(
       (p) =>
         (item.productId && p.productId === item.productId) ||
@@ -363,30 +363,50 @@ export async function reserveSalesEventItems(
         "Algum item do carrinho não está disponível nesta pré-venda.",
       );
     }
-    if (sep.reservedQty + item.quantity > sep.quantityLimit) {
-      const available = sep.quantityLimit - sep.reservedQty;
+    // reservedQty/quantityLimit são Int → unidades inteiras (mesma normalização
+    // do release, pra que +qty e −qty batam exatamente).
+    const qty = Math.round(Number(item.quantity));
+    if (qty <= 0) {
+      throw new BusinessError("Quantidade inválida no item da pré-venda.");
+    }
+    return { sep, qty };
+  });
+
+  // DATA-013A: ordem determinística (SalesEventProduct.id ASC) para os claims de
+  // produto, evitando deadlock quando dois checkouts disputam os mesmos produtos
+  // em ordens opostas. Produtos primeiro; janela por último (ordem global fixa).
+  claims.sort((a, b) => (a.sep.id < b.sep.id ? -1 : a.sep.id > b.sep.id ? 1 : 0));
+
+  // Claim de cada produto: só incrementa se ainda couber (`reservedQty + qty <=
+  // quantityLimit`). affectedRows===1 → adquiriu; 0 → esgotado. quantityLimit=0
+  // ⇒ nunca cabe (0 unidades disponíveis, NÃO ilimitado). Uma falha aqui faz a
+  // $transaction do caller dar ROLLBACK em TODOS os claims anteriores (produto e
+  // janela) → zero reserva parcial.
+  for (const { sep, qty } of claims) {
+    const claimed = await tx.$executeRaw`
+      UPDATE "SalesEventProduct"
+      SET "reservedQty" = "reservedQty" + ${qty}
+      WHERE "id" = ${sep.id}
+        AND "reservedQty" + ${qty} <= "quantityLimit"`;
+    if (claimed !== 1) {
+      const restam = Math.max(0, sep.quantityLimit - sep.reservedQty);
       throw new BusinessError(
-        `Disponibilidade insuficiente: restam ${available} unidade(s).`,
+        `Disponibilidade insuficiente: restam ${restam} unidade(s).`,
       );
     }
   }
 
-  // Incrementa janela
-  await tx.salesEventWindow.update({
-    where: { id: window.id },
-    data: { reservedCount: { increment: 1 } },
-  });
-  // Incrementa cada produto
-  for (const item of args.items) {
-    await tx.salesEventProduct.updateMany({
-      where: {
-        salesEventId: event.id,
-        ...(item.productId
-          ? { productId: item.productId }
-          : { comboId: item.comboId }),
-      },
-      data: { reservedQty: { increment: item.quantity } },
-    });
+  // Claim da janela (1 pedido = 1 unidade de janela — semântica preservada).
+  // capacity=0 ⇒ ilimitada. Condicional atômico: só conta se ainda cabe.
+  const winClaimed = await tx.$executeRaw`
+    UPDATE "SalesEventWindow"
+    SET "reservedCount" = "reservedCount" + 1
+    WHERE "id" = ${window.id}
+      AND ("capacity" = 0 OR "reservedCount" + 1 <= "capacity")`;
+  if (winClaimed !== 1) {
+    throw new BusinessError(
+      `Janela "${window.label}" já está cheia. Escolha outra.`,
+    );
   }
 
   const reservationExpiresAt = new Date(
@@ -448,8 +468,26 @@ export async function releaseSalesEventReservation(
 }
 
 /**
+ * Um OnlinePayment só é COMPROVADAMENTE não-pago (logo, seguro liberar a
+ * capacidade) quando está CANCELLED. `OVERDUE` NÃO entra: a reprodução do
+ * gate late-payment provou que `OVERDUE → PAID` é possível no modelo atual
+ * (PIX segue capturável). PENDING/RECEIVED/CONFIRMED/OVERDUE/REFUNDED/FAILED →
+ * conservador: NÃO libera (evita devolver capacidade com dinheiro capturável).
+ */
+function paymentBlocksRelease(status: string | null | undefined): boolean {
+  if (!status) return false; // sem pagamento (pré-venda paga na retirada) → libera
+  return status !== "CANCELLED";
+}
+
+/**
  * Job de limpeza: encontra Sales com reservationExpiresAt < now ainda
  * ABERTAs e libera as reservas (marca como CANCELADA).
+ *
+ * DATA-013 (Opção 1): pré-vendas NÃO iniciam pagamento online (guard em
+ * initiateSalePayment), então o caso suportado nunca tem OnlinePayment ativo.
+ * Ainda assim, defense-in-depth: se uma Sale de reserva tiver OnlinePayment em
+ * estado não comprovadamente não-pago (legado/manual/bypass futuro), o cleanup
+ * PULA — não cancela a Sale, não devolve capacidade — e registra um warning.
  *
  * Roda via cron. Retorna quantas reservas foram liberadas.
  */
@@ -461,23 +499,69 @@ export async function cleanupExpiredReservations(): Promise<number> {
       salesEventId: { not: null },
       status: "ABERTA",
     },
-    select: { id: true },
+    select: { id: true, onlinePayment: { select: { status: true } } },
   });
 
   let count = 0;
-  for (const { id } of stale) {
+  let skipped = 0;
+  for (const { id, onlinePayment } of stale) {
+    // Defense-in-depth (pré-claim): não libera reserva com pagamento capturável.
+    if (paymentBlocksRelease(onlinePayment?.status)) {
+      skipped++;
+      console.warn(
+        `[cleanupExpiredReservations] SKIP sale=${id} — OnlinePayment status=${onlinePayment?.status} não comprovadamente não-pago; capacidade NÃO liberada, Sale NÃO cancelada.`,
+      );
+      continue;
+    }
     try {
-      await prisma.$transaction(async (tx) => {
-        await releaseSalesEventReservation(tx, id);
-        await tx.sale.update({
-          where: { id },
-          data: { status: "CANCELADA", cancelReason: "Reserva de pré-venda expirou sem pagamento." },
+      const released = await prisma.$transaction(async (tx) => {
+        // DATA-013C: CLAIM atômico persistente ANTES de devolver capacidade.
+        // Só um vencedor flipa ABERTA→CANCELADA (o próprio Sale.status é o campo
+        // de claim — sem migration). Se o pagamento concluiu a Sale nesse
+        // meio-tempo (status já ≠ ABERTA), count=0 ⇒ NÃO devolvemos capacidade:
+        // o pagamento vence e a capacidade permanece consumida.
+        // Idempotente: cleanup repetido, dois workers simultâneos ou retry
+        // pós-crash → no máximo um claim casa, então libera exatamente uma vez.
+        const claim = await tx.sale.updateMany({
+          where: {
+            id,
+            status: "ABERTA",
+            salesEventId: { not: null },
+            reservationExpiresAt: { lt: now },
+          },
+          data: {
+            status: "CANCELADA",
+            cancelReason: "Reserva de pré-venda expirou sem pagamento.",
+          },
         });
+        if (claim.count !== 1) return false;
+        // Defense-in-depth (in-tx): revalida o pagamento sob o lock do claim, pra
+        // barrar corrida/bypass do guard — se surgiu pagamento capturável, ABORTA
+        // (rollback do cancelamento; Sale volta ABERTA, capacidade intacta).
+        const p = await tx.onlinePayment.findUnique({
+          where: { saleId: id },
+          select: { status: true },
+        });
+        if (paymentBlocksRelease(p?.status)) {
+          throw new Error(
+            `ABORT release sale=${id}: OnlinePayment status=${p?.status} apareceu durante o claim.`,
+          );
+        }
+        // Vencedor do claim: devolve a capacidade (produto+janela) exatamente uma
+        // vez, na MESMA tx. Uma falha aqui faz ROLLBACK do claim inteiro → nada
+        // de "produto devolvido, janela ainda presa".
+        await releaseSalesEventReservation(tx, id);
+        return true;
       });
-      count++;
+      if (released) count++;
     } catch (e) {
       console.error("[cleanupExpiredReservations] erro em", id, e);
     }
+  }
+  if (skipped > 0) {
+    console.warn(
+      `[cleanupExpiredReservations] ${skipped} reserva(s) PULADA(s) por OnlinePayment não comprovadamente não-pago (ver warnings acima).`,
+    );
   }
   return count;
 }

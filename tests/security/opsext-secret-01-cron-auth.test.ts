@@ -1,12 +1,16 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 
 /**
- * OPS/SECRET-01 — auth dos crons legados endurecidos (cleanup-rate-limit, expire-ai-actions).
+ * OPS/SECRET-01 — auth dos crons endurecidos (cleanup-rate-limit, expire-ai-actions,
+ * cleanup-reservations — este último entrou no padrão em DATA-013C).
  * Header-only `x-cron-token`, timing-safe, query rejeitada, sem token no corpo. Serviços
  * downstream mockados → sem DB/efeito colateral.
  */
 vi.mock("@/server/services/rate-limit.service", () => ({
   cleanupRateLimitHits: vi.fn(async () => 0),
+}));
+vi.mock("@/server/services/sales-event.service", () => ({
+  cleanupExpiredReservations: vi.fn(async () => 0),
 }));
 vi.mock("@/server/services/ai-action.service", () => ({
   expirePendingActions: vi.fn(async () => ({ expired: 0 })),
@@ -19,6 +23,7 @@ vi.mock("@/server/ai/wa-webhook.service", () => ({
 
 import { POST as cleanupRL } from "@/app/api/cron/cleanup-rate-limit/route";
 import { POST as expireAI } from "@/app/api/cron/expire-ai-actions/route";
+import { POST as cleanupRes } from "@/app/api/cron/cleanup-reservations/route";
 
 const TOKEN = "secret-01-test-token";
 const BAK = process.env.CRON_TOKEN;
@@ -33,6 +38,7 @@ function req(o?: { header?: string; query?: string }) {
 const routes: [string, (r: Request) => Promise<Response>][] = [
   ["cleanup-rate-limit", cleanupRL],
   ["expire-ai-actions", expireAI],
+  ["cleanup-reservations", cleanupRes],
 ];
 
 for (const [name, handler] of routes) {
