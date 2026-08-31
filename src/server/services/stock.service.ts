@@ -1,6 +1,6 @@
 import { Prisma, StockMovementType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { toDecimal } from "@/lib/decimal";
+import { toDecimal, sumDecimal, toNumber } from "@/lib/decimal";
 import { BusinessError } from "@/server/auth-helpers";
 import type {
   StockListFilters,
@@ -38,20 +38,40 @@ export async function getStockBalance(ingredientId: string): Promise<number> {
   );
 }
 
-/** Saldo de todos os ingredientes (ativos). Retorna mapa ingredientId → saldo. */
-export async function getAllStockBalances(): Promise<Map<string, number>> {
-  const movements = await prisma.stockMovement.findMany({
-    select: { ingredientId: true, type: true, quantity: true },
+/**
+ * DATA-012: primitive central de saldo por ingrediente via AGGREGATE no
+ * PostgreSQL (`groupBy [ingredientId, type] + _sum(quantity)`), aplicando o sinal
+ * do type sobre os poucos grupos (≤4 por ingrediente) em Decimal (exato). Em vez
+ * de transferir o ledger inteiro pra Node (findMany + reduce), transfere só
+ * ~(nº ingredientes × nº types) linhas. `StockMovement` continua sendo a ÚNICA
+ * fonte de verdade — nada é materializado. Ingredientes sem movimento NÃO
+ * aparecem no mapa (o caller trata ausência como 0).
+ * @param ingredientIds opcional — restringe o cálculo a esses ingredientes.
+ */
+export async function getStockBalances(
+  ingredientIds?: string[],
+): Promise<Map<string, number>> {
+  const groups = await prisma.stockMovement.groupBy({
+    by: ["ingredientId", "type"],
+    where: ingredientIds ? { ingredientId: { in: ingredientIds } } : undefined,
+    _sum: { quantity: true },
   });
-  const balances = new Map<string, number>();
-  for (const m of movements) {
-    const cur = balances.get(m.ingredientId) ?? 0;
-    balances.set(
-      m.ingredientId,
-      cur + movementSign(m.type) * Number(m.quantity),
-    );
+  // Acumula por ingrediente em Decimal (exato) — o sinal vem do type.
+  const parts = new Map<string, Prisma.Decimal[]>();
+  for (const g of groups) {
+    const signed = toDecimal(g._sum.quantity ?? 0).times(movementSign(g.type));
+    const arr = parts.get(g.ingredientId);
+    if (arr) arr.push(signed);
+    else parts.set(g.ingredientId, [signed]);
   }
+  const balances = new Map<string, number>();
+  for (const [id, arr] of parts) balances.set(id, toNumber(sumDecimal(arr)));
   return balances;
+}
+
+/** Saldo de todos os ingredientes. Retorna mapa ingredientId → saldo. */
+export async function getAllStockBalances(): Promise<Map<string, number>> {
+  return getStockBalances();
 }
 
 // ---------- Tipo enriquecido para listagem ----------
@@ -96,10 +116,6 @@ export async function listStockOverview(
     where,
     orderBy: [{ category: "asc" }, { name: "asc" }],
     include: {
-      stockMovements: {
-        select: { type: true, quantity: true, expiryDate: true, createdAt: true },
-        orderBy: { createdAt: "desc" },
-      },
       _count: { select: { recipeItems: true } },
     },
   });
@@ -108,22 +124,38 @@ export async function listStockOverview(
   const last30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
   const sevenDays = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
+  // DATA-012: em vez de carregar todos os movimentos de cada ingrediente e
+  // reduzir em JS, deriva saldo + metadados por AGGREGATE no Postgres. Query
+  // count constante (não N+1): 1 balances + 1 max(createdAt) + 1 min(expiryDate) +
+  // 1 count(30d).
+  const ids = ingredients.map((i) => i.id);
+  const [balances, meta, expiry, recent] = await Promise.all([
+    getStockBalances(ids),
+    prisma.stockMovement.groupBy({
+      by: ["ingredientId"],
+      where: { ingredientId: { in: ids } },
+      _max: { createdAt: true },
+    }),
+    prisma.stockMovement.groupBy({
+      by: ["ingredientId"],
+      where: { ingredientId: { in: ids }, expiryDate: { gte: now } },
+      _min: { expiryDate: true },
+    }),
+    prisma.stockMovement.groupBy({
+      by: ["ingredientId"],
+      where: { ingredientId: { in: ids }, createdAt: { gte: last30 } },
+      _count: { _all: true },
+    }),
+  ]);
+  const lastMovementByIng = new Map(meta.map((m) => [m.ingredientId, m._max.createdAt]));
+  const nextExpiryByIng = new Map(expiry.map((e) => [e.ingredientId, e._min.expiryDate]));
+  const recent30ByIng = new Map(recent.map((r) => [r.ingredientId, r._count._all]));
+
   const rows: IngredientStockRow[] = ingredients.map((ing) => {
-    const movs = ing.stockMovements;
-    const balance = movs.reduce(
-      (acc, m) => acc + movementSign(m.type) * Number(m.quantity),
-      0,
-    );
-    const lastMovementAt = movs[0]?.createdAt ?? null;
-
-    // Próxima validade: menor expiryDate >= hoje entre os movimentos com saldo positivo
-    const futureExpiries = movs
-      .filter((m) => m.expiryDate && m.expiryDate >= now)
-      .map((m) => m.expiryDate as Date)
-      .sort((a, b) => a.getTime() - b.getTime());
-    const nextExpiryDate = futureExpiries[0] ?? null;
-
-    const movementsLast30Days = movs.filter((m) => m.createdAt >= last30).length;
+    const balance = balances.get(ing.id) ?? 0;
+    const lastMovementAt = lastMovementByIng.get(ing.id) ?? null;
+    const nextExpiryDate = nextExpiryByIng.get(ing.id) ?? null;
+    const movementsLast30Days = recent30ByIng.get(ing.id) ?? 0;
 
     const minStock = ing.minStock !== null ? Number(ing.minStock) : null;
     const belowMin = minStock !== null && minStock > 0 && balance < minStock;
@@ -165,22 +197,20 @@ export async function listStockOverview(
  * Conta ingredientes ativos com saldo abaixo do mínimo configurado.
  * Usado no dashboard como alerta.
  */
-export async function countBelowMinStock(): Promise<number> {
+export async function countBelowMinStock(
+  sharedBalances?: Map<string, number>,
+): Promise<number> {
   const ingredients = await prisma.ingredient.findMany({
     where: { active: true, minStock: { not: null, gt: 0 } },
-    select: {
-      id: true,
-      minStock: true,
-      stockMovements: { select: { type: true, quantity: true } },
-    },
+    select: { id: true, minStock: true },
   });
+  // DATA-012: saldo via aggregate (não carrega movimentos). No dashboard, reutiliza
+  // um único snapshot agregado (evita rodar o aggregate 3×).
+  const balances = sharedBalances ?? (await getStockBalances(ingredients.map((i) => i.id)));
   let count = 0;
   for (const ing of ingredients) {
     if (ing.minStock === null) continue;
-    const balance = ing.stockMovements.reduce(
-      (acc, m) => acc + movementSign(m.type) * Number(m.quantity),
-      0,
-    );
+    const balance = balances.get(ing.id) ?? 0;
     if (balance < Number(ing.minStock)) count += 1;
   }
   return count;
@@ -235,54 +265,55 @@ export async function countMovementsLast30Days(): Promise<number> {
   return prisma.stockMovement.count({ where: { createdAt: { gte: since } } });
 }
 
-export async function countExpiringSoon(daysThreshold = 7): Promise<number> {
+export async function countExpiringSoon(
+  daysThreshold = 7,
+  sharedBalances?: Map<string, number>,
+): Promise<number> {
   const now = new Date();
   const limit = new Date(now.getTime() + daysThreshold * 24 * 60 * 60 * 1000);
 
-  // Conta ingredientes distintos cuja próxima validade ≤ limit AND >= now
-  // E que ainda têm saldo positivo (caso contrário, não temos o lote).
-  const rows = await prisma.ingredient.findMany({
+  // Conta ingredientes ativos cuja próxima validade ∈ [now, limit] E que ainda
+  // têm saldo positivo (caso contrário, não temos o lote).
+  // DATA-012: saldo por aggregate + presença de validade próxima por aggregate
+  // (mantém a semântica; a parte de expiryDate exige linhas, mas só as do range).
+  const actives = await prisma.ingredient.findMany({
     where: { active: true },
-    select: {
-      id: true,
-      stockMovements: {
-        select: { type: true, quantity: true, expiryDate: true },
-      },
-    },
+    select: { id: true },
   });
+  const ids = actives.map((i) => i.id);
+  const [balances, upcoming] = await Promise.all([
+    sharedBalances
+      ? Promise.resolve(sharedBalances)
+      : getStockBalances(ids),
+    prisma.stockMovement.groupBy({
+      by: ["ingredientId"],
+      where: { ingredientId: { in: ids }, expiryDate: { gte: now, lte: limit } },
+      _count: { _all: true },
+    }),
+  ]);
+  const upcomingSet = new Set(upcoming.map((u) => u.ingredientId));
 
   let count = 0;
-  for (const ing of rows) {
-    const balance = ing.stockMovements.reduce(
-      (acc, m) => acc + movementSign(m.type) * Number(m.quantity),
-      0,
-    );
-    if (balance <= 0) continue;
-    const upcoming = ing.stockMovements
-      .filter((m) => m.expiryDate && m.expiryDate >= now && m.expiryDate <= limit)
-      .length;
-    if (upcoming > 0) count += 1;
+  for (const ing of actives) {
+    if ((balances.get(ing.id) ?? 0) <= 0) continue;
+    if (upcomingSet.has(ing.id)) count += 1;
   }
   return count;
 }
 
-export async function countEmptyButUsed(): Promise<number> {
+export async function countEmptyButUsed(
+  sharedBalances?: Map<string, number>,
+): Promise<number> {
   const ingredients = await prisma.ingredient.findMany({
     where: { active: true },
-    select: {
-      id: true,
-      stockMovements: { select: { type: true, quantity: true } },
-      _count: { select: { recipeItems: true } },
-    },
+    select: { id: true, _count: { select: { recipeItems: true } } },
   });
+  // DATA-012: só ingredientes usados em fichas importam; saldo via aggregate.
+  const used = ingredients.filter((i) => i._count.recipeItems > 0);
+  const balances = sharedBalances ?? (await getStockBalances(used.map((i) => i.id)));
   let count = 0;
-  for (const ing of ingredients) {
-    if (ing._count.recipeItems === 0) continue;
-    const balance = ing.stockMovements.reduce(
-      (acc, m) => acc + movementSign(m.type) * Number(m.quantity),
-      0,
-    );
-    if (balance <= 0) count += 1;
+  for (const ing of used) {
+    if ((balances.get(ing.id) ?? 0) <= 0) count += 1;
   }
   return count;
 }

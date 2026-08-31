@@ -9,6 +9,7 @@ import {
   countBelowMinStock,
   countEmptyButUsed,
   countExpiringSoon,
+  getStockBalances,
   countMovementsLast30Days,
 } from "./stock.service";
 import {
@@ -28,6 +29,9 @@ export async function getOperatorDashboardData() {
   const startOfDay = new Date();
   startOfDay.setHours(0, 0, 0, 0);
 
+  // DATA-012: 1 snapshot agregado de saldos, reutilizado pelos 3 contadores de
+  // estoque abaixo (evita rodar o aggregate 3× na mesma request).
+  const stockBalances = await getStockBalances();
   const [
     settings,
     expiringSoonCount,
@@ -41,9 +45,9 @@ export async function getOperatorDashboardData() {
     movements30dCount,
   ] = await Promise.all([
     prisma.settings.findUnique({ where: { id: 1 } }),
-    countExpiringSoon(7),
-    countEmptyButUsed(),
-    countBelowMinStock(),
+    countExpiringSoon(7, stockBalances),
+    countEmptyButUsed(stockBalances),
+    countBelowMinStock(stockBalances),
     prisma.sale.count({ where: { status: SaleStatus.ABERTA } }),
     countOpenSalesOlderThan24h(),
     prisma.sale.count({
@@ -138,6 +142,8 @@ export type CategoryDistPoint = {
 };
 
 export async function getDashboardData() {
+  // DATA-012: snapshot agregado de saldos reutilizado pelos contadores de estoque.
+  const stockBalances = await getStockBalances();
   const [
     ingredients,
     products,
@@ -171,8 +177,8 @@ export async function getDashboardData() {
       include: { _count: { select: { items: true } } },
     }),
     prisma.settings.findUnique({ where: { id: 1 } }),
-    countExpiringSoon(7),
-    countEmptyButUsed(),
+    countExpiringSoon(7, stockBalances),
+    countEmptyButUsed(stockBalances),
     countMovementsLast30Days(),
     getRevenueLast30Days(),
     countOpenSalesOlderThan24h(),
