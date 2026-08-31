@@ -101,17 +101,44 @@ export async function getActiveSalesEvent() {
 
 // ---------- CRUD admin ----------
 
+/**
+ * DATA-008: a garantia FINAL de "no máximo 1 OPEN" é o índice único parcial
+ * `ux_salesevent_one_open` no Postgres. `ensureNoOtherActive` é só o caminho
+ * rápido/amigável (mensagem melhor no cenário serial). Sob corrida, o perdedor
+ * recebe P2002 do índice — aqui mapeamos para BusinessError, nunca P2002 cru/500.
+ */
+function rethrowOneOpenConflict(e: unknown): never {
+  if (
+    e instanceof Prisma.PrismaClientKnownRequestError &&
+    e.code === "P2002"
+  ) {
+    const target = e.meta?.target;
+    const targetStr = Array.isArray(target) ? target.join(",") : String(target ?? "");
+    if (
+      targetStr.includes("ux_salesevent_one_open") ||
+      targetStr.includes("status") ||
+      String(e.message).includes("ux_salesevent_one_open")
+    ) {
+      throw new BusinessError(
+        "Já existe uma pré-venda aberta. Encerre a atual antes de abrir outra.",
+      );
+    }
+  }
+  throw e;
+}
+
 export async function createSalesEvent(
   input: SalesEventFormData,
   userId: string,
 ) {
-  return prisma.$transaction(async (tx) => {
-    // Se vai abrir, garante que não há outro OPEN
-    if (input.status === "OPEN") {
-      await ensureNoOtherActive(tx, null);
-    }
+  try {
+    return await prisma.$transaction(async (tx) => {
+      // Se vai abrir, garante que não há outro OPEN (caminho rápido/amigável).
+      if (input.status === "OPEN") {
+        await ensureNoOtherActive(tx, null);
+      }
 
-    return tx.salesEvent.create({
+      return tx.salesEvent.create({
       data: {
         name: input.name,
         eventDate: input.eventDate,
@@ -146,14 +173,18 @@ export async function createSalesEvent(
         windows: true,
       },
     });
-  });
+    });
+  } catch (e) {
+    rethrowOneOpenConflict(e);
+  }
 }
 
 export async function updateSalesEvent(
   id: string,
   input: SalesEventFormData,
 ) {
-  return prisma.$transaction(async (tx) => {
+  try {
+    return await prisma.$transaction(async (tx) => {
     const current = await tx.salesEvent.findUnique({
       where: { id },
       include: { _count: { select: { sales: true } } },
@@ -207,21 +238,28 @@ export async function updateSalesEvent(
       },
       include: { products: true, windows: true },
     });
-  });
+    });
+  } catch (e) {
+    rethrowOneOpenConflict(e);
+  }
 }
 
 export async function setSalesEventStatus(
   id: string,
   status: SalesEventStatus,
 ) {
-  return prisma.$transaction(async (tx) => {
-    const current = await tx.salesEvent.findUnique({ where: { id } });
-    if (!current) throw new BusinessError("Pré-venda não encontrada.");
-    if (status === "OPEN") {
-      await ensureNoOtherActive(tx, id);
-    }
-    return tx.salesEvent.update({ where: { id }, data: { status } });
-  });
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const current = await tx.salesEvent.findUnique({ where: { id } });
+      if (!current) throw new BusinessError("Pré-venda não encontrada.");
+      if (status === "OPEN") {
+        await ensureNoOtherActive(tx, id);
+      }
+      return tx.salesEvent.update({ where: { id }, data: { status } });
+    });
+  } catch (e) {
+    rethrowOneOpenConflict(e);
+  }
 }
 
 /**
