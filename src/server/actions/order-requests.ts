@@ -31,7 +31,7 @@ export async function createAdminOrderRequestAction(
   raw: unknown,
 ): Promise<ActionResult<{ id: string; number: number }>> {
   const result = await runAction(async () => {
-    const user = await requireRole("ADMIN");
+    const user = await requireRole(["ADMIN", "OPERADOR"]); // UX-RBAC-01: criar encomenda = operacional
     const parsed = adminOrderRequestSchema.safeParse(raw);
     if (!parsed.success) {
       const first = parsed.error.errors[0];
@@ -53,7 +53,7 @@ export async function updateAdminOrderRequestAction(
   raw: unknown,
 ): Promise<ActionResult<{ id: string; number: number }>> {
   const result = await runAction(async () => {
-    const user = await requireRole("ADMIN");
+    const user = await requireRole(["ADMIN", "OPERADOR"]); // UX-RBAC-01: editar só PENDENTE (service enforce)
     const parsed = adminOrderRequestSchema.safeParse(raw);
     if (!parsed.success) {
       const first = parsed.error.errors[0];
@@ -75,7 +75,7 @@ export async function approveOrderRequestAction(
   raw: unknown,
 ): Promise<ActionResult<{ id: string; saleId: string | null }>> {
   const result = await runAction(async () => {
-    const user = await requireRole("ADMIN");
+    const user = await requireRole(["ADMIN", "OPERADOR"]); // UX-RBAC-01: aprovar = fluxo operacional
     const parsed = approveOrderRequestSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(
@@ -93,7 +93,7 @@ export async function rejectOrderRequestAction(
   raw: unknown,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(["ADMIN", "OPERADOR"]); // UX-RBAC-01: recusar PENDENTE = operacional (sem efeitos)
     const parsed = rejectOrderRequestSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(
@@ -111,7 +111,8 @@ export async function setOrderRequestStatusAction(
   next: OrderRequestStatus,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    const user = await requireRole("ADMIN");
+    // UX-RBAC-01: cancelar encomenda (após efeitos) → ADMIN; avançar fulfillment → OPERADOR.
+    const user = await requireRole(next === "CANCELADA" ? "ADMIN" : ["ADMIN", "OPERADOR"]);
     await setOrderRequestStatus(id, next, user.id);
   });
   if (result.ok) revalidate(id);

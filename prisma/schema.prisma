@@ -1362,8 +1362,8 @@ model RaffleReferral {
   createdAt          DateTime @default(now())
 
   raffle       Raffle       @relation(fields: [raffleId], references: [id], onDelete: Cascade)
-  referrer     Customer     @relation("ReferrerReferrals", fields: [referrerCustomerId], references: [id], onDelete: Cascade)
-  referred     Customer     @relation("ReferredReferrals", fields: [referredCustomerId], references: [id], onDelete: Cascade)
+  referrer     Customer     @relation("ReferrerReferrals", fields: [referrerCustomerId], references: [id], onDelete: Restrict)
+  referred     Customer     @relation("ReferredReferrals", fields: [referredCustomerId], references: [id], onDelete: Restrict)
   awardedEntry RaffleEntry? @relation("ReferralAward", fields: [awardedEntryId], references: [id], onDelete: SetNull)
 
   /// Mesmo "amigo B" só conta 1x por rifa pra mesma rifa (evita farm
@@ -1391,7 +1391,7 @@ model RaffleEntry {
   createdAt       DateTime @default(now())
 
   raffle        Raffle          @relation(fields: [raffleId], references: [id], onDelete: Cascade)
-  customer      Customer        @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  customer      Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict)
   onlinePayment OnlinePayment?  @relation(fields: [onlinePaymentId], references: [id], onDelete: SetNull)
   /// Prêmio que esta entry ganhou (se ganhou algum). Relação 1-1 com
   /// RafflePrize. Uma entry só ganha um prêmio (regra: 1 cliente = 1 prêmio).
@@ -1434,7 +1434,7 @@ model LoyaltyTransaction {
   notes        String?
   createdAt    DateTime               @default(now())
 
-  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
   reverses   LoyaltyTransaction?  @relation("LoyaltyReversal", fields: [reversesTransactionId], references: [id], onDelete: SetNull)
   reversedBy LoyaltyTransaction?  @relation("LoyaltyReversal")
 
@@ -1698,7 +1698,7 @@ model Sale {
   closedBy            User?                     @relation("SaleClosedBy", fields: [closedById], references: [id])
   cancelledBy         User?                     @relation("SaleCancelledBy", fields: [cancelledById], references: [id])
   coupon              Coupon?                   @relation(fields: [couponId], references: [id], onDelete: SetNull)
-  customer            Customer?                 @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  customer            Customer?                 @relation(fields: [customerId], references: [id], onDelete: Restrict)
   salesEvent          SalesEvent?               @relation(fields: [salesEventId], references: [id], onDelete: SetNull)
   salesEventWindow    SalesEventWindow?         @relation(fields: [salesEventWindowId], references: [id], onDelete: SetNull)
   items               SaleItem[]
@@ -1811,7 +1811,7 @@ model OnlinePayment {
   sale          Sale?         @relation(fields: [saleId], references: [id], onDelete: Cascade)
   raffle        Raffle?       @relation(fields: [raffleId], references: [id], onDelete: Cascade)
   orderRequest  OrderRequest? @relation(fields: [orderRequestId], references: [id], onDelete: Cascade)
-  customer      Customer      @relation(fields: [customerId], references: [id])
+  customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
   raffleEntries RaffleEntry[]
 
   @@index([status, createdAt])
@@ -1920,7 +1920,7 @@ model OrderRequest {
   customerName  String
   customerPhone String
   customerId    String?
-  customer      Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  customer      Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
 
   // Pedido
   requestedFor      DateTime
@@ -2140,7 +2140,7 @@ model CustomerReview {
   sale          Sale?       @relation(fields: [saleId], references: [id], onDelete: SetNull)
   /// Snapshot do cliente (mesmo se Customer for anonimizado depois).
   customerId    String?
-  customer      Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  customer      Customer?   @relation(fields: [customerId], references: [id], onDelete: Restrict)
   customerName  String
   customerPhone String?
   /// Score NPS 0-10. Categoria abaixo é derivada deste valor.

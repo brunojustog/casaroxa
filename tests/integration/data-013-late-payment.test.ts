@@ -95,12 +95,25 @@ async function dropCatalog() {
 
 beforeAll(async () => {
   await clearAll(); await dropCatalog();
+  // DATA/CUSTOMER-DELETE-01: FK Restrict → apagar filhos antes do Customer (inclui resíduo de runs anteriores).
+  const ph = { customer: { phone: "5514900000013" } };
+  await prisma.loyaltyTransaction.deleteMany({ where: ph }).catch(() => {});
+  await prisma.onlinePayment.deleteMany({ where: ph }).catch(() => {});
+  await prisma.saleItem.deleteMany({ where: { sale: ph } }).catch(() => {});
+  await prisma.sale.deleteMany({ where: ph }).catch(() => {});
+  await prisma.orderRequest.deleteMany({ where: ph }).catch(() => {});
   await prisma.customer.deleteMany({ where: { phone: "5514900000013" } });
   const c = await prisma.customer.create({ data: { name: `${PFX}cliente`, phone: "5514900000013" }, select: { id: true } });
   customerId = c.id;
 });
 afterAll(async () => {
   await clearAll(); await dropCatalog();
+  // DATA/CUSTOMER-DELETE-01: FK Restrict → apagar filhos antes do Customer.
+  await prisma.loyaltyTransaction.deleteMany({ where: { customerId } }).catch(() => {});
+  await prisma.onlinePayment.deleteMany({ where: { customerId } }).catch(() => {});
+  await prisma.saleItem.deleteMany({ where: { sale: { customerId } } }).catch(() => {});
+  await prisma.sale.deleteMany({ where: { customerId } }).catch(() => {});
+  await prisma.orderRequest.deleteMany({ where: { customerId } }).catch(() => {});
   await prisma.customer.deleteMany({ where: { id: customerId } });
   await prisma.$disconnect();
 });

@@ -24,6 +24,7 @@ import {
 import {
   BusinessError,
   requireAuth,
+  requireRole,
   runAction,
   type ActionResult,
 } from "@/server/auth-helpers";
@@ -163,7 +164,7 @@ export async function concludeSaleAction(saleId: string): Promise<ActionResult> 
 
 export async function reopenSaleAction(saleId: string): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireAuth();
+    await requireRole("ADMIN"); // UX-RBAC-01: reabrir venda concluída = correção → ADMIN
     await reopenSale(saleId);
   });
   if (result.ok) revalidateAfterStockChange(saleId);
@@ -175,7 +176,7 @@ export async function cancelSaleAction(
   reason: string | null,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    const user = await requireAuth();
+    const user = await requireRole("ADMIN"); // UX-RBAC-01: cancelar venda (reversão) → ADMIN
     await cancelSale(saleId, user.id, reason && reason.trim().length > 0 ? reason.trim() : null);
   });
   if (result.ok) revalidateAfterStockChange(saleId);

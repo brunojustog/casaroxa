@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import {
   BusinessError,
   requireAuth,
+  requireRole,
   runAction,
   type ActionResult,
 } from "@/server/auth-helpers";
@@ -70,7 +71,7 @@ export async function setCustomerActiveAction(
 
 export async function deleteCustomerAction(id: string): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireAuth();
+    await requireRole("ADMIN"); // UX-RBAC-02: hard delete → ADMIN (integridade cascade: DATA/CUSTOMER-DELETE-01)
     await deleteCustomer(id);
   });
   if (result.ok) revalidateCustomers();
@@ -110,7 +111,7 @@ export async function sendBirthdayCouponWhatsAppAction(
   }>
 > {
   return runAction(async () => {
-    await requireAuth();
+    await requireRole("ADMIN"); // UX-RBAC-02: disparo de comunicação de marketing → ADMIN
     const customer = await prisma.customer.findUnique({
       where: { id: customerId },
       select: { id: true, name: true, phone: true },

@@ -46,8 +46,8 @@ const fmtDateTime = (d: Date) =>
   }).format(d);
 
 export default async function EncomendasPage() {
-  const session = await auth();
-  if (session?.user?.role !== "ADMIN") redirect("/dashboard");
+  // UX-RBAC-01 (doc 92): /encomendas liberada ao OPERADOR (rota via middleware; ações
+  // sensíveis — cancelar/reverter — gated por ADMIN nos server actions).
 
   const requests = await listOrderRequests({ status: "all" });
   const pendingCount = requests.filter((r) => r.status === "PENDENTE").length;

@@ -6,6 +6,7 @@ import { registerStockMovement } from "@/server/services/stock.service";
 import {
   BusinessError,
   requireAuth,
+  requireRole,
   runAction,
   type ActionResult,
 } from "@/server/auth-helpers";
@@ -19,6 +20,10 @@ export async function registerStockMovementAction(
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
     }
+    // UX-RBAC-02: autorização por TIPO, APÓS validar o input (não confiar no valor cru
+    // do cliente). PERDA = evento operacional legítimo (OPERADOR); AJUSTE/ENTRADA/SAIDA =
+    // correção/atalho manual do ledger com primitives canônicas (Compras/Sale) → ADMIN.
+    if (parsed.data.type !== "PERDA") await requireRole("ADMIN");
     return registerStockMovement(parsed.data, user.id);
   });
   if (result.ok) {

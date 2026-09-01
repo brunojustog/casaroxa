@@ -118,6 +118,13 @@ const OPERATOR_ALLOWED_PREFIXES = [
   "/inventarios",
   "/clientes",
   "/assistente",
+  // UX-RBAC-01 (doc 92): operação diária do OPERADOR. Acesso de ROTA — a autorização
+  // de AÇÃO (cancelar/reverter/corrigir concluído) segue ADMIN nos server actions.
+  "/pdv",
+  "/caixa",
+  "/cozinha",
+  "/encomendas",
+  "/api/pdv", // impressão de comanda/cupom das superfícies acima (read-only)
   "/api/admin",
   "/api/auth",
   "/api/push",

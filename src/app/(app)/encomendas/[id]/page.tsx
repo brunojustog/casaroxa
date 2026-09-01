@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import {
   ChevronLeft,
   Phone,
@@ -60,8 +60,7 @@ export default async function EncomendaDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const session = await auth();
-  if (session?.user?.role !== "ADMIN") redirect("/dashboard");
+  // UX-RBAC-01 (doc 92): detalhe da encomenda liberado ao OPERADOR (ações sensíveis gated ADMIN).
 
   const { id } = await params;
   const req = await getOrderRequestById(id);

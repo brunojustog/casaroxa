@@ -17,6 +17,7 @@ import {
 import {
   BusinessError,
   requireAuth,
+  requireRole,
   runAction,
   type ActionResult,
 } from "@/server/auth-helpers";
@@ -95,7 +96,7 @@ export async function closeInventoryAction(
   id: string,
 ): Promise<ActionResult<{ movementsCreated: number }>> {
   const result = await runAction(async () => {
-    const user = await requireAuth();
+    const user = await requireRole("ADMIN"); // UX-RBAC-02: fechar gera StockMovement AJUSTE/PERDA (ledger) → ADMIN
     const r = await closeInventory(id, user.id);
     return { movementsCreated: r.movementsCreated };
   });
@@ -105,7 +106,7 @@ export async function closeInventoryAction(
 
 export async function cancelInventoryAction(id: string): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireAuth();
+    await requireRole("ADMIN"); // UX-RBAC-02: cancelar inventário (correção/abandono) → ADMIN
     await cancelInventory(id);
   });
   if (result.ok) revalidateInventories(id);

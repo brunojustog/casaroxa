@@ -121,10 +121,31 @@ export async function setCustomerActive(id: string, active: boolean) {
 }
 
 export async function deleteCustomer(id: string) {
-  const count = await prisma.sale.count({ where: { customerId: id } });
-  if (count > 0) {
+  // DATA/CUSTOMER-DELETE-01: a proteção REAL é o FK (ON DELETE RESTRICT nas relações de
+  // histórico — migration 20260901120000). Este preflight só produz uma mensagem amigável
+  // listando as categorias de histórico; se houver corrida, o FK ainda recusa (erro cru).
+  const [sales, orders, payments, loyalty, referralsMade, referralsReceived, raffleEntries, reviews] =
+    await Promise.all([
+      prisma.sale.count({ where: { customerId: id } }),
+      prisma.orderRequest.count({ where: { customerId: id } }),
+      prisma.onlinePayment.count({ where: { customerId: id } }),
+      prisma.loyaltyTransaction.count({ where: { customerId: id } }),
+      prisma.raffleReferral.count({ where: { referrerCustomerId: id } }),
+      prisma.raffleReferral.count({ where: { referredCustomerId: id } }),
+      prisma.raffleEntry.count({ where: { customerId: id } }),
+      prisma.customerReview.count({ where: { customerId: id } }),
+    ]);
+  const cats: string[] = [];
+  if (sales) cats.push("vendas");
+  if (orders) cats.push("encomendas");
+  if (payments) cats.push("pagamentos");
+  if (loyalty) cats.push("fidelidade");
+  if (referralsMade + referralsReceived) cats.push("indicações");
+  if (raffleEntries) cats.push("sorteios");
+  if (reviews) cats.push("avaliações");
+  if (cats.length > 0) {
     throw new BusinessError(
-      `Este cliente tem ${count} pedido(s) vinculado(s). Inative em vez de excluir.`,
+      `Este cliente possui histórico (${cats.join(", ")}) e não pode ser excluído. Inative em vez de excluir.`,
     );
   }
   await prisma.customer.delete({ where: { id } });

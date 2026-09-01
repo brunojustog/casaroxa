@@ -151,6 +151,8 @@ async function clearFixtures() {
     where: { sale: { customerName: `${PREFIX}fulano` } },
   });
   await prisma.sale.deleteMany({ where: { customerName: `${PREFIX}fulano` } });
+  // DATA/CUSTOMER-DELETE-01: FK Restrict → apagar filhos (loyalty) antes do Customer.
+  await prisma.loyaltyTransaction.deleteMany({ where: { customer: { name: { startsWith: PREFIX } } } }).catch(() => {});
   await prisma.customer.deleteMany({
     where: { name: { startsWith: PREFIX } },
   });

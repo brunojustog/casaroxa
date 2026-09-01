@@ -10,8 +10,7 @@ import { auth } from "@/server/auth";
 export const dynamic = "force-dynamic";
 
 export default async function NovaEncomendaPage() {
-  const session = await auth();
-  if (session?.user?.role !== "ADMIN") redirect("/dashboard");
+  // UX-RBAC-01 (doc 92): criar encomenda liberado ao OPERADOR (ação gated no server action).
 
   const [products, combos] = await Promise.all([
     prisma.product.findMany({

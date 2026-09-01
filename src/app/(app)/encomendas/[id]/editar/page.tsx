@@ -33,8 +33,7 @@ export default async function EditarEncomendaPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const session = await auth();
-  if (session?.user?.role !== "ADMIN") redirect("/dashboard");
+  // UX-RBAC-01 (doc 92): OPERADOR pode editar encomenda PENDENTE (regra PENDENTE abaixo mantida).
 
   const { id } = await params;
   const [req, products, combos] = await Promise.all([
