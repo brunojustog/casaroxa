@@ -958,83 +958,130 @@ export async function setSaleProgress(
   saleId: string,
   input: ProgressUpdate,
 ) {
-  const sale = await prisma.sale.findUnique({
-    where: { id: saleId },
-    select: {
-      id: true,
-      number: true,
-      customerName: true,
-      progress: true,
-      customerId: true,
-      notes: true,
-      customer: { select: { phone: true } },
-    },
-  });
-  if (!sale) throw new BusinessError("Venda não encontrada.");
+  type DirectNotify = {
+    phone: string;
+    message: string;
+    event: Parameters<typeof sendText>[0]["event"];
+    toggleField: Parameters<typeof sendText>[0]["toggleField"];
+    customerId: string | null;
+  };
 
-  const updated = await prisma.sale.update({
-    where: { id: saleId },
-    data: {
-      progress: input.progress,
-      progressUpdatedAt: new Date(),
-      ...(input.estimateMinutes !== undefined
-        ? { progressEstimateMinutes: input.estimateMinutes }
-        : {}),
-    },
-  });
+  const result = await prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findUnique({
+      where: { id: saleId },
+      select: {
+        id: true,
+        number: true,
+        customerName: true,
+        progress: true,
+        customerId: true,
+        notes: true,
+        customer: { select: { phone: true } },
+        // B2.5 (R1/R7): relação REAL (nunca notes) → esta Sale é a sombra de uma encomenda?
+        orderRequest: { select: { id: true } },
+      },
+    });
+    if (!sale) throw new BusinessError("Venda não encontrada.");
 
-  // Tenta extrair telefone: prioridade pro customer.phone (vínculo direto);
-  // se não, parseia a linha "Telefone: ..." das notes (pedidos do site
-  // legados antes do Customer existir).
-  const phoneFromCustomer = sale.customer?.phone ?? null;
-  const phoneFromNotes = sale.notes
-    ?.split("\n")
-    .find((l) => l.toLowerCase().startsWith("telefone:"))
-    ?.replace(/[^0-9]/g, "");
-  const phone = phoneFromCustomer ?? phoneFromNotes ?? null;
-
-  if (phone && sale.progress !== input.progress) {
-    const tracking = process.env.PUBLIC_DOMAIN
-      ? `https://${process.env.PUBLIC_DOMAIN}/pedido/${saleId}`
-      : null;
-    const customer = sale.customerName ?? "cliente";
-    const eta =
-      input.estimateMinutes !== undefined && input.estimateMinutes !== null
-        ? ` (em até ~${input.estimateMinutes} min)`
-        : "";
-
-    let message: string | null = null;
-    let toggleField: Parameters<typeof sendText>[0]["toggleField"] = undefined;
-    let event: Parameters<typeof sendText>[0]["event"] = "ORDER_CONFIRMED";
-
-    if (input.progress === "CONFIRMADO") {
-      event = "ORDER_CONFIRMED";
-      toggleField = "whatsappNotifyConfirmed";
-      message = `Olá ${customer}! Seu pedido #${sale.number} na Casa Roxa foi *confirmado* ✅${eta}. Acompanhe em ${tracking ?? "(link no site)"}`;
-    } else if (input.progress === "PRONTO") {
-      event = "ORDER_READY";
-      toggleField = "whatsappNotifyReady";
-      message = `Pedido #${sale.number} *pronto* 🍗 ${customer}, pode buscar! ${tracking ?? ""}`;
-    } else if (input.progress === "SAIU_ENTREGA") {
-      event = "ORDER_ON_DELIVERY";
-      toggleField = "whatsappNotifyOnDelivery";
-      message = `Pedido #${sale.number} *saiu pra entrega* 🛵${eta}. ${customer}, acompanhe em ${tracking ?? "(link no site)"}`;
+    // Idempotência: já está no progresso destino → no-op (NÃO reenvia).
+    if (sale.progress === input.progress) {
+      return { updated: sale, didTransition: false, notify: null as DirectNotify | null };
     }
 
-    if (message && toggleField) {
-      // Fire-and-forget. Erros ficam no WhatsAppMessageLog.
-      sendText({
-        phone,
-        message,
-        event,
-        toggleField,
-        customerId: sale.customerId,
-        saleId,
-      }).catch((e) => console.error("[setSaleProgress] whatsapp:", e));
+    // DATA-010: claim atômico da transição a partir do progresso REAL lido. Só o vencedor
+    // (count===1) notifica → N chamadas concorrentes = 1 transição, ≤1 notificação. (Antes
+    // era um `sale.update` plano read→update, vulnerável a corrida.)
+    const claim = await tx.sale.updateMany({
+      where: { id: saleId, progress: sale.progress },
+      data: {
+        progress: input.progress,
+        progressUpdatedAt: new Date(),
+        ...(input.estimateMinutes !== undefined
+          ? { progressEstimateMinutes: input.estimateMinutes }
+          : {}),
+      },
+    });
+    if (claim.count === 0) {
+      // Outra operação avançou o progresso → idempotente/conflito, sem reenvio.
+      const current = await tx.sale.findUniqueOrThrow({ where: { id: saleId } });
+      return { updated: current, didTransition: false, notify: null as DirectNotify | null };
     }
+
+    // B2.5 / R1 — DEDUP DE "PRONTO", POLÍTICA POR EVENTO (estreitada em B2.5.1):
+    // Uma Sale vinculada a uma OrderRequest é ENCOMENDA. O "pronto" ao cliente da encomenda tem
+    // DONO ÚNICO: a OrderRequest (ORDER_REQUEST_READY, order-request.service) → a Sale vinculada
+    // NÃO emite "pronto" (elimina R1 em QUALQUER entrypoint: PDV/KDS/UI/AI). SÓ o READY é suprimido:
+    // CONFIRMED e ON_DELIVERY NÃO têm evento equivalente do lado OrderRequest (enum WhatsAppEvent só
+    // tem ORDER_REQUEST_RECEIVED/APPROVED/REJECTED/READY) → suprimi-los apagaria comunicação útil sem
+    // ser duplicidade. São PRESERVADOS como antes da B2.5 (R2/R7 seguem decisão de produto, não aqui).
+    const isEncomenda = sale.orderRequest != null;
+
+    const phoneFromCustomer = sale.customer?.phone ?? null;
+    const phoneFromNotes = sale.notes
+      ?.split("\n")
+      .find((l) => l.toLowerCase().startsWith("telefone:"))
+      ?.replace(/[^0-9]/g, "");
+    const phone = phoneFromCustomer ?? phoneFromNotes ?? null;
+
+    let notify: DirectNotify | null = null;
+    if (phone) {
+      const tracking = process.env.PUBLIC_DOMAIN
+        ? `https://${process.env.PUBLIC_DOMAIN}/pedido/${saleId}`
+        : null;
+      const customer = sale.customerName ?? "cliente";
+      const eta =
+        input.estimateMinutes !== undefined && input.estimateMinutes !== null
+          ? ` (em até ~${input.estimateMinutes} min)`
+          : "";
+
+      if (input.progress === "PRONTO") {
+        if (!isEncomenda) {
+          // Venda pura: "pronto" migrado para o outbox durável (SALE_READY), NA MESMA tx do claim.
+          // UNIQUE(SALE_READY, SALE, saleId) → retry/concorrência não duplica. Worker entrega depois.
+          await enqueueOutbound(tx, {
+            purpose: OUTBOUND_PURPOSE.SALE_READY,
+            aggregateType: "SALE",
+            aggregateId: saleId,
+            recipient: phone,
+            message: `Pedido #${sale.number} *pronto* 🍗 ${customer}, pode buscar! ${tracking ?? ""}`,
+          });
+        }
+        // Sale de encomenda → SUPRIMIDO (R1): o ORDER_REQUEST_READY da OrderRequest é o único "pronto".
+      } else if (input.progress === "CONFIRMADO") {
+        // UX-MSG-R6 / OUTBOX-GAP: CONFIRMADO/SAIU_ENTREGA seguem sendText direto (venda pura E encomenda,
+        // como antes da B2.5 — não são duplicidade; preservam customerId/saleId no log; migração ao
+        // outbox = fase posterior). Enviados FORA da tx (fire-and-forget), só pelo vencedor do claim.
+        notify = {
+          phone, customerId: sale.customerId,
+          event: "ORDER_CONFIRMED", toggleField: "whatsappNotifyConfirmed",
+          message: `Olá ${customer}! Seu pedido #${sale.number} na Casa Roxa foi *confirmado* ✅${eta}. Acompanhe em ${tracking ?? "(link no site)"}`,
+        };
+      } else if (input.progress === "SAIU_ENTREGA") {
+        notify = {
+          phone, customerId: sale.customerId,
+          event: "ORDER_ON_DELIVERY", toggleField: "whatsappNotifyOnDelivery",
+          message: `Pedido #${sale.number} *saiu pra entrega* 🛵${eta}. ${customer}, acompanhe em ${tracking ?? "(link no site)"}`,
+        };
+      }
+    }
+
+    const updated = await tx.sale.findUniqueOrThrow({ where: { id: saleId } });
+    return { updated, didTransition: true, notify };
+  });
+
+  // Envios diretos legados (venda pura, CONFIRMADO/SAIU_ENTREGA) — fora da tx, fire-and-forget.
+  if (result.notify) {
+    sendText({
+      phone: result.notify.phone,
+      message: result.notify.message,
+      event: result.notify.event,
+      toggleField: result.notify.toggleField,
+      customerId: result.notify.customerId,
+      saleId,
+    }).catch((e) => console.error("[setSaleProgress] whatsapp:", e));
   }
 
-  return updated;
+  return result.updated;
 }
 
 /**
