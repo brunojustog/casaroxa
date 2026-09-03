@@ -1631,6 +1631,10 @@ model Sale {
   occurredAt   DateTime   @default(now())
   source       SaleSource @default(LOJA)
   status       SaleStatus @default(ABERTA)
+  /// DATA/SALE-SUBMISSION-IDEMPOTENCY-01 — chave de idempotência da submissão pública que
+  /// cria Sale DIRETAMENTE (checkout imediato não-cozinha + pré-venda). NULL em Sale de admin/PDV
+  /// e nas Sales geradas por aprovação de OrderRequest (não é submissão pública). Mesmo claim atômico.
+  submissionId String?    @unique
   customerName String?
   notes        String?
   /// True apenas pra vendas iniciadas na tela /pdv. O caixa só reaproveita
@@ -1937,6 +1941,11 @@ model OrderRequest {
   status          OrderRequestStatus @default(PENDENTE)
   source          OrderRequestSource @default(SITE)
   rejectionReason String?
+  /// DATA/ORDERREQUEST-IDEMPOTENCY-01 — chave de idempotência da submissão pública
+  /// (UUID gerado 1x pela tentativa de checkout). UNIQUE parcial-por-NULL: histórico/admin
+  /// ficam NULL (múltiplos NULL coexistem no Postgres); o entrypoint público envia a chave.
+  /// Claim atômico: INSERT + P2002(submissionId) → lê o vencedor (replay), não SELECT-then-INSERT.
+  submissionId    String?            @unique
   adminNotes      String?
 
   // Aprovação

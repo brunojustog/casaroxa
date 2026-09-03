@@ -15,6 +15,7 @@ import {
   createPublicOrder,
   PublicOrderError,
 } from "@/server/services/public-order.service";
+import { SubmissionConflictError } from "@/server/services/submission-idempotency";
 import { attachCapabilityToSession, GUEST_SESSION_COOKIE, guestSessionCookieOptions } from "@/server/services/guest-session.service";
 
 export async function POST(request: Request) {
@@ -49,12 +50,15 @@ export async function POST(request: Request) {
 
     // CAPI: Purchase servidor→Meta, deduplicado com o Pixel do navegador
     // (página de sucesso dispara o mesmo event_id purchase-<saleId>).
-    sendMetaEvent({
-      eventName: "Purchase",
-      eventId: `purchase-${result.saleId}`,
-      value: result.total,
-      context: capiContextFromRequest(request),
-    });
+    // Replay (mesma submissionId) NÃO redispara (side-effect não duplica — ponto 21).
+    if (!result.replayed) {
+      sendMetaEvent({
+        eventName: "Purchase",
+        eventId: `purchase-${result.saleId}`,
+        value: result.total,
+        context: capiContextFromRequest(request),
+      });
+    }
 
     const res = NextResponse.json({
       ok: true,
@@ -70,6 +74,9 @@ export async function POST(request: Request) {
     if (guestSessionToken) res.cookies.set(GUEST_SESSION_COOKIE, guestSessionToken, guestSessionCookieOptions());
     return res;
   } catch (e) {
+    if (e instanceof SubmissionConflictError) {
+      return NextResponse.json({ ok: false, error: e.message }, { status: 409 });
+    }
     if (e instanceof PublicOrderError) {
       return NextResponse.json({ ok: false, error: e.message }, { status: 400 });
     }

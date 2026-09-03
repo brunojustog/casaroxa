@@ -41,6 +41,9 @@ export const publicOrderSchema = z
     /** Código de cupom (opcional). Validado server-side em public-order.service. */
     couponCode: optionalString(40),
     items: z.array(publicOrderItemSchema).min(1, "Carrinho vazio"),
+    /** DATA/SALE-SUBMISSION-IDEMPOTENCY-01 — chave de idempotência da tentativa de checkout
+     *  (UUID client-gen). Replays com a mesma chave retornam a mesma Sale (não duplicam). */
+    submissionId: z.string().min(1).max(64).optional(),
     /** Pré-venda: se carrinho for de evento, ID do evento + janela escolhida. */
     salesEventId: z.string().min(1).optional().nullable(),
     salesEventWindowId: z.string().min(1).optional().nullable(),

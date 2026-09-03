@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -124,6 +124,7 @@ export function EncomendaClient({
     setOpenCats((cur) => ({ ...cur, [c]: !(cur[c] ?? c === firstCat) }));
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const submissionRef = useRef<{ sig: string; key: string } | null>(null);
   const [requestedFor, setRequestedFor] = useState(defaultDate);
   const defaultPoint =
     pickupPoints.find((p) => p.slug === defaultPointSlug) ?? null;
@@ -215,6 +216,18 @@ export function EncomendaClient({
     if (!canSubmit || submitting) return;
     setError(null);
     setSubmitting(true);
+    // DATA/ORDERREQUEST-IDEMPOTENCY-01: chave da tentativa, estável para retries do mesmo payload.
+    const sig = JSON.stringify({
+      items: cartItems.map((c) => [c.item.kind, c.item.id, c.quantity]),
+      name: customerName, phone: customerPhone, requestedFor, mode: deliveryMode, ponto: pickupPointId,
+    });
+    if (!submissionRef.current || submissionRef.current.sig !== sig) {
+      submissionRef.current = {
+        sig,
+        key: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      };
+    }
+    const submissionId = submissionRef.current.key;
     try {
       const res = await fetch("/api/public/order-request", {
         method: "POST",
@@ -222,6 +235,7 @@ export function EncomendaClient({
         body: JSON.stringify({
           customerName,
           customerPhone,
+          submissionId,
           requestedFor,
           deliveryMode: isPonto ? "PICKUP" : deliveryMode,
           pickupPointId: isPonto ? pickupPointId : undefined,

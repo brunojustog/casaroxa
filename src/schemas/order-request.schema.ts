@@ -44,6 +44,9 @@ const baseSchema = z
     /** true = agendamento vindo do checkout do cardápio: valida a data contra
      *  os horários da cozinha (Settings.kitchenHours) em vez do leadTime de 48h. */
     kitchenScheduled: z.boolean().optional().default(false),
+    /** DATA/ORDERREQUEST-IDEMPOTENCY-01 — chave de idempotência da tentativa de checkout
+     *  (UUID client-gen). Replays com a mesma chave retornam a mesma OrderRequest (não duplicam). */
+    submissionId: z.string().min(1).max(64).optional(),
     supplyTripId: optionalString(60),
     /** Retirada em ponto parceiro (força deliveryMode PICKUP no servidor). */
     pickupPointId: optionalString(60),

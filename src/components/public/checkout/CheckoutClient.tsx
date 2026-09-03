@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -92,6 +92,7 @@ export function CheckoutClient({
   const { cart, count, total, hydrated, setQty, remove, clear } = useCart();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submissionRef = useRef<{ sig: string; key: string } | null>(null);
 
   // Agendamento: se o carrinho tem item que depende da cozinha e o
   // agendamento está ligado, o pedido vira encomenda com data/hora escolhida.
@@ -444,9 +445,29 @@ export function CheckoutClient({
     setConfirmOpen(true);
   }
 
+  // DATA/*-SUBMISSION-IDEMPOTENCY-01: chave da TENTATIVA de checkout. Estável para retries/double-click
+  // do MESMO payload; rotaciona quando o cliente muda materialmente (itens/contato/contexto/cupom).
+  // O servidor é a garantia (claim UNIQUE) — isto só transporta a intenção.
+  function nextSubmissionId(): string {
+    const sig = JSON.stringify({
+      items: cart.items.map((i) => [i.kind, i.id, i.quantity, (i.addons ?? []).map((a) => [a.addonId, a.quantity])]),
+      name: customerName, phone: customerPhone, mode: deliveryMode,
+      slot: needsKitchen ? scheduleSlot : null, coupon: couponApplied?.code ?? null,
+    });
+    if (!submissionRef.current || submissionRef.current.sig !== sig) {
+      const key =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      submissionRef.current = { sig, key };
+    }
+    return submissionRef.current.key;
+  }
+
   async function actuallySubmit() {
     setError(null);
     setSubmitting(true);
+    const submissionId = nextSubmissionId();
 
     // Caminho agendado: carrinho com item de cozinha → vira encomenda com a
     // data/hora escolhida (pipeline de OrderRequest, admin confirma). O
@@ -459,6 +480,7 @@ export function CheckoutClient({
           body: JSON.stringify({
             customerName,
             customerPhone,
+            submissionId,
             requestedFor: scheduleSlot,
             kind: "SEMANAL",
             kitchenScheduled: true,
@@ -511,6 +533,7 @@ export function CheckoutClient({
         body: JSON.stringify({
           customerName,
           customerPhone,
+          submissionId,
           deliveryMode,
           cep: deliveryMode === "DELIVERY" ? cep : undefined,
           address: deliveryMode === "DELIVERY" ? address : undefined,

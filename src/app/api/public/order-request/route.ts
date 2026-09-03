@@ -17,6 +17,7 @@ import {
 import { publicOrderRequestSchema } from "@/schemas/order-request.schema";
 import { createPublicOrderRequest } from "@/server/services/order-request.service";
 import { BusinessError } from "@/server/auth-helpers";
+import { SubmissionConflictError } from "@/server/services/submission-idempotency";
 import { sendPushToAllUsers } from "@/server/services/push.service";
 import { attachCapabilityToSession, GUEST_SESSION_COOKIE, guestSessionCookieOptions } from "@/server/services/guest-session.service";
 
@@ -53,26 +54,29 @@ export async function POST(request: Request) {
       guestSessionToken = (await attachCapabilityToSession(request, result.capabilityId)).sessionToken;
     }
 
-    // CAPI: Lead servidor→Meta, deduplicado com o Pixel (lead-<id>).
-    sendMetaEvent({
-      eventName: "Lead",
-      eventId: `lead-${result.id}`,
-      value: result.totalCents / 100,
-      context: capiContextFromRequest(request),
-    });
+    // Replay (mesma submissionId) NÃO redispara side-effects externos (CAPI/push) — ponto 21.
+    if (!result.replayed) {
+      // CAPI: Lead servidor→Meta, deduplicado com o Pixel (lead-<id>).
+      sendMetaEvent({
+        eventName: "Lead",
+        eventId: `lead-${result.id}`,
+        value: result.totalCents / 100,
+        context: capiContextFromRequest(request),
+      });
 
-    // Notifica admins (fire and forget)
-    sendPushToAllUsers({
-      title: `Nova encomenda ER-${result.number}`,
-      body: `${parsed.data.customerName} · ${new Intl.DateTimeFormat("pt-BR", {
-        day: "2-digit",
-        month: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(parsed.data.requestedFor)}`,
-      url: `/encomendas/${result.id}`,
-      tag: `order-request-${result.id}`,
-    }).catch((e) => console.error("[order-request] push falhou:", e));
+      // Notifica admins (fire and forget)
+      sendPushToAllUsers({
+        title: `Nova encomenda ER-${result.number}`,
+        body: `${parsed.data.customerName} · ${new Intl.DateTimeFormat("pt-BR", {
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(parsed.data.requestedFor)}`,
+        url: `/encomendas/${result.id}`,
+        tag: `order-request-${result.id}`,
+      }).catch((e) => console.error("[order-request] push falhou:", e));
+    }
 
     const res = NextResponse.json({
       ok: true,
@@ -82,6 +86,9 @@ export async function POST(request: Request) {
     if (guestSessionToken) res.cookies.set(GUEST_SESSION_COOKIE, guestSessionToken, guestSessionCookieOptions());
     return res;
   } catch (e) {
+    if (e instanceof SubmissionConflictError) {
+      return NextResponse.json({ ok: false, error: e.message }, { status: 409 });
+    }
     if (e instanceof BusinessError) {
       return NextResponse.json({ ok: false, error: e.message }, { status: 400 });
     }

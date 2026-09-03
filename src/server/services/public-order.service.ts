@@ -6,8 +6,9 @@
  * (telefone, modalidade, endereço, observações). Pedido entra em /vendas
  * pra Bruno conferir e concluir.
  */
-import { SaleSource, SaleStatus } from "@prisma/client";
+import { Prisma, SaleSource, SaleStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { isSubmissionConflict, SubmissionConflictError } from "./submission-idempotency";
 import { toDecimal, sumDecimal } from "@/lib/decimal";
 import { disponivelNoDia, nomeDosDias } from "@/lib/weekday";
 import { whatsappLink } from "@/lib/whatsapp";
@@ -29,6 +30,8 @@ export type PublicOrderResult = {
   trackingUrl: string | null;
   /** PAY-09.1: id da capability do dono (vinculada à sessão guest no route). */
   capabilityId: string | null;
+  /** DATA/SALE-SUBMISSION-IDEMPOTENCY-01: true = resultado de replay (não redisparar side-effects). */
+  replayed: boolean;
 };
 
 export async function createPublicOrder(
@@ -233,7 +236,10 @@ export async function createPublicOrder(
   const couponBase = grandTotal.toNumber();
   const subtotalNum = couponBase + deliveryFee;
   let capabilityId: string | null = null;
-  const sale = await prisma.$transaction(async (tx) => {
+  let replayed = false;
+  let sale!: { id: string; number: number; couponDiscount: Prisma.Decimal; couponCode: string | null };
+  try {
+    sale = await prisma.$transaction(async (tx) => {
     // Upsert do cliente pelo telefone — falha em telefone inválido
     // não impede o pedido (catch + customerId fica null).
     let customerId: string | null = null;
@@ -259,6 +265,7 @@ export async function createPublicOrder(
         customerName: input.customerName,
         customerId,
         notes,
+        submissionId: input.submissionId ?? null,
         salesEventId: input.salesEventId ?? null,
         salesEventWindowId: input.salesEventWindowId ?? null,
       },
@@ -356,7 +363,30 @@ export async function createPublicOrder(
         // pagamentos ainda não — Bruno coleta na confirmação
       },
     });
-  });
+    });
+  } catch (e) {
+    // DATA/SALE-SUBMISSION-IDEMPOTENCY-01: replay da MESMA tentativa (submissionId) → mesma Sale.
+    if (input.submissionId && isSubmissionConflict(e)) {
+      const winner = await prisma.sale.findUnique({
+        where: { submissionId: input.submissionId },
+        select: { id: true, number: true, couponDiscount: true, couponCode: true, totalRevenue: true, customerName: true },
+      });
+      if (!winner) throw e;
+      // Compara a intenção contra o objeto persistido (sem payloadHash — ponto 9).
+      const thisRevenueCents = Math.round(sumDecimal(totals.map((t) => t.totalPrice)).toNumber() * 100);
+      const sameIntent =
+        winner.customerName === input.customerName &&
+        Math.round(Number(winner.totalRevenue) * 100) === thisRevenueCents;
+      if (!sameIntent) throw new SubmissionConflictError();
+      // Reemite capability para a sessão do request atual (cliente nunca fica preso — ponto 17).
+      const cap = await issueCapability(prisma, "SALE", winner.id);
+      capabilityId = cap.id;
+      replayed = true;
+      sale = winner;
+    } else {
+      throw e;
+    }
+  }
 
   // 6. URL de rastreamento (visível no checkout/sucesso e na mensagem WhatsApp).
   const publicDomain = process.env.PUBLIC_DOMAIN;
@@ -366,12 +396,15 @@ export async function createPublicOrder(
 
   // Dispara push notifications pra todos os admins/operadores inscritos.
   // Não bloqueia a resposta — fire and forget; erros são engolidos no service.
-  sendPushToAllUsers({
-    title: `Novo pedido #${sale.number}`,
-    body: `${input.customerName} · ${(subtotalNum - Number(sale.couponDiscount)).toFixed(2).replace(".", ",")} — ${input.deliveryMode === "DELIVERY" ? "Delivery" : "Retirada"}`,
-    url: `/vendas/${sale.id}`,
-    tag: `sale-${sale.id}`,
-  }).catch((e) => console.error("[public-order] push falhou:", e));
+  // Replay (mesma submissionId) NÃO redispara o push (side-effect não duplica — ponto 21).
+  if (!replayed) {
+    sendPushToAllUsers({
+      title: `Novo pedido #${sale.number}`,
+      body: `${input.customerName} · ${(subtotalNum - Number(sale.couponDiscount)).toFixed(2).replace(".", ",")} — ${input.deliveryMode === "DELIVERY" ? "Delivery" : "Retirada"}`,
+      url: `/vendas/${sale.id}`,
+      tag: `sale-${sale.id}`,
+    }).catch((e) => console.error("[public-order] push falhou:", e));
+  }
 
   const couponDiscount = Number(sale.couponDiscount);
   const subtotal = subtotalNum;
@@ -414,6 +447,8 @@ export async function createPublicOrder(
     trackingUrl,
     // PAY-09.1: id da capability do dono — o route vincula à sessão guest + cookie.
     capabilityId,
+    // DATA/SALE-SUBMISSION-IDEMPOTENCY-01: true = replay (não redisparar side-effects na rota).
+    replayed,
   };
 }
 

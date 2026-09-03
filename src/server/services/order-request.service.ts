@@ -31,6 +31,7 @@ import { concludeSaleCore } from "./sales.service";
 import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.service";
 import { upsertCustomerFromCheckout } from "./customer.service";
 import { issueCapability } from "./capability.service";
+import { isSubmissionConflict, SubmissionConflictError } from "./submission-idempotency";
 import type {
   AdminOrderRequestData,
   ApproveOrderRequestData,
@@ -358,8 +359,13 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
     }
   }
 
+  const totalCents = Math.round(
+    items.reduce((acc, it) => acc + it.unitPriceCents * it.quantity, 0),
+  );
   let capabilityId: string | null = null;
-  const created = await prisma.$transaction(async (tx) => {
+  let created!: { id: string; number: number };
+  try {
+    created = await prisma.$transaction(async (tx) => {
     // Upsert do cliente — falha de telefone não bloqueia o pedido
     let customerId: string | null = null;
     try {
@@ -400,6 +406,7 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
         notes: input.notes,
         source: "SITE",
         status: "PENDENTE",
+        submissionId: input.submissionId ?? null,
         items: {
           create: items.map((it) => ({
             productId: it.productId,
@@ -415,9 +422,36 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
     const cap = await issueCapability(tx, "ORDER_REQUEST", or.id);
     capabilityId = cap.id;
     return or;
-  });
+    });
+  } catch (e) {
+    // DATA/ORDERREQUEST-IDEMPOTENCY-01: replay da MESMA tentativa (submissionId) → mesmo pedido.
+    if (input.submissionId && isSubmissionConflict(e)) {
+      const winner = await prisma.orderRequest.findUnique({
+        where: { submissionId: input.submissionId },
+        select: {
+          id: true, number: true, customerPhone: true, requestedFor: true,
+          items: { select: { quantity: true, unitPriceSnapshot: true } },
+        },
+      });
+      if (winner) {
+        const winnerCents = Math.round(
+          winner.items.reduce((a, it) => a + Math.round(Number(it.unitPriceSnapshot) * 100) * Number(it.quantity), 0),
+        );
+        // Compara a intenção contra o objeto persistido (sem payloadHash — ponto 9).
+        const sameIntent =
+          winner.customerPhone === input.customerPhone &&
+          winner.requestedFor.getTime() === requestedFor.getTime() &&
+          winnerCents === totalCents;
+        if (!sameIntent) throw new SubmissionConflictError();
+        // Reemite capability para a sessão do request atual (cliente nunca fica preso — ponto 17).
+        const cap = await issueCapability(prisma, "ORDER_REQUEST", winner.id);
+        return { id: winner.id, number: winner.number, totalCents, capabilityId: cap.id, replayed: true };
+      }
+    }
+    throw e;
+  }
 
-  // Confirmação automática ao cliente (fire and forget)
+  // Confirmação automática ao cliente (fire and forget) — só em criação nova (replay não reenvia).
   const businessName = await loadBusinessName();
   void notifyCustomer({
     phone: input.customerPhone,
@@ -441,10 +475,7 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
     ].join("\n"),
   });
 
-  const totalCents = Math.round(
-    items.reduce((acc, it) => acc + it.unitPriceCents * it.quantity, 0),
-  );
-  return { ...created, totalCents, capabilityId };
+  return { ...created, totalCents, capabilityId, replayed: false };
 }
 
 export async function createAdminOrderRequest(
