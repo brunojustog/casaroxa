@@ -51,6 +51,13 @@ export function ProductFilters() {
         ))}
       </Select>
 
+      <Input
+        defaultValue={params.get("subcategory") ?? ""}
+        placeholder="Subcategoria…"
+        className="w-44"
+        onChange={(e) => update("subcategory", e.currentTarget.value.trim())}
+      />
+
       <Select
         defaultValue={params.get("status") ?? ""}
         onChange={(e) => update("status", e.currentTarget.value)}

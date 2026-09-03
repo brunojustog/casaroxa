@@ -31,9 +31,7 @@ import type {
   ProductType,
 } from "@prisma/client";
 
-// E-A: CASA_CHURRASCO não é oferecida para cadastro (ativação em E-B); na edição de uma row já CC, a opção é mantida.
-const CATEGORIES = enumOptions(PRODUCT_CATEGORY_LABEL).filter((c) => c.value !== "CASA_CHURRASCO");
-const CC_OPTION = enumOptions(PRODUCT_CATEGORY_LABEL).find((c) => c.value === "CASA_CHURRASCO");
+const CATEGORIES = enumOptions(PRODUCT_CATEGORY_LABEL);
 const TYPES = enumOptions(PRODUCT_TYPE_LABEL);
 const STATUSES = enumOptions(PRODUCT_STATUS_LABEL);
 
@@ -43,6 +41,7 @@ type FormShape = {
   name: string;
   category: ProductCategory;
   type: ProductType;
+  subcategory: string;
   portionLabel: string;
   salePrice: number | string;
   /** percent input, 0..100 — schema converte para fração */
@@ -77,6 +76,7 @@ export type ProductFormDefaults = Partial<{
   name: string;
   category: ProductCategory;
   type: ProductType;
+  subcategory: string | null;
   portionLabel: string | null;
   salePrice: number | null;
   /** Já em fração (0..1). O form converte para percent na exibição. */
@@ -104,6 +104,7 @@ const EMPTY: FormShape = {
   name: "",
   category: "FRANGO",
   type: "SIMPLES",
+  subcategory: "",
   portionLabel: "",
   salePrice: "",
   targetCmv: "",
@@ -131,6 +132,7 @@ function toFormShape(d: ProductFormDefaults | undefined): FormShape {
     name: d?.name ?? EMPTY.name,
     category: d?.category ?? EMPTY.category,
     type: d?.type ?? EMPTY.type,
+    subcategory: d?.subcategory ?? "",
     portionLabel: d?.portionLabel ?? "",
     salePrice: d?.salePrice ?? "",
     targetCmv: d?.targetCmv != null ? Number((d.targetCmv * 100).toFixed(2)) : "",
@@ -156,9 +158,12 @@ function toFormShape(d: ProductFormDefaults | undefined): FormShape {
 
 export function ProductForm({
   mode,
+  subcategoryOptions = [],
   defaultValues,
 }: {
   mode: Mode;
+  /** Fase E — subcategorias existentes para reuso (datalist). */
+  subcategoryOptions?: string[];
   defaultValues?: ProductFormDefaults;
 }) {
   const router = useRouter();
@@ -212,12 +217,20 @@ export function ProductForm({
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Field label="Categoria" htmlFor="category" required error={errors.category?.message}>
           <Select id="category" {...form.register("category")}>
-            {[...CATEGORIES, ...(defaultValues?.category === "CASA_CHURRASCO" && CC_OPTION ? [CC_OPTION] : [])].map((c) => (
+            {CATEGORIES.map((c) => (
               <option key={c.value} value={c.value}>
                 {c.label}
               </option>
             ))}
           </Select>
+        </Field>
+        <Field label="Subcategoria" htmlFor="subcategory" error={errors.subcategory?.message}>
+          <Input id="subcategory" list="subcategory-options" {...form.register("subcategory")} placeholder="Ex.: Queijos, Panelas de Ferro (opcional)" />
+          <datalist id="subcategory-options">
+            {subcategoryOptions.map((o) => (
+              <option key={o} value={o} />
+            ))}
+          </datalist>
         </Field>
         <Field label="Tipo" htmlFor="type" required error={errors.type?.message}>
           <Select id="type" {...form.register("type")}>

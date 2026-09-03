@@ -14,9 +14,11 @@ import {
   EmptyState,
 } from "@/components/ui/table";
 import { ProductForm } from "@/components/products/ProductForm";
+import { ProductCategory } from "@prisma/client";
 import { ProductStatusBadge } from "@/components/products/ProductStatusBadge";
 import {
   getProductById,
+  listProductSubcategories,
   getProductPriceHistory,
 } from "@/server/services/product.service";
 import {
@@ -36,9 +38,10 @@ export default async function EditarProdutoPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [product, priceHistory] = await Promise.all([
+  const [product, priceHistory, subcategoryOptions] = await Promise.all([
     getProductById(id),
     getProductPriceHistory(id),
+    listProductSubcategories(),
   ]);
 
   if (!product) notFound();
@@ -113,9 +116,11 @@ export default async function EditarProdutoPage({
             <CardContent>
               <ProductForm
                 mode={{ type: "edit", id: product.id }}
+                subcategoryOptions={subcategoryOptions}
                 defaultValues={{
                   name: product.name,
                   category: product.category,
+                  subcategory: product.subcategory,
                   type: product.type,
                   portionLabel: product.portionLabel,
                   salePrice: product.salePrice ? Number(product.salePrice) : null,

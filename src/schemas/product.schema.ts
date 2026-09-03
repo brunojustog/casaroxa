@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ProductCategory, ProductStatus, ProductType } from "@prisma/client";
+import { normalizeSubcategory } from "@/domain/catalog-taxonomy";
 
 // Todos os "opcionais" aceitam null ALÉM de undefined (.nullish) — o form
 // pode mandar null em campo limpo e o zod não pode explodir com
@@ -53,14 +54,17 @@ const galleryField = z
 
 export const productFormSchema = z.object({
   name: z.string().trim().min(1, "Nome é obrigatório").max(120),
-  category: z
-    .nativeEnum(ProductCategory, { errorMap: () => ({ message: "Categoria inválida" }) })
-    // E-A (foundation): CASA_CHURRASCO existe no schema para LEITURA, mas não é gravável nesta release.
-    // Ativação comercial (E-B) remove esta linha. Sem env/flag: composição do port.
-    .refine((c) => c !== "CASA_CHURRASCO", { message: "A categoria Casa & Churrasco ainda não está ativada para cadastro." }),
+  // E-B (doc 110): Casa & Churrasco ativada — o guard de ativação (E.1/E-A) foi removido; o enum segue validado aqui.
+  category: z.nativeEnum(ProductCategory, { errorMap: () => ({ message: "Categoria inválida" }) }),
   type: z.nativeEnum(ProductType, {
     errorMap: () => ({ message: "Tipo inválido" }),
   }),
+  /** E-B — subcategoria comercial: trim + espaços internos colapsados, vazio → null, máx. 60 (política doc 110). */
+  subcategory: z
+    .string()
+    .nullish()
+    .transform((v) => normalizeSubcategory(v))
+    .refine((v) => v === null || v.length <= 60, { message: "Subcategoria: máximo 60 caracteres" }),
   portionLabel: optionalString(60),
   salePrice: optionalPositive,
   targetCmv: optionalPercent,
@@ -152,6 +156,8 @@ export type ProductFormData = z.output<typeof productFormSchema>;
 export const productListFiltersSchema = z.object({
   search: z.string().trim().optional(),
   category: z.nativeEnum(ProductCategory).optional(),
+  /** Fase E — filtro por subcategoria (match exato, trim). */
+  subcategory: z.string().trim().max(60).optional(),
   status: z.nativeEnum(ProductStatus).optional(),
   active: z.enum(["all", "active", "inactive"]).optional().default("active"),
 });

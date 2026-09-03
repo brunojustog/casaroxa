@@ -1,3 +1,4 @@
+import { canonicalSubcategory, distinctSubcategories } from "@/domain/catalog-taxonomy";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { toDecimal } from "@/lib/decimal";
@@ -17,6 +18,7 @@ export async function listProducts(filters: ProductListFilters) {
   else if (filters.active === "inactive") where.active = false;
 
   if (filters.category) where.category = filters.category;
+  if (filters.subcategory) where.subcategory = filters.subcategory;
   if (filters.status) where.status = filters.status;
 
   if (filters.search && filters.search.trim().length > 0) {
@@ -39,6 +41,28 @@ export async function listProducts(filters: ProductListFilters) {
 }
 
 export type ProductListItem = Awaited<ReturnType<typeof listProducts>>[number];
+
+/** Fase E (ponto 10) — subcategorias já usadas (distintas, não-nulas), para reuso no cadastro
+ *  via datalist e evitar variantes acidentais ("Queijo" / "queijos" / "QUEIJOS"). */
+export async function listProductSubcategories(): Promise<string[]> {
+  const rows = await prisma.product.findMany({
+    where: { subcategory: { not: null } },
+    select: { subcategory: true },
+    distinct: ["subcategory"],
+    orderBy: { subcategory: "asc" },
+  });
+  // E-B: uma grafia por subcategoria (chave case-insensitive; primeira grafia vence), ordenada pt-BR.
+  return distinctSubcategories(rows.map((r) => r.subcategory));
+}
+
+/**
+ * E-B (doc 110 §normalização): ao gravar, reutiliza a grafia já cadastrada com a mesma chave ("carvão" → "Carvão").
+ * Não é fuzzy: só case/espaços. Sem tabela de subcategorias.
+ */
+async function canonicalizeSubcategoryForWrite(raw: string | null | undefined): Promise<string | null> {
+  if (raw == null || raw.trim().length === 0) return null;
+  return canonicalSubcategory(raw, await listProductSubcategories());
+}
 
 // ---------- Get/detail ----------
 
@@ -118,6 +142,7 @@ export async function createProduct(input: ProductFormData) {
       slug: await uniqueProductSlug(input.name),
       category: input.category,
       type: input.type,
+      subcategory: await canonicalizeSubcategoryForWrite(input.subcategory),
       portionLabel: input.portionLabel,
       salePrice: input.salePrice ?? null,
       targetCmv: input.targetCmv ?? null,
@@ -199,6 +224,7 @@ export async function updateProduct(id: string, input: ProductFormData) {
         name: input.name,
         category: input.category,
         type: input.type,
+        subcategory: await canonicalizeSubcategoryForWrite(input.subcategory),
         portionLabel: input.portionLabel,
         salePrice: input.salePrice ?? null,
         targetCmv: input.targetCmv ?? null,

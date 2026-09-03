@@ -91,6 +91,7 @@ export async function getPublicMenuItem(
         imageUrl: true,
         portionLabel: true,
         category: true,
+        subcategory: true,
         status: true,
         ingredientsPublic: true,
         gallery: true,
@@ -127,6 +128,7 @@ export async function getPublicMenuItem(
       imageUrl: p.imageUrl,
       portionLabel: p.portionLabel,
       category: p.category,
+      subcategory: p.subcategory,
       ingredientsPublic: derived,
       gallery: parseGallery(p.gallery),
       youtubeUrl: p.youtubeUrl,
@@ -187,6 +189,7 @@ export async function getPublicMenuItem(
     imageUrl: c.imageUrl,
     portionLabel: null,
     category: c.category,
+    subcategory: null,
     ingredientsPublic: derived,
     gallery: parseGallery(c.gallery),
     youtubeUrl: c.youtubeUrl,
@@ -216,6 +219,8 @@ export type PublicMenuItem = {
   imageUrl: string | null;
   portionLabel: string | null;
   category: ProductCategory;
+  /** Subcategoria comercial (Fase E) — agrupa a vitrine dentro da família. null = "Outros". */
+  subcategory: string | null;
   ingredientsPublic: string | null;
   gallery: string[];
   youtubeUrl: string | null;
@@ -265,7 +270,7 @@ const CATEGORY_ORDER: Array<ProductCategory | "COMBOS"> = [
   "SUINOS",
   "ACOMPANHAMENTOS",
   "CONGELADOS",
-  "CASA_CHURRASCO", // E-A: read-compat — rows CASA_CHURRASCO (pós-E-B) aparecem no cardápio em vez de sumir
+  "CASA_CHURRASCO", // Fase E — família própria, e-commerce clássico no cardápio
   "EXTRAS",
   "BEBIDAS",
 ];
@@ -352,6 +357,7 @@ export async function getPublicMenu(): Promise<PublicMenuCategory[]> {
         imageUrl: true,
         portionLabel: true,
         category: true,
+        subcategory: true,
         status: true,
         ingredientsPublic: true,
         gallery: true,
@@ -398,6 +404,7 @@ export async function getPublicMenu(): Promise<PublicMenuCategory[]> {
     imageUrl: p.imageUrl,
     portionLabel: p.portionLabel,
     category: p.category,
+    subcategory: p.subcategory,
     ingredientsPublic: p.ingredientsPublic,
     gallery: parseGallery(p.gallery),
     youtubeUrl: p.youtubeUrl,
@@ -419,6 +426,7 @@ export async function getPublicMenu(): Promise<PublicMenuCategory[]> {
     imageUrl: c.imageUrl,
     portionLabel: null,
     category: c.category,
+    subcategory: null,
     ingredientsPublic: c.ingredientsPublic,
     gallery: parseGallery(c.gallery),
     youtubeUrl: c.youtubeUrl,
@@ -487,6 +495,7 @@ export async function getEmporioMenu(): Promise<PublicMenuItem[]> {
       imageUrl: true,
       portionLabel: true,
       category: true,
+      subcategory: true,
       status: true,
       ingredientsPublic: true,
       gallery: true,
@@ -505,6 +514,7 @@ export async function getEmporioMenu(): Promise<PublicMenuItem[]> {
     imageUrl: p.imageUrl,
     portionLabel: p.portionLabel,
     category: p.category,
+    subcategory: p.subcategory,
     ingredientsPublic: p.ingredientsPublic,
     gallery: parseGallery(p.gallery),
     youtubeUrl: p.youtubeUrl,
@@ -662,3 +672,25 @@ export async function getKitchenScheduleForCheckout(): Promise<KitchenScheduleFo
     days: generateKitchenDays(config),
   };
 }
+
+// ---------------- Monte seu Combo (Fase D / doc 103) ----------------
+
+
+import { deriveCommerceContext, type PublicCommerceContext } from "@/domain/public-commerce";
+
+/**
+ * Contexto comercial para a Home contextual — READ-ONLY, 1 query bounded a Settings + derivação
+ * pura (`deriveCommerceContext`). Sem estado persistido novo. A Home é `force-dynamic` → sempre fresco.
+ */
+export async function getPublicCommerceContext(now: Date = new Date()): Promise<PublicCommerceContext> {
+  const s = await prisma.settings.findUnique({
+    where: { id: 1 },
+    select: {
+      cardapioClosed: true, cardapioClosedMessage: true,
+      kitchenScheduleEnabled: true, kitchenHours: true,
+      kitchenSlotStepMinutes: true, kitchenScheduleWeeksAhead: true, kitchenCutoffHours: true,
+    },
+  });
+  return deriveCommerceContext(s ?? {}, now);
+}
+export type { PublicCommerceContext };

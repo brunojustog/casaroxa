@@ -51,7 +51,6 @@ export const PRODUCT_CATEGORY_LABEL: Record<ProductCategory, string> = {
   BEBIDAS: "Bebidas",
   EMPORIO: "Empório",
   CONGELADOS: "Congelados",
-  /// E-A: valor estrutural presente (schema 57) para LEITURA; ativação comercial fica para E-B.
   CASA_CHURRASCO: "Casa & Churrasco",
 };
 

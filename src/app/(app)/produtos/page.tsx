@@ -37,6 +37,10 @@ export default async function ProdutosPage({
       typeof params.category === "string" && params.category.length > 0
         ? params.category
         : undefined,
+    subcategory:
+      typeof params.subcategory === "string" && params.subcategory.trim().length > 0
+        ? params.subcategory
+        : undefined,
     status:
       typeof params.status === "string" && params.status.length > 0
         ? params.status

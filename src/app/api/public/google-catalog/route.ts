@@ -15,6 +15,7 @@
  */
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { normalizeSubcategory, subcategoryKey } from "@/domain/catalog-taxonomy";
 
 const SITE = "https://casaroxa.com.br";
 const BRAND = "Casa Roxa Assados";
@@ -29,6 +30,7 @@ const PRODUCT_TYPE: Record<string, string> = {
   BEBIDAS: "Bebidas",
   EMPORIO: "Empório",
   CONGELADOS: "Congelados",
+  CASA_CHURRASCO: "Casa & Churrasco",
 };
 
 /** Categoria oficial do Google (taxonomia) por categoria interna. */
@@ -36,7 +38,29 @@ const GOOGLE_CATEGORY: Record<string, string> = {
   BEBIDAS: "Food, Beverages & Tobacco > Beverages",
   EMPORIO: "Food, Beverages & Tobacco > Food Items",
   CONGELADOS: "Food, Beverages & Tobacco > Food Items > Frozen Meals",
+  // E-B (doc 111 §9–§11): fallback genérico da família; a categoria Google precisa vem da SUBCATEGORIA (abaixo).
+  CASA_CHURRASCO: "Home & Garden > Kitchen & Dining",
 };
+/**
+ * Casa & Churrasco: categoria Google por SUBCATEGORIA (dado cadastrado, chave case-insensitive — nunca por nome).
+ * Paths copiados VERBATIM da taxonomia oficial (google.com/basepages/producttype/taxonomy.en-US.txt, 2021-09-21).
+ * Carvão NÃO é cookware.
+ */
+const GOOGLE_CATEGORY_BY_SUBCATEGORY: Record<string, string> = {
+  "carvão": "Home & Garden > Kitchen & Dining > Kitchen Appliance Accessories > Outdoor Grill Accessories > Charcoal Briquettes",
+  "panelas de ferro": "Home & Garden > Kitchen & Dining > Cookware & Bakeware",
+};
+function googleCategoryFor(category: string, subcategory: string | null): string {
+  const key = subcategoryKey(subcategory);
+  if (category === "CASA_CHURRASCO" && key && GOOGLE_CATEGORY_BY_SUBCATEGORY[key]) return GOOGLE_CATEGORY_BY_SUBCATEGORY[key];
+  return GOOGLE_CATEGORY[category] ?? GOOGLE_CATEGORY_DEFAULT;
+}
+/** product_type comercial hierárquico ("Casa & Churrasco > Carvão") quando há subcategoria; formato atual preservado sem ela. */
+function productTypeFor(category: string, subcategory: string | null): string {
+  const base = PRODUCT_TYPE[category] ?? "Outros";
+  const sub = normalizeSubcategory(subcategory);
+  return sub ? `${base} > ${sub}` : base;
+}
 const GOOGLE_CATEGORY_DEFAULT =
   "Food, Beverages & Tobacco > Food Items > Prepared Foods";
 
@@ -66,7 +90,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   // Só entram no feed do Google produtos que fazem sentido no Google Shopping:
-  // itens empacotados/transportáveis (empório + congelados). Comida quente
+  // itens empacotados/transportáveis (empório + congelados + casa & churrasco). Comida quente
   // preparada (assados, marmitas) e combos NÃO entram — o Merchant Center é
   // pra produto físico enviável, não pra prato de restaurante (esses aparecem
   // no Perfil da Empresa/Maps e no site).
@@ -76,7 +100,8 @@ export async function GET() {
       showInMenu: true,
       salePrice: { gt: 0 },
       imageUrl: { not: null },
-      category: { in: ["EMPORIO", "CONGELADOS"] },
+      // E-B (doc 110): Casa & Churrasco entra — produto físico enviável, mesmo contrato (imagem + preço + ativo + no menu).
+      category: { in: ["EMPORIO", "CONGELADOS", "CASA_CHURRASCO"] },
     },
     select: {
       id: true,
@@ -89,6 +114,7 @@ export async function GET() {
       imageUrl: true,
       status: true,
       category: true,
+      subcategory: true,
     },
     orderBy: { name: "asc" },
   });
@@ -112,9 +138,8 @@ export async function GET() {
         price: `${Number(p.salePrice ?? 0).toFixed(2)} BRL`,
         brand: BRAND,
         identifier_exists: "no",
-        google_product_category:
-          GOOGLE_CATEGORY[p.category] ?? GOOGLE_CATEGORY_DEFAULT,
-        product_type: PRODUCT_TYPE[p.category] ?? "Outros",
+        google_product_category: googleCategoryFor(p.category, p.subcategory),
+        product_type: productTypeFor(p.category, p.subcategory),
       }),
     );
   }

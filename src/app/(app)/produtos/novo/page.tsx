@@ -3,8 +3,11 @@ import { ChevronLeft } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { ProductForm } from "@/components/products/ProductForm";
+import { ProductCategory } from "@prisma/client";
+import { listProductSubcategories } from "@/server/services/product.service";
 
-export default function NovoProdutoPage() {
+export default async function NovoProdutoPage() {
+  const subcategoryOptions = await listProductSubcategories();
   return (
     <div className="space-y-5">
       <Link
@@ -22,7 +25,7 @@ export default function NovoProdutoPage() {
 
       <Card>
         <CardContent className="p-6">
-          <ProductForm mode={{ type: "create" }} />
+          <ProductForm mode={{ type: "create" }} subcategoryOptions={subcategoryOptions} />
         </CardContent>
       </Card>
     </div>

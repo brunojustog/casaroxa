@@ -93,22 +93,16 @@ describe("RC E-A · LEITURA de row CASA_CHURRASCO (futuro rollback target) — 5
   });
 });
 
-describe("RC E-A · WRITE PREVENTION (UI normal e request direto NÃO criam CASA_CHURRASCO)", () => {
+describe("RC E-B · WRITE ACTIVATION (o guard da E-A foi removido nesta release; enum segue validado server-side)", () => {
   const base = { name: "EA-tentativa", type: "SIMPLES", status: "ATIVO", active: true, showInMenu: true, requiresKitchen: false, salePrice: 20 };
-  it("server-side: productFormSchema recusa category=CASA_CHURRASCO (create/update/actions passam por aqui) com mensagem humana", () => {
-    const r = productFormSchema.safeParse({ ...base, category: "CASA_CHURRASCO" });
-    expect(r.success).toBe(false);
-    if (!r.success) expect(r.error.issues.some((i) => /Casa & Churrasco/.test(i.message))).toBe(true);
+  it("server-side: productFormSchema ACEITA category=CASA_CHURRASCO e recusa enum inválido", () => {
+    expect(productFormSchema.safeParse({ ...base, category: "CASA_CHURRASCO" }).success).toBe(true);
     expect(productFormSchema.safeParse({ ...base, category: "EMPORIO" }).success).toBe(true);
+    expect(productFormSchema.safeParse({ ...base, category: "NAO_EXISTE" }).success).toBe(false);
   });
-  it("edição de uma row já CASA_CHURRASCO (cenário pós-rollback) não é forçada a trocar de categoria: o schema recusa a gravação com CC, o dado permanece", async () => {
-    // A row existe (fixture). Uma tentativa de update com CC é recusada; a row continua CASA_CHURRASCO (não corrompe).
-    expect(productFormSchema.safeParse({ ...base, name: "EA-Carvão 4kg", category: "CASA_CHURRASCO" }).success).toBe(false);
-    expect((await prisma.product.findUnique({ where: { id: ccId }, select: { category: true } }))?.category).toBe("CASA_CHURRASCO");
-  });
-  it("nenhum caminho de subcategory write foi ativado (rows produtivas ficam NULL até E-B)", async () => {
-    // O único write de subcategory nesta release é a fixture deste teste (create direto via prisma).
-    const others = await prisma.product.count({ where: { subcategory: { not: null }, name: { not: { startsWith: "EA-" } } } });
-    expect(others).toBe(0);
+  it("subcategory: normalizada (trim/espaços), vazio → null, máx. 60", () => {
+    expect(productFormSchema.parse({ ...base, category: "CASA_CHURRASCO", subcategory: "  Carvão   Premium " }).subcategory).toBe("Carvão Premium");
+    expect(productFormSchema.parse({ ...base, category: "CASA_CHURRASCO", subcategory: "   " }).subcategory).toBeNull();
+    expect(productFormSchema.safeParse({ ...base, category: "CASA_CHURRASCO", subcategory: "x".repeat(61) }).success).toBe(false);
   });
 });

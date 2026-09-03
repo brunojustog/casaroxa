@@ -20,6 +20,7 @@
  */
 import * as XLSX from "xlsx";
 import { Prisma } from "@prisma/client";
+import { normalizeSubcategory } from "@/domain/catalog-taxonomy";
 import { prisma } from "@/lib/prisma";
 import { cascadeProductCostToCombos, recalculateRecipeAndCascade } from "@/server/services/recalculation.service";
 import type {
@@ -139,6 +140,14 @@ const PRODUCT_CATEGORY_MAP: Record<string, ProductCategory> = {
   bebida: "BEBIDAS", bebidas: "BEBIDAS",
 };
 
+// E-B (doc 110) — aliases humanos de Casa & Churrasco, sempre ativos.
+const CASA_CHURRASCO_ALIASES: Record<string, ProductCategory> = {
+  "casa & churrasco": "CASA_CHURRASCO", "casa e churrasco": "CASA_CHURRASCO", "casa churrasco": "CASA_CHURRASCO", "casa_churrasco": "CASA_CHURRASCO",
+};
+function productCategoryMap(): Record<string, ProductCategory> {
+  return { ...PRODUCT_CATEGORY_MAP, ...CASA_CHURRASCO_ALIASES };
+}
+
 const PRODUCT_TYPE_MAP: Record<string, ProductType> = {
   simples: "SIMPLES",
   acompanhamento: "ACOMPANHAMENTO",
@@ -218,6 +227,8 @@ type ParsedProduct = {
   name: string;
   category: ProductCategory;
   type: ProductType;
+  /** E-B: coluna "subcategoria" (opcional) — normalizada; ausente → null. */
+  subcategory: string | null;
   portionLabel: string | null;
   salePrice: number | null;
   targetCmv: number | null;
@@ -242,7 +253,7 @@ function parseProducts(rows: Record<string, unknown>[]): {
       return;
     }
     const category =
-      mapEnum(pick(raw, ["categoria", "category"]), PRODUCT_CATEGORY_MAP) ?? "FRANGO";
+      mapEnum(pick(raw, ["categoria", "category"]), productCategoryMap()) ?? "FRANGO";
     const type =
       mapEnum(pick(raw, ["tipo", "type"]), PRODUCT_TYPE_MAP) ?? "SIMPLES";
     const status =
@@ -252,6 +263,7 @@ function parseProducts(rows: Record<string, unknown>[]): {
       name,
       category,
       type,
+      subcategory: normalizeSubcategory(parseString(pick(raw, ["subcategoria", "subcategory", "sub_categoria", "sub-categoria"]))),
       portionLabel: parseString(pick(raw, ["porcao", "portion", "rendimento"])),
       salePrice: parseNumber(pick(raw, ["preco_venda", "precovenda", "preco", "valor"])),
       targetCmv: parsePercent(pick(raw, ["meta_cmv", "metacmv", "cmv_meta", "cmv"])),
@@ -330,7 +342,7 @@ function parseCombos(rows: Record<string, unknown>[]): {
       return;
     }
     const category =
-      mapEnum(pick(raw, ["categoria", "category"]), PRODUCT_CATEGORY_MAP) ?? "FRANGO";
+      mapEnum(pick(raw, ["categoria", "category"]), productCategoryMap()) ?? "FRANGO";
     out.push({
       name,
       category,
@@ -581,6 +593,7 @@ export async function importSpreadsheet(
           category: prod.category,
           type: prod.type,
           portionLabel: prod.portionLabel,
+          subcategory: prod.subcategory,
           salePrice: prod.salePrice,
           targetCmv: prod.targetCmv,
           description: prod.description,
@@ -592,6 +605,7 @@ export async function importSpreadsheet(
           category: prod.category,
           type: prod.type,
           portionLabel: prod.portionLabel,
+          subcategory: prod.subcategory,
           salePrice: prod.salePrice,
           targetCmv: prod.targetCmv,
           description: prod.description,
