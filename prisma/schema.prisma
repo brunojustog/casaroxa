@@ -54,6 +54,9 @@ enum ProductCategory {
   EMPORIO
   /// Congelados (salgados, tortas, lasanhas) — encomenda semanal como assados.
   CONGELADOS
+  /// Casa & Churrasco (Fase E) — itens físicos: panelas/ferro fundido, facas,
+  /// utensílios, acessórios de churrasco. Família comercial própria (não é comida).
+  CASA_CHURRASCO
 }
 
 enum ProductType {
@@ -517,6 +520,10 @@ model Product {
   /// Gerado do nome no cadastro; estável mesmo se o nome mudar (permalink).
   slug              String?         @unique
   category          ProductCategory
+  /// Subcategoria comercial dentro da família (Fase E) — texto livre normalizado
+  /// (trim; vazio→null), ex.: "Queijos", "Panelas de Ferro", "Salgados". Opcional
+  /// em todas as categorias; agrupa a vitrine de Congelados/Empório/Casa & Churrasco.
+  subcategory       String?
   type              ProductType     @default(SIMPLES)
   portionLabel      String?
   salePrice         Decimal?        @db.Decimal(12, 2)

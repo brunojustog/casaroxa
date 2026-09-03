@@ -53,9 +53,11 @@ const galleryField = z
 
 export const productFormSchema = z.object({
   name: z.string().trim().min(1, "Nome é obrigatório").max(120),
-  category: z.nativeEnum(ProductCategory, {
-    errorMap: () => ({ message: "Categoria inválida" }),
-  }),
+  category: z
+    .nativeEnum(ProductCategory, { errorMap: () => ({ message: "Categoria inválida" }) })
+    // E-A (foundation): CASA_CHURRASCO existe no schema para LEITURA, mas não é gravável nesta release.
+    // Ativação comercial (E-B) remove esta linha. Sem env/flag: composição do port.
+    .refine((c) => c !== "CASA_CHURRASCO", { message: "A categoria Casa & Churrasco ainda não está ativada para cadastro." }),
   type: z.nativeEnum(ProductType, {
     errorMap: () => ({ message: "Tipo inválido" }),
   }),

@@ -99,7 +99,7 @@ async function buildLiveContext(): Promise<string> {
     // Disponibilidade: revenda (ficha 1:1) usa saldo real; produção própria
     // (cozinha) considera "sob demanda".
     let disp = "";
-    if (item && (p.category === "EMPORIO" || p.category === "CONGELADOS" || p.category === "BEBIDAS")) {
+    if (item && (p.category === "EMPORIO" || p.category === "CONGELADOS" || p.category === "BEBIDAS" || p.category === "CASA_CHURRASCO")) {
       const saldo = balances.get(item.ingredientId) ?? 0;
       if (saldo <= 0.001) disp = " [ESGOTADO no momento]";
       else if (!byWeight && saldo <= 3) disp = ` [últimas ${Math.floor(saldo)} un]`;

@@ -265,6 +265,7 @@ const CATEGORY_ORDER: Array<ProductCategory | "COMBOS"> = [
   "SUINOS",
   "ACOMPANHAMENTOS",
   "CONGELADOS",
+  "CASA_CHURRASCO", // E-A: read-compat — rows CASA_CHURRASCO (pós-E-B) aparecem no cardápio em vez de sumir
   "EXTRAS",
   "BEBIDAS",
 ];

@@ -27,7 +27,8 @@ type CategoryKey =
   | "CONGELADOS"
   | "EXTRAS"
   | "BEBIDAS"
-  | "EMPORIO"; // não aparece aqui (fluxo próprio), mas o tipo cobre o enum
+  | "EMPORIO" // não aparece aqui (fluxo próprio), mas o tipo cobre o enum
+  | "CASA_CHURRASCO"; // E-A: read-compat (schema 57)
 
 type CatalogItem = {
   kind: "PRODUTO" | "COMBO";
@@ -60,6 +61,7 @@ const CATEGORY_LABEL: Record<CategoryKey, string> = {
   EXTRAS: "Extras",
   BEBIDAS: "Bebidas",
   EMPORIO: "Empório",
+  CASA_CHURRASCO: "Casa & Churrasco",
 };
 
 const fmt = (cents: number) =>

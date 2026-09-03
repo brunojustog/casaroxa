@@ -31,7 +31,9 @@ import type {
   ProductType,
 } from "@prisma/client";
 
-const CATEGORIES = enumOptions(PRODUCT_CATEGORY_LABEL);
+// E-A: CASA_CHURRASCO não é oferecida para cadastro (ativação em E-B); na edição de uma row já CC, a opção é mantida.
+const CATEGORIES = enumOptions(PRODUCT_CATEGORY_LABEL).filter((c) => c.value !== "CASA_CHURRASCO");
+const CC_OPTION = enumOptions(PRODUCT_CATEGORY_LABEL).find((c) => c.value === "CASA_CHURRASCO");
 const TYPES = enumOptions(PRODUCT_TYPE_LABEL);
 const STATUSES = enumOptions(PRODUCT_STATUS_LABEL);
 
@@ -210,7 +212,7 @@ export function ProductForm({
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Field label="Categoria" htmlFor="category" required error={errors.category?.message}>
           <Select id="category" {...form.register("category")}>
-            {CATEGORIES.map((c) => (
+            {[...CATEGORIES, ...(defaultValues?.category === "CASA_CHURRASCO" && CC_OPTION ? [CC_OPTION] : [])].map((c) => (
               <option key={c.value} value={c.value}>
                 {c.label}
               </option>
