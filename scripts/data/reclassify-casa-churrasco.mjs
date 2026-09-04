@@ -59,7 +59,12 @@ export function classifyRows(map, rows) {
  * Aplica a ativação. Retorna { changed, alreadyDesired, conflicts, missing }. Lança (rollback) se qualquer UPDATE não afetar
  * exatamente 1 row. `prisma` pode ser um client normal; a transação é interna.
  */
-export async function activate(prisma, { apply, log = console.log } = {}) {
+/**
+ * @param {import("@prisma/client").PrismaClient} prisma
+ * @param {{ apply?: boolean, log?: (...args: any[]) => void }} [opts]
+ */
+export async function activate(prisma, opts = {}) {
+  const { apply, log = console.log } = opts;
   const rows = await prisma.product.findMany({
     where: { id: { in: CASA_CHURRASCO_MAP.map((m) => m.id) } },
     select: { id: true, name: true, category: true, subcategory: true },

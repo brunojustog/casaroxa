@@ -19,6 +19,7 @@ import {
   listActiveProductsForSale,
 } from "@/server/services/sales.service";
 import { getSettings } from "@/server/services/settings.service";
+import { getOnlinePaymentBySaleId } from "@/server/services/payment.service";
 import { SALE_STATUS_LABEL } from "@/lib/enums";
 import { formatBRL, formatDateTime } from "@/lib/format";
 
@@ -41,13 +42,17 @@ export default async function VendaPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [sale, products, combos, settings] = await Promise.all([
+  const [sale, products, combos, settings, onlinePayment] = await Promise.all([
     getSaleById(id),
     listActiveProductsForSale(),
     listActiveCombosForSale(),
     getSettings(),
+    getOnlinePaymentBySaleId(id),
   ]);
   if (!sale) notFound();
+  // PAY-10 (doc 114): exceção de reconciliação derivada — pagamento online recebido em venda cancelada (nunca só no banco).
+  const paymentReceived = onlinePayment != null && (onlinePayment.status === "RECEIVED" || onlinePayment.status === "CONFIRMED");
+  const lateAfterCancel = paymentReceived && sale.status === SaleStatus.CANCELADA;
 
   const readOnly = sale.status !== SaleStatus.ABERTA;
   const tone = statusTone(sale.status);
@@ -139,6 +144,23 @@ export default async function VendaPage({
         }
       />
 
+      {lateAfterCancel && onlinePayment && (
+        <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900">
+          <p className="font-semibold">⚠ Pagamento online recebido em venda cancelada — requer reconciliação (PAY-10).</p>
+          <p className="mt-1">
+            {formatBRL(Number(onlinePayment.value))} via {onlinePayment.billingType}
+            {onlinePayment.paidAt ? ` recebido em ${formatDateTime(onlinePayment.paidAt)}` : ""}
+            {sale.cancelledAt ? ` · venda cancelada em ${formatDateTime(sale.cancelledAt)}` : ""}. A venda permanece cancelada: estoque,
+            fidelidade e pedido NÃO foram acionados. Estorno ou reativação é decisão administrativa (não automática).
+          </p>
+        </div>
+      )}
+      {onlinePayment && !lateAfterCancel && (
+        <p className="text-xs text-slate-500">
+          Pagamento online: {onlinePayment.status} · {formatBRL(Number(onlinePayment.value))} via {onlinePayment.billingType}
+          {onlinePayment.paidAt ? ` · recebido em ${formatDateTime(onlinePayment.paidAt)}` : ""}
+        </p>
+      )}
       <SaleStatusBar
         saleId={sale.id}
         status={sale.status}

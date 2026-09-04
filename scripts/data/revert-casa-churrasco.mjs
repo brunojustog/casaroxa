@@ -27,7 +27,12 @@ export function classifyForRevert(map, rows) {
   });
 }
 
-export async function revert(prisma, { apply, log = console.log } = {}) {
+/**
+ * @param {import("@prisma/client").PrismaClient} prisma
+ * @param {{ apply?: boolean, log?: (...args: any[]) => void }} [opts]
+ */
+export async function revert(prisma, opts = {}) {
+  const { apply, log = console.log } = opts;
   const rows = await prisma.product.findMany({ where: { id: { in: CASA_CHURRASCO_MAP.map((m) => m.id) } }, select: { id: true, name: true, category: true, subcategory: true } });
   const cls = classifyForRevert(CASA_CHURRASCO_MAP, rows);
   const toRevert = cls.filter((c) => c.status === "original");

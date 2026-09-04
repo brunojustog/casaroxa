@@ -77,6 +77,8 @@ export function PaymentClient({ subject }: { subject: Subject }) {
     null,
   );
   const [paid, setPaid] = useState(false);
+  // PAY-10 (doc 114): pagamento recebido para pedido já cancelado — NUNCA renderizar "pagamento confirmado / preparando".
+  const [lateAfterCancel, setLateAfterCancel] = useState(false);
   const [confirmedPaymentId, setConfirmedPaymentId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -148,7 +150,7 @@ export function PaymentClient({ subject }: { subject: Subject }) {
   }, [method, initiate]);
 
   useEffect(() => {
-    if (paid || !data) return;
+    if (paid || lateAfterCancel || !data) return;
     pollTimer.current = setInterval(async () => {
       try {
         const res = await fetch(
@@ -157,12 +159,13 @@ export function PaymentClient({ subject }: { subject: Subject }) {
         );
         const json = (await res.json()) as StatusResponse;
         if (!json.ok) return;
-        if (
-          json.status === "RECEIVED" ||
-          json.status === "CONFIRMED" ||
-          json.saleStatus === "CONCLUIDA" ||
-          json.raffleConfirmed === true
-        ) {
+        const received = json.status === "RECEIVED" || json.status === "CONFIRMED";
+        if (received && json.saleStatus === "CANCELADA") {
+          // PAY-10: o dinheiro chegou, mas o pedido foi cancelado antes — a UI não pode derivar "pedido ativo" só do payment.
+          setLateAfterCancel(true);
+          return;
+        }
+        if (received || json.saleStatus === "CONCLUIDA" || json.raffleConfirmed === true) {
           setPaid(true);
           if (data?.paymentId) setConfirmedPaymentId(data.paymentId);
         }
@@ -173,7 +176,7 @@ export function PaymentClient({ subject }: { subject: Subject }) {
     return () => {
       if (pollTimer.current) clearInterval(pollTimer.current);
     };
-  }, [data, paid]);
+  }, [data, paid, lateAfterCancel]);
 
   const copyPix = useCallback(async () => {
     if (!data?.pixPayload) return;
@@ -185,6 +188,20 @@ export function PaymentClient({ subject }: { subject: Subject }) {
       /* */
     }
   }, [data]);
+
+  if (lateAfterCancel) {
+    return (
+      <div className="space-y-5">
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-center">
+          <h2 className="font-serif text-2xl font-bold text-amber-900">Pagamento recebido, mas este pedido foi cancelado</h2>
+          <p className="mt-2 text-sm text-amber-800">
+            O pagamento chegou depois do cancelamento, então o pedido <strong>não</strong> está em preparo. Nossa equipe vai entrar em
+            contato pelo WhatsApp para resolver (estorno ou novo pedido).
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (paid) {
     if (subject.kind === "raffle") {

@@ -37,6 +37,7 @@ import {
   type AsaasCreditCardHolderInfo,
 } from "./asaas.service";
 import { sendText } from "./whatsapp.service";
+import { sendPushToAllUsers } from "./push.service";
 import {
   confirmRaffleEntriesFromPayment,
   releasePendingRaffleEntries,
@@ -813,7 +814,7 @@ export async function handlePaymentWebhook(payload: {
         sale: { include: { customer: true } },
         raffleEntries: { select: { id: true, confirmed: true } },
         orderRequest: {
-          select: { id: true, number: true, customerName: true, customerPhone: true },
+          select: { id: true, number: true, status: true, customerName: true, customerPhone: true },
         },
       },
     });
@@ -859,8 +860,17 @@ export async function handlePaymentWebhook(payload: {
     // fidelidade + totais). closedById = null (não há operador). Idempotente.
     // OPS/EXT-02: a notificação de resgate (LOYALTY_REDEEM) é enfileirada dentro de
     // concludeSaleCore (mesma tx) — não precisamos mais capturar o loyalty aqui.
+    // PAY-10 (doc 114): o FATO financeiro (RECEIVED) já foi registrado acima, sempre. A transição de NEGÓCIO da Sale
+    // só acontece pela claim atômica de concludeSaleCore (status ABERTA). Se a venda foi cancelada (ou concluída) antes,
+    // `concluded === false` — e é ESSE resultado (não uma pré-leitura) que decide os efeitos pós-tx: sem mensagem de
+    // sucesso ao cliente, sem estoque/loyalty, e exceção de reconciliação visível ao administrativo. O webhook nunca
+    // ressuscita/conclui uma venda cancelada; isso exige decisão administrativa explícita (F1).
+    let saleConcludedNow = false;
+    let saleStatusAfter: string | null = null;
     if (isReceivedNow && local.sale) {
-      await concludeSaleCore(tx, local.sale.id, {});
+      const res = await concludeSaleCore(tx, local.sale.id, {});
+      saleConcludedNow = res.concluded;
+      saleStatusAfter = res.closed.status;
     } else if (isReceivedNow && local.orderRequest) {
       await tx.orderRequest.update({
         where: { id: local.orderRequest.id },
@@ -873,16 +883,30 @@ export async function handlePaymentWebhook(payload: {
       isReceivedNow,
       isExpiredNow,
       local,
+      saleConcludedNow,
+      saleStatusAfter,
     };
   });
 
   if (!outcome.processed) return outcome;
 
   // ---- I/O externo e efeitos não-transacionais, FORA da transação ----
-  const { local, isReceivedNow, isExpiredNow } = outcome;
+  const { local, isReceivedNow, isExpiredNow, saleConcludedNow, saleStatusAfter } = outcome;
   if (isReceivedNow) {
-    if (local.sale) {
-      // PAYMENT_RECEIVED — responsabilidade do fluxo de pagamento.
+    if (local.sale && !saleConcludedNow) {
+      // PAY-10: pagamento chegou para uma venda que NÃO estava ABERTA (cancelada antes, ou já concluída por outra via).
+      // Fato financeiro preservado (RECEIVED/paidAt/lastEventRaw); Sale intocada; ZERO sucesso ao cliente; exceção
+      // derivável = OnlinePayment ∈ {RECEIVED, CONFIRMED} ∧ Sale.status ≠ CONCLUIDA-por-este-evento. Sem refund automático.
+      console.warn(
+        `[PAY-10] pagamento ${local.asaasPaymentId} RECEIVED para venda #${local.sale.number} em status ${saleStatusAfter} — requer reconciliação administrativa (sem efeitos operacionais).`,
+      );
+      sendPushToAllUsers({
+        title: "Pagamento recebido em venda não concluída",
+        body: `Venda #${local.sale.number} está ${saleStatusAfter} e um pagamento online chegou depois. Requer reconciliação (estorno ou decisão administrativa).`,
+        url: `/vendas/${local.sale.id}`,
+      }).catch((e) => console.error("[payment-webhook] push admin PAY-10:", e));
+    } else if (local.sale) {
+      // PAYMENT_RECEIVED — responsabilidade do fluxo de pagamento (só quando ESTE evento concluiu a venda).
       if (local.sale.customer?.phone) {
         sendText({
           phone: local.sale.customer.phone,
@@ -897,6 +921,19 @@ export async function handlePaymentWebhook(payload: {
       // `concludeSaleCore` (na tx da conclusão) — não mais enviada aqui.
     } else if (local.raffleId && local.raffleEntries.length > 0) {
       await confirmRaffleEntriesFromPayment(local.id);
+    } else if (
+      local.orderRequest &&
+      (local.orderRequest.status === "CANCELADA" || local.orderRequest.status === "RECUSADA")
+    ) {
+      // PAY-10 (sinal): encomenda já cancelada/recusada — depositPaidAt registrado (fato), sem "Sinal recebido" ao cliente.
+      console.warn(
+        `[PAY-10] sinal ${local.asaasPaymentId} RECEIVED para encomenda ER-${local.orderRequest.number} em status ${local.orderRequest.status} — requer reconciliação administrativa.`,
+      );
+      sendPushToAllUsers({
+        title: "Sinal recebido em encomenda cancelada/recusada",
+        body: `Encomenda ER-${local.orderRequest.number} está ${local.orderRequest.status} e o sinal chegou depois. Requer reconciliação.`,
+        url: `/encomendas/${local.orderRequest.id}`,
+      }).catch((e) => console.error("[payment-webhook] push admin PAY-10 (sinal):", e));
     } else if (local.orderRequest) {
       sendText({
         phone: local.orderRequest.customerPhone,

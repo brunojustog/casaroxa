@@ -165,7 +165,7 @@ describe("DATA-013 — cleanup × pagamento tardio (pós-fix: estado perigoso n�
     expect(await reservedQty(eventId, p.productId)).toBe(0);
   });
 
-  it("(PAY-10 characterization) Sale CANCELADA por OUTROS meios + PIX tardio → webhook ainda marca RECEIVED + msg (latente, não corrigido)", async () => {
+  it("(PAY-10 — corrigido em F0.5, doc 114) Sale CANCELADA por OUTROS meios + PIX tardio → webhook marca RECEIVED (fato) mas NÃO envia sucesso ao cliente", async () => {
     // NÃO passa pelo cleanup (que agora pula pagamento pendente). Simula uma Sale
     // cancelada por outra via e um PAID tardio: documenta o gap GENÉRICO do webhook
     // (PAY-10), separado de DATA-013.
@@ -179,7 +179,7 @@ describe("DATA-013 — cleanup × pagamento tardio (pós-fix: estado perigoso n�
     const sale = await prisma.sale.findUniqueOrThrow({ where: { id: saleId }, select: { status: true } });
     expect(sale.status).toBe("CANCELADA");          // venda segue cancelada
     expect(await saidas(p.ingredientId)).toBe(0);
-    expect(vi.mocked(sendText)).toHaveBeenCalled();  // PAY-10: mensagem de sucesso mesmo cancelada
+    expect(vi.mocked(sendText)).not.toHaveBeenCalled(); // PAY-10 fix: zero sucesso ao cliente com venda cancelada
     expect(r.processed).toBe(true);
   });
 });
