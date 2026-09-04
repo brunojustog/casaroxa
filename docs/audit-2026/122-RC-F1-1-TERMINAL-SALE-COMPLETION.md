@@ -164,7 +164,7 @@ Fixtures escopadas (`f11-` nos testes, `f11rc-` no browser, telefones `5597…`/
 | npm audit (prebuild) | `found 0 vulnerabilities` (prod e prod+dev também 0 no worktree) |
 | Image ID | `sha256:552b85f4f00a38599f97f187b562596f6253bbdba8499e1a3856849aa63c899b` |
 | tag | `casa-roxa-gestao:release-20260904-f11-df9603a` (created `2026-09-04T20:21:51Z`) |
-| tar | `F:	mpcx-f11-artifacts\casa-roxa-gestao-release-20260904-f11-df9603a.tar` · 412 875 264 bytes |
+| tar | `F:\tmp\rcx-f11-artifacts\casa-roxa-gestao-release-20260904-f11-df9603a.tar` · 412 875 264 bytes |
 | tar SHA256 | `c8fb6ff15d28ea87da0065ff9c68f6a27c38fc56d4b08efc5140727beb5ee2e4` |
 | migrations no artefato | 57 · última `20260903140000_data057_casa_churrasco_subcategory` |
 | bundle | guardas F1.1: "marcada como entregue" 2 · "pertence a uma encomenda" 2 · "durante a entrega" 2 · preservados: `current-password` (SEC-01) 4 · `PAY-10` 2 |
