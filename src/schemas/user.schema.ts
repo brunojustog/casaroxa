@@ -14,6 +14,17 @@ export const userCreateSchema = z.object({
   active: z.coerce.boolean().default(true),
 });
 
+/**
+ * SEC-01: prova da senha ATUAL exigida quando o PRÓPRIO usuário altera e-mail
+ * e/ou senha. String vazia = ausente (não vale como confirmação). Nunca é
+ * trim-ada nem transformada além disso — é comparada via bcrypt no servidor.
+ */
+const currentPasswordField = z
+  .string()
+  .max(120)
+  .nullish()
+  .transform((v) => (v && v.length > 0 ? v : null));
+
 /** Form de edição: senha opcional (só troca se preenchida). */
 export const userUpdateSchema = z.object({
   name: z.string().trim().min(1, "Nome é obrigatório").max(120),
@@ -28,7 +39,24 @@ export const userUpdateSchema = z.object({
       "Senha precisa ter pelo menos 8 caracteres",
     ),
   active: z.coerce.boolean().default(true),
+  currentPassword: currentPasswordField,
 });
+
+/** Auto-edição (sem role/active): nome, e-mail, nova senha opcional + senha atual. */
+export const ownProfileSchema = z.object({
+  name: z.string().trim().min(1, "Nome é obrigatório").max(120),
+  email: z.string().trim().toLowerCase().email("E-mail inválido").max(160),
+  password: z
+    .string()
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : null))
+    .refine(
+      (v) => v === null || v.length >= 8,
+      "Senha precisa ter pelo menos 8 caracteres",
+    ),
+  currentPassword: currentPasswordField,
+});
+export type OwnProfileData = z.output<typeof ownProfileSchema>;
 
 export type UserCreateInput = z.input<typeof userCreateSchema>;
 export type UserCreateData = z.output<typeof userCreateSchema>;

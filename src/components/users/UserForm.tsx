@@ -60,10 +60,22 @@ export function UserForm({
       role: defaultValues?.role ?? ("OPERADOR" as UserRole),
       password: "",
       active: defaultValues?.active ?? true,
+      currentPassword: "",
     } as unknown as UserCreateData,
   });
 
   const errors = form.formState.errors;
+  const isSelf = mode.type === "edit" && mode.isSelf;
+
+  // SEC-01: ao editar a SI MESMO, e-mail/senha novos exigem a senha atual.
+  // O campo só aparece quando há mudança sensível (sem fricção no resto).
+  const watchedEmail = form.watch("email");
+  const watchedPassword = form.watch("password");
+  const emailChanged =
+    (watchedEmail ?? "").trim().toLowerCase() !==
+    (defaultValues?.email ?? "").trim().toLowerCase();
+  const needsCurrentPassword =
+    isSelf && (emailChanged || (watchedPassword ?? "").length > 0);
 
   function onSubmit(values: UserCreateData | UserUpdateData) {
     setServerError(null);
@@ -79,8 +91,6 @@ export function UserForm({
       router.refresh();
     });
   }
-
-  const isSelf = mode.type === "edit" && mode.isSelf;
 
   return (
     <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
@@ -135,6 +145,29 @@ export function UserForm({
           />
         </Field>
       </div>
+
+      {needsCurrentPassword && (
+        <div
+          data-testid="current-password-block"
+          className="rounded-md border border-amber-200 bg-amber-50 p-4"
+        >
+          <Field
+            label="Senha atual"
+            required
+            error={
+              (errors as { currentPassword?: { message?: string } }).currentPassword?.message
+            }
+            hint="Para alterar seu e-mail ou sua senha, confirme a senha que você usa hoje."
+          >
+            <Input
+              type="password"
+              autoComplete="current-password"
+              {...form.register("currentPassword" as "password")}
+              placeholder="••••••••"
+            />
+          </Field>
+        </div>
+      )}
 
       <div className="flex items-center gap-2">
         <Checkbox
