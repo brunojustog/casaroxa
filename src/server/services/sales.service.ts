@@ -948,8 +948,19 @@ export type ProgressUpdate = {
 };
 
 /**
- * Atualiza progress do pedido (admin). Não muda status (ABERTA/CONCLUIDA),
- * só a etapa visível ao cliente. progressUpdatedAt fica registrado.
+ * Atualiza progress do pedido (admin). Estágios NÃO terminais só mudam a etapa
+ * visível ao cliente (não mudam status). progressUpdatedAt fica registrado.
+ *
+ * F1.1 (DATA-031) — INVARIANTE TERMINAL: `progress = ENTREGUE` não pode coexistir
+ * com `status = ABERTA`. Este setter é a fronteira de defesa (único escritor de
+ * `Sale.progress`): ao receber ENTREGUE numa venda PURA ainda ABERTA, delega para
+ * a primitive canônica `concludeSaleCore` NA MESMA transação do claim de progress
+ * (tudo ou nada). Venda CANCELADA → fail-closed (não reabre/ressuscita/conclui;
+ * PAY-10 depende dessa separação). Venda VINCULADA a OrderRequest → fail-closed:
+ * a conclusão pertence ao lifecycle da encomenda (setOrderRequestStatus ENTREGUE →
+ * concludeSaleCore), nunca ao setter genérico. Venda já CONCLUIDA → só alinha o
+ * progress (concludeSaleCore é idempotente; zero efeito duplicado).
+ * NÃO impõe o inverso (CONCLUIDA ⇒ ENTREGUE): encomendas têm projeção própria.
  *
  * Dispara notificação WhatsApp pro cliente quando entra em CONFIRMADO,
  * PRONTO ou SAIU_ENTREGA — se a config + toggle do evento estiverem ligados.
@@ -957,6 +968,7 @@ export type ProgressUpdate = {
 export async function setSaleProgress(
   saleId: string,
   input: ProgressUpdate,
+  opts: { byUserId?: string | null } = {},
 ) {
   type DirectNotify = {
     phone: string;
@@ -973,6 +985,7 @@ export async function setSaleProgress(
         id: true,
         number: true,
         customerName: true,
+        status: true,
         progress: true,
         customerId: true,
         notes: true,
@@ -986,6 +999,35 @@ export async function setSaleProgress(
     // Idempotência: já está no progresso destino → no-op (NÃO reenvia).
     if (sale.progress === input.progress) {
       return { updated: sale, didTransition: false, notify: null as DirectNotify | null };
+    }
+
+    // F1.1 (DATA-031): estágio TERMINAL exige conclusão canônica na mesma transação.
+    if (input.progress === SaleProgress.ENTREGUE) {
+      if (sale.status === SaleStatus.CANCELADA) {
+        throw new BusinessError(
+          "Venda cancelada não pode ser marcada como entregue.",
+        );
+      }
+      if (sale.orderRequest) {
+        throw new BusinessError(
+          "Esta venda pertence a uma encomenda — conclua a entrega pela encomenda.",
+        );
+      }
+      if (sale.status === SaleStatus.ABERTA) {
+        // Venda pura: concluir (claim ABERTA→CONCLUIDA, SAIDA, totais, fidelidade) AQUI,
+        // dentro da tx do progress. Sem duplicar lógica: a primitive é a canônica.
+        const res = await concludeSaleCore(tx, saleId, {
+          byUserId: opts.byUserId ?? null,
+        });
+        if (!res.concluded && res.closed.status !== SaleStatus.CONCLUIDA) {
+          // Perdeu a corrida para um cancelamento → rollback total (sem progress).
+          throw new BusinessError(
+            "A venda mudou de estado durante a entrega. Recarregue e tente novamente.",
+          );
+        }
+        // res.concluded=false com CONCLUIDA = outro completer venceu → só alinhar o progress.
+      }
+      // CONCLUIDA: só alinha o progress (efeitos já aplicados, idempotente).
     }
 
     // DATA-010: claim atômico da transição a partir do progresso REAL lido. Só o vencedor

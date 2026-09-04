@@ -190,12 +190,13 @@ export async function setSaleProgressAction(
   raw: unknown,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireAuth();
+    const user = await requireAuth();
     const parsed = saleProgressUpdateSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
     }
-    await setSaleProgress(saleId, parsed.data);
+    // F1.1: ator DB-current propagado — ENTREGUE em venda pura conclui com closedById = user.
+    await setSaleProgress(saleId, parsed.data, { byUserId: user.id });
   });
   if (result.ok) revalidateSales(saleId);
   return result;

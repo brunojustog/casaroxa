@@ -213,11 +213,17 @@ const updateSaleProgressTool: ToolDefinition = {
     if (!sale) return { ok: false, erro: "Pedido não encontrado." };
 
     try {
-      await setSaleProgress(sale.id, {
-        progress,
-        estimateMinutes:
-          typeof estimateMinutes === "number" ? estimateMinutes : undefined,
-      });
+      // F1.1: mesma fronteira das demais superfícies — ENTREGUE em venda pura conclui
+      // canonicamente (closedById = usuário do chat); cancelada/vinculada → erro humano.
+      await setSaleProgress(
+        sale.id,
+        {
+          progress,
+          estimateMinutes:
+            typeof estimateMinutes === "number" ? estimateMinutes : undefined,
+        },
+        { byUserId: ctx.userId ?? null },
+      );
       return {
         ok: true,
         pedido: sale.number,
