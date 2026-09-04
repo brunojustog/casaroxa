@@ -153,6 +153,9 @@ export async function getSaleById(id: string) {
       createdBy: { select: { name: true } },
       closedBy: { select: { name: true } },
       cancelledBy: { select: { name: true } },
+      // F1.2 (DATA-032): a página precisa saber se a venda pertence a uma encomenda
+      // (a conclusão manual é negada no servidor; a UI só deixa de oferecer o botão).
+      orderRequest: { select: { id: true, number: true, status: true } },
       review: { select: { id: true, score: true, category: true } },
     },
   });
@@ -727,13 +730,76 @@ export async function concludeSaleCore(
   return { concluded: true, closed, loyalty: loyaltyResult };
 }
 
-export async function concludeSale(saleId: string, userId: string) {
-  // OPS/EXT-02: a notificação de resgate de fidelidade é enfileirada DENTRO de
-  // `concludeSaleCore` (mesma tx que cria o redeem), não mais enviada aqui via sendText.
-  const { closed } = await prisma.$transaction((tx) =>
-    concludeSaleCore(tx, saleId, { byUserId: userId }),
-  );
-  return closed;
+/**
+ * F1.1/F1.2 — PREDICADO CANÔNICO DE QUITAÇÃO (fonte única, doc 122 §19 / doc 124).
+ * Recalcula os totais na MESMA transação (`recomputeSaleTotals`: totalPaid = Σ SalePayment.amount,
+ * qualquer método; OnlinePayment PENDING não conta) e exige `totalPaid + desconto explícito ≥ totalRevenue`.
+ * O desconto explícito só existe na conclusão manual do PDV (decisão do operador enviada na action);
+ * KDS/IA/progress nunca o informam. Lança erro humano, sem expor totais/Prisma/enum.
+ */
+async function assertSaleSettledForCompletion(
+  tx: Tx,
+  saleId: string,
+  opts: { explicitDiscount?: number | null; verb?: string } = {},
+): Promise<void> {
+  await recomputeSaleTotals(tx, saleId);
+  const totals = await tx.sale.findUniqueOrThrow({
+    where: { id: saleId },
+    select: { totalRevenue: true, totalPaid: true },
+  });
+  const discount = toDecimal(opts.explicitDiscount ?? 0);
+  const restante = toDecimal(totals.totalRevenue)
+    .minus(toDecimal(totals.totalPaid))
+    .minus(discount.gt(0) ? discount : toDecimal(0));
+  if (restante.gt(0)) {
+    throw new BusinessError(
+      `Venda ainda não paga (faltam R$ ${restante.toFixed(2).replace(".", ",")}). ` +
+        `Registre o pagamento no PDV ou em Vendas antes de ${opts.verb ?? "concluir"}.`,
+    );
+  }
+}
+
+/**
+ * F1.2 (DATA-032) — BOUNDARY de conclusão MANUAL (PDV e /vendas/[id] via `concludeSaleAction`).
+ * Policy aqui, efeitos em `concludeSaleCore`:
+ *  - venda CANCELADA → fail-closed (não reabre/ressuscita; PAY-10 depende disso);
+ *  - venda VINCULADA a OrderRequest → fail-closed: o lifecycle pertence à encomenda
+ *    (`setOrderRequestStatus(ENTREGUE)` → core). Sem delegação cega — o entrypoint errado falha;
+ *  - venda já CONCLUIDA → no-op idempotente (0 efeitos duplicados; closedAt/closedById preservados);
+ *  - venda pura ABERTA → predicado de quitação (com desconto explícito do PDV) → core.
+ * Tudo numa única transação, sobre o estado ATUAL do banco (request fabricado falha igual à UI).
+ */
+export async function concludeSale(
+  saleId: string,
+  userId: string,
+  opts: { explicitDiscount?: number | null } = {},
+) {
+  return prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findUnique({
+      where: { id: saleId },
+      select: { status: true, orderRequest: { select: { id: true } } },
+    });
+    if (!sale) throw new BusinessError("Venda não encontrada.");
+    if (sale.status === SaleStatus.CONCLUIDA) {
+      return tx.sale.findUniqueOrThrow({ where: { id: saleId } });
+    }
+    if (sale.status === SaleStatus.CANCELADA) {
+      throw new BusinessError("Venda cancelada não pode ser concluída.");
+    }
+    if (sale.orderRequest) {
+      throw new BusinessError(
+        "Esta venda pertence a uma encomenda — conclua a entrega pela encomenda.",
+      );
+    }
+    await assertSaleSettledForCompletion(tx, saleId, {
+      explicitDiscount: opts.explicitDiscount,
+      verb: "concluir",
+    });
+    // OPS/EXT-02: a notificação de resgate de fidelidade é enfileirada DENTRO de
+    // `concludeSaleCore` (mesma tx que cria o redeem), não mais enviada aqui via sendText.
+    const { closed } = await concludeSaleCore(tx, saleId, { byUserId: userId });
+    return closed;
+  });
 }
 
 /**
@@ -1021,18 +1087,8 @@ export async function setSaleProgress(
         // concluir uma venda pura não quitada — fail-closed com erro humano. Predicado
         // canônico = os mesmos números de recomputeSaleTotals (Σ SalePayment ≥ Σ itens);
         // OnlinePayment PENDING não conta; RECEIVED já concluiu via webhook (status ≠ ABERTA).
-        await recomputeSaleTotals(tx, saleId);
-        const totals = await tx.sale.findUniqueOrThrow({
-          where: { id: saleId },
-          select: { totalRevenue: true, totalPaid: true },
-        });
-        const restante = toDecimal(totals.totalRevenue).minus(toDecimal(totals.totalPaid));
-        if (restante.gt(0)) {
-          throw new BusinessError(
-            `Venda ainda não paga (faltam R$ ${restante.toFixed(2).replace(".", ",")}). ` +
-              "Registre o pagamento no PDV ou em Vendas antes de marcar como entregue.",
-          );
-        }
+        // F1.2: mesmo predicado da conclusão manual (fonte única), sem desconto explícito.
+        await assertSaleSettledForCompletion(tx, saleId, { verb: "marcar como entregue" });
         // Venda pura QUITADA: concluir (claim ABERTA→CONCLUIDA, SAIDA, totais, fidelidade) AQUI,
         // dentro da tx do progress. Sem duplicar lógica: a primitive é a canônica.
         const res = await concludeSaleCore(tx, saleId, {

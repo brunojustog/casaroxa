@@ -15,10 +15,13 @@ export function SaleStatusBar({
   saleId,
   status,
   itemCount,
+  linkedOrderRequest = null,
 }: {
   saleId: string;
   status: SaleStatus;
   itemCount: number;
+  /** F1.2 (DATA-032): venda de encomenda — a conclusão pertence à encomenda (servidor nega o genérico). */
+  linkedOrderRequest?: { id: string; number: number } | null;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -85,7 +88,15 @@ export function SaleStatusBar({
           {isPending ? "Reabrindo…" : "Editar (reabrir)"}
         </Button>
       )}
-      {status === SaleStatus.ABERTA && (
+      {status === SaleStatus.ABERTA && linkedOrderRequest && (
+        <a
+          href={`/encomendas/${linkedOrderRequest.id}`}
+          className="text-xs text-slate-600 underline underline-offset-2"
+        >
+          Venda de encomenda ER-{linkedOrderRequest.number} — conclua a entrega pela encomenda
+        </a>
+      )}
+      {status === SaleStatus.ABERTA && !linkedOrderRequest && (
         <Button
           type="button"
           variant="primary"

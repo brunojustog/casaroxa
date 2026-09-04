@@ -7,6 +7,7 @@ import {
   saleItemUpdateSchema,
   salePaymentFormSchema,
   saleProgressUpdateSchema,
+  concludeSaleInputSchema,
 } from "@/schemas/sale.schema";
 import {
   addSaleItem,
@@ -153,10 +154,22 @@ export async function removeSalePaymentAction(
 
 // ---------- Concluir / Cancelar ----------
 
-export async function concludeSaleAction(saleId: string): Promise<ActionResult> {
+/**
+ * F1.2 (DATA-032): conclusão MANUAL. A policy (cancelada/vinculada/quitação) mora em `concludeSale`
+ * (server-side, DB-current). `raw.discount` = desconto explícito do PDV (decisão do operador);
+ * /vendas/[id] não envia desconto → quitação estrita.
+ */
+export async function concludeSaleAction(
+  saleId: string,
+  raw?: unknown,
+): Promise<ActionResult> {
   const result = await runAction(async () => {
     const user = await requireAuth();
-    await concludeSale(saleId, user.id);
+    const parsed = concludeSaleInputSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
+    }
+    await concludeSale(saleId, user.id, { explicitDiscount: parsed.data.discount ?? null });
   });
   if (result.ok) revalidateAfterStockChange(saleId);
   return result;

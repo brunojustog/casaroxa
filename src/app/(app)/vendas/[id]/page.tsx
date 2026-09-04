@@ -165,6 +165,11 @@ export default async function VendaPage({
         saleId={sale.id}
         status={sale.status}
         itemCount={sale.items.length}
+        linkedOrderRequest={
+          sale.orderRequest
+            ? { id: sale.orderRequest.id, number: sale.orderRequest.number }
+            : null
+        }
       />
 
       {sale.status !== "CANCELADA" && (

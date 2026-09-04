@@ -295,7 +295,12 @@ export function PdvClient({
       return acc + Math.max(0, r - p.amount);
     }, 0);
     startTransition(async () => {
-      const res = await concludeSaleAction(sale.id);
+      // F1.2: o desconto explícito do PDV vai ao servidor — a quitação é validada lá
+      // (totalPaid + desconto ≥ total); sem desconto, a venda precisa estar quitada.
+      const res = await concludeSaleAction(
+        sale.id,
+        discountValue > 0 ? { discount: discountValue } : undefined,
+      );
       if (!res.ok) {
         window.alert(res.error);
         return;

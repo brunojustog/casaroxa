@@ -129,6 +129,19 @@ export const saleListFiltersSchema = z.object({
 export type SaleListFilters = z.infer<typeof saleListFiltersSchema>;
 
 /** Update do progress do pedido (admin). */
+/** F1.2: entrada da conclusão manual — desconto explícito do PDV (R$, opcional, ≥ 0). */
+export const concludeSaleInputSchema = z.object({
+  discount: z
+    .union([z.number(), z.string()])
+    .optional()
+    .transform((v) => {
+      if (v === undefined || v === null || v === "") return null;
+      const n = typeof v === "string" ? Number(v.replace(",", ".")) : v;
+      return Number.isFinite(n) ? n : NaN;
+    })
+    .refine((v) => v === null || (Number.isFinite(v) && v >= 0 && v <= 100000), "Desconto inválido"),
+});
+
 export const saleProgressUpdateSchema = z.object({
   progress: z.nativeEnum(SaleProgress),
   estimateMinutes: z
