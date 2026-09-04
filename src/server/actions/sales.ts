@@ -13,7 +13,7 @@ import {
   addSaleItem,
   addSalePayment,
   cancelSale,
-  concludeSale,
+  completeSaleManually,
   createSale,
   removeSaleItem,
   removeSalePayment,
@@ -155,8 +155,8 @@ export async function removeSalePaymentAction(
 // ---------- Concluir / Cancelar ----------
 
 /**
- * F1.2 (DATA-032): conclusão MANUAL. A policy (cancelada/vinculada/quitação) mora em `concludeSale`
- * (server-side, DB-current). `raw.discount` = desconto explícito do PDV (decisão do operador);
+ * F1.2 (DATA-032): conclusão MANUAL. A policy (cancelada/vinculada/quitação) mora em `completeSaleManually`
+ * (boundary server-side, DB-current); `concludeSale` é o wrapper de baixo nível, sem policy. `raw.discount` = desconto explícito do PDV (decisão do operador);
  * /vendas/[id] não envia desconto → quitação estrita.
  */
 export async function concludeSaleAction(
@@ -169,7 +169,7 @@ export async function concludeSaleAction(
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
     }
-    await concludeSale(saleId, user.id, { explicitDiscount: parsed.data.discount ?? null });
+    await completeSaleManually(saleId, user.id, { explicitDiscount: parsed.data.discount ?? null });
   });
   if (result.ok) revalidateAfterStockChange(saleId);
   return result;

@@ -25,7 +25,7 @@ vi.mock("@/server/services/whatsapp.service", async (orig) =>
 );
 
 import { prisma } from "@/lib/prisma";
-import { cancelSale, concludeSale, setSaleProgress } from "@/server/services/sales.service";
+import { cancelSale, completeSaleManually, setSaleProgress } from "@/server/services/sales.service";
 import { concludeSaleAction } from "@/server/actions/sales";
 import { approveOrderRequest, setOrderRequestStatus } from "@/server/services/order-request.service";
 import { resetWaMock, sendTextMock } from "./whatsapp-mock";
@@ -140,7 +140,7 @@ describe("DATA-032 · RED — bypass pelo entrypoint genérico (0fbce73)", () =>
     expect(sendTextMock.mock.calls.length - calls0).toBe(0);
     expect(await outboxFor(saleId)).toBe(0);
     // service direto (request fabricado) também nega
-    await expect(concludeSale(saleId, adminId)).rejects.toThrow(LINKED_RE);
+    await expect(completeSaleManually(saleId, adminId)).rejects.toThrow(LINKED_RE);
   });
 
   it("unpaid standalone (0 SalePayment) → concludeSaleAction NEGADA (mesma quitação da F1.1); ABERTA, sem SAIDA/EARN/DRE", async () => {

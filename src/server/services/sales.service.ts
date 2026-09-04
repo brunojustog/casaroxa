@@ -760,6 +760,20 @@ async function assertSaleSettledForCompletion(
 }
 
 /**
+ * Wrapper de BAIXO NÍVEL (sem policy): abre a tx e chama `concludeSaleCore`. Uso interno/testes
+ * (DATA-001/009/018/019 concluem fixtures sem pagamento por aqui). NÃO é entrypoint de superfície:
+ * a conclusão MANUAL (PDV, /vendas/[id]) passa por `completeSaleManually` (boundary F1.2).
+ */
+export async function concludeSale(saleId: string, userId: string) {
+  // OPS/EXT-02: a notificação de resgate de fidelidade é enfileirada DENTRO de
+  // `concludeSaleCore` (mesma tx que cria o redeem), não mais enviada aqui via sendText.
+  const { closed } = await prisma.$transaction((tx) =>
+    concludeSaleCore(tx, saleId, { byUserId: userId }),
+  );
+  return closed;
+}
+
+/**
  * F1.2 (DATA-032) — BOUNDARY de conclusão MANUAL (PDV e /vendas/[id] via `concludeSaleAction`).
  * Policy aqui, efeitos em `concludeSaleCore`:
  *  - venda CANCELADA → fail-closed (não reabre/ressuscita; PAY-10 depende disso);
@@ -769,7 +783,7 @@ async function assertSaleSettledForCompletion(
  *  - venda pura ABERTA → predicado de quitação (com desconto explícito do PDV) → core.
  * Tudo numa única transação, sobre o estado ATUAL do banco (request fabricado falha igual à UI).
  */
-export async function concludeSale(
+export async function completeSaleManually(
   saleId: string,
   userId: string,
   opts: { explicitDiscount?: number | null } = {},
@@ -795,8 +809,6 @@ export async function concludeSale(
       explicitDiscount: opts.explicitDiscount,
       verb: "concluir",
     });
-    // OPS/EXT-02: a notificação de resgate de fidelidade é enfileirada DENTRO de
-    // `concludeSaleCore` (mesma tx que cria o redeem), não mais enviada aqui via sendText.
     const { closed } = await concludeSaleCore(tx, saleId, { byUserId: userId });
     return closed;
   });
