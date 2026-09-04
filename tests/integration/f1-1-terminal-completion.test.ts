@@ -23,7 +23,7 @@ vi.mock("@/server/services/whatsapp.service", async (orig) =>
 );
 
 import { prisma } from "@/lib/prisma";
-import { cancelSale, concludeSale, setSaleProgress } from "@/server/services/sales.service";
+import { cancelSale, concludeSale, concludeSaleCore, setSaleProgress } from "@/server/services/sales.service";
 import { setSaleProgressAction } from "@/server/actions/sales";
 import { approveOrderRequest, setOrderRequestStatus } from "@/server/services/order-request.service";
 import { TOOLS } from "@/server/ai/tools";
@@ -70,14 +70,24 @@ async function cleanup() {
 beforeAll(async () => { resetWaMock(); await cleanup(); await seed(); });
 afterAll(async () => { await cleanup(); await prisma.$disconnect(); });
 
-async function openSale(opts: { withCustomer?: boolean; progress?: "NOVO" | "PRONTO" } = {}) {
+/** paid: SalePayment DINHEIRO cobrindo a receita (R$ 20); partial: R$ 10; default (unpaid): nenhum SalePayment. */
+async function openSale(opts: { withCustomer?: boolean; progress?: "NOVO" | "PRONTO"; paid?: boolean | "partial" } = {}) {
   const sale = await prisma.sale.create({
-    data: { status: "ABERTA", customerName: `${PFX}cli`, customerId: opts.withCustomer ? customerId : null, progress: opts.progress ?? "NOVO", createdById: adminId, source: "LOJA" },
+    data: { status: "ABERTA", customerName: `${PFX}cli`, customerId: opts.withCustomer ? customerId : null, progress: opts.progress ?? "NOVO", createdById: adminId, source: "LOJA", totalRevenue: "20.00" },
     select: { id: true },
   });
   await prisma.saleItem.create({ data: { saleId: sale.id, productId, quantity: "1.0000", unitPrice: "20.00", unitCost: "1.00", totalPrice: "20.00", totalCost: "1.00" } });
+  if (opts.paid) {
+    const amount = opts.paid === "partial" ? "10.00" : "20.00";
+    await prisma.salePayment.create({ data: { saleId: sale.id, method: "DINHEIRO", amount, feePercent: "0", feeAmount: "0", netAmount: amount } });
+    await prisma.sale.update({ where: { id: sale.id }, data: { totalPaid: amount, totalNet: amount } });
+  }
   return sale.id;
 }
+async function pendingPix(saleId: string) {
+  return prisma.onlinePayment.create({ data: { saleId, asaasPaymentId: `${PFX}pix-${Date.now()}-${Math.random()}`, asaasCustomerId: `${PFX}cus`, customerId, billingType: "PIX" as never, value: "20.00", status: "PENDING", dueDate: new Date() }, select: { id: true } });
+}
+const UNPAID_RE = /n[aã]o (est[aá] )?paga|pagamento/i;
 const snap = (id: string) => prisma.sale.findUniqueOrThrow({ where: { id }, select: { status: true, progress: true, closedAt: true, closedById: true, cancelledAt: true, progressUpdatedAt: true } });
 const saidas = (id: string) => prisma.stockMovement.count({ where: { referenceType: "SALE", referenceId: id, type: "SAIDA" } });
 const ajustes = (id: string) => prisma.stockMovement.count({ where: { referenceId: id, type: "AJUSTE" } });
@@ -102,14 +112,14 @@ const tool = () => TOOLS.find((t) => t.name === "update_sale_progress")!;
 
 describe("F1.1 · venda PURA → ENTREGUE = conclusão canônica (RED antes do fix)", () => {
   it("service direto: ABERTA/NOVO → ENTREGUE ⇒ CONCLUIDA + ENTREGUE + closedAt + closedById + SAIDA×1 + EARN×1", async () => {
-    const id = await openSale({ withCustomer: true });
+    const id = await openSale({ withCustomer: true, paid: true });
     const bal0 = await balance();
     await setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId });
     await expectCanonical(id, adminId, bal0);
   });
 
   it("KDS / server action (OPERADOR autenticado, PRONTO → ENTREGUE): canônico, closedById = operador; RBAC server-side (anônimo negado)", async () => {
-    const id = await openSale({ withCustomer: true, progress: "PRONTO" });
+    const id = await openSale({ withCustomer: true, progress: "PRONTO", paid: true });
     const bal0 = await balance();
     ses.userId = null;
     const anon = await setSaleProgressAction(id, { progress: "ENTREGUE" });
@@ -122,7 +132,7 @@ describe("F1.1 · venda PURA → ENTREGUE = conclusão canônica (RED antes do f
   });
 
   it("AI tool update_sale_progress (ctx.userId): canônico; sem rota privilegiada para ABERTA×ENTREGUE", async () => {
-    const id = await openSale({ withCustomer: true });
+    const id = await openSale({ withCustomer: true, paid: true });
     const bal0 = await balance();
     const out = (await tool().run({ saleId: id, progress: "ENTREGUE" }, { userId: operId, userRole: "OPERADOR" })) as { ok: boolean; erro?: string };
     expect(out.ok).toBe(true);
@@ -130,7 +140,7 @@ describe("F1.1 · venda PURA → ENTREGUE = conclusão canônica (RED antes do f
   });
 
   it("request fabricado sem ator (service sem opts): ainda canônico, closedById = null (documentado)", async () => {
-    const id = await openSale();
+    const id = await openSale({ paid: true });
     const bal0 = await balance();
     await setSaleProgress(id, { progress: "ENTREGUE" });
     const s = await snap(id);
@@ -210,7 +220,7 @@ describe("F1.1 · fail-closed e idempotência", () => {
   });
 
   it("terminal ×2 simultâneo: conclusão canônica 1×, SAIDA 1, EARN 1, closedAt coerente", async () => {
-    const id = await openSale({ withCustomer: true });
+    const id = await openSale({ withCustomer: true, paid: true });
     const bal0 = await balance();
     const r = await Promise.allSettled([
       setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId }),
@@ -228,7 +238,7 @@ describe("F1.1 · fail-closed e idempotência", () => {
   });
 
   it("terminal ×5 simultâneo: idem (reusa o claim DATA-001 de concludeSaleCore + claim de progress)", async () => {
-    const id = await openSale({ withCustomer: true });
+    const id = await openSale({ withCustomer: true, paid: true });
     const bal0 = await balance();
     const r = await Promise.allSettled(Array.from({ length: 5 }, () => setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId })));
     expect(r.filter((x) => x.status === "rejected").length).toBe(0);
@@ -243,7 +253,7 @@ describe("F1.1 · fail-closed e idempotência", () => {
   it("COMPLETE × cancelSale (venda não paga, 3 rodadas): nunca ABERTA×ENTREGUE, nunca efeito duplicado, nunca campos terminais mistos", async () => {
     const outcomes: string[] = [];
     for (let round = 0; round < 3; round++) {
-      const id = await openSale({ withCustomer: true });
+      const id = await openSale({ withCustomer: true, paid: true });
       const bal0 = await balance();
       const r = await Promise.allSettled([
         setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId }),
@@ -260,6 +270,81 @@ describe("F1.1 · fail-closed e idempotência", () => {
       if (s.status === "CANCELADA") { expect(nAj).toBe(nSaida); expect(nRev).toBe(nEarn); expect((await balance()) - bal0).toBe(0); if (nSaida === 0) expect(s.closedAt).toBeNull(); }
     }
     record(`[F1.1] COMPLETE×cancel:\n  ${outcomes.join("\n  ")}`);
+  });
+});
+
+describe("F1.1 · ADJUDICAÇÃO pagamento × conclusão (standalone)", () => {
+  it("NÃO PAGA (0 SalePayment) → ENTREGUE é NEGADO com erro humano; ABERTA/progress/estoque/loyalty intactos; 0 notificação; após registrar pagamento → canônico", async () => {
+    resetWaMock();
+    const id = await openSale({ withCustomer: true, progress: "PRONTO" });
+    const bal0 = await balance();
+    const calls0 = sendTextMock.mock.calls.length;
+    await expect(setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId })).rejects.toThrow(UNPAID_RE);
+    const s = await snap(id);
+    expect(s.status).toBe("ABERTA");
+    expect(s.progress).toBe("PRONTO");
+    expect(s.closedAt).toBeNull();
+    expect(await saidas(id)).toBe(0);
+    expect(await earns(id)).toBe(0);
+    expect(await balance()).toBe(bal0);
+    expect(sendTextMock.mock.calls.length - calls0).toBe(0);
+    expect(await outboxFor(id)).toBe(0);
+    ses.userId = operId;
+    const viaAction = await setSaleProgressAction(id, { progress: "ENTREGUE" });
+    expect(viaAction.ok).toBe(false);
+    if (!viaAction.ok) expect(viaAction.error).toMatch(UNPAID_RE);
+    const viaTool = (await tool().run({ saleId: id, progress: "ENTREGUE" }, { userId: operId, userRole: "OPERADOR" })) as { ok: boolean; erro?: string };
+    expect(viaTool.ok).toBe(false);
+    expect((await snap(id)).status).toBe("ABERTA");
+    // fluxo do balcão: registrar o pagamento e tentar de novo → canônico
+    await prisma.salePayment.create({ data: { saleId: id, method: "PIX", amount: "20.00", feePercent: "0", feeAmount: "0", netAmount: "20.00" } });
+    await setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: operId });
+    await expectCanonical(id, operId, bal0);
+  });
+
+  it("PARCIALMENTE paga (10 de 20) → NEGADO (KDS não decide desconto; desconto explícito é do PDV 'Concluir')", async () => {
+    const id = await openSale({ withCustomer: true, paid: "partial" });
+    await expect(setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId })).rejects.toThrow(UNPAID_RE);
+    const s = await snap(id);
+    expect(s.status).toBe("ABERTA");
+    expect(await saidas(id)).toBe(0);
+  });
+
+  it("PIX PENDING (OnlinePayment existe mas não recebido) → NEGADO; pagamento intocado (PAY-10 preservado)", async () => {
+    const id = await openSale({ withCustomer: true });
+    const p = await pendingPix(id);
+    await expect(setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId })).rejects.toThrow(UNPAID_RE);
+    expect((await snap(id)).status).toBe("ABERTA");
+    expect((await prisma.onlinePayment.findUniqueOrThrow({ where: { id: p.id }, select: { status: true } })).status).toBe("PENDING");
+    expect(await saidas(id)).toBe(0);
+  });
+
+  it("PIX RECEIVED já concluiu via webhook (concludeSaleCore) → ENTREGUE só alinha progress: 0 SAIDA/EARN/notificação duplicados", async () => {
+    const id = await openSale({ withCustomer: true });
+    await prisma.onlinePayment.create({ data: { saleId: id, asaasPaymentId: `${PFX}pixr-${Date.now()}`, asaasCustomerId: `${PFX}cus`, customerId, billingType: "PIX" as never, value: "20.00", status: "RECEIVED", dueDate: new Date(), paidAt: new Date() } });
+    await prisma.$transaction((tx) => concludeSaleCore(tx, id, {}));
+    const before = await snap(id);
+    const bal0 = await balance();
+    await setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: operId });
+    const s = await snap(id);
+    expect(s.status).toBe("CONCLUIDA");
+    expect(s.progress).toBe("ENTREGUE");
+    expect(s.closedAt?.getTime()).toBe(before.closedAt?.getTime());
+    expect(s.closedById).toBeNull(); // conclusão do webhook (sistema) não é reescrita
+    expect(await saidas(id)).toBe(1);
+    expect(await earns(id)).toBe(1);
+    expect(await balance()).toBe(bal0);
+  });
+
+  it("paga com CARTÃO (SalePayment CARTAO_CREDITO com taxa) → canônico; predicado = totalPaid ≥ totalRevenue, não o método", async () => {
+    const id = await openSale({ withCustomer: true });
+    await prisma.salePayment.create({ data: { saleId: id, method: "CARTAO_CREDITO", amount: "20.00", feePercent: "0.0300", feeAmount: "0.60", netAmount: "19.40" } });
+    const bal0 = await balance();
+    await setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId });
+    await expectCanonical(id, adminId, bal0);
+    const t = await prisma.sale.findUniqueOrThrow({ where: { id }, select: { totalPaid: true, totalDiscount: true } });
+    expect(String(t.totalPaid)).toBe("20");
+    expect(String(t.totalDiscount)).toBe("0");
   });
 });
 
@@ -287,7 +372,7 @@ describe("F1.1 · regressões", () => {
 
   it("notificações no caminho terminal: 0 sendText direto, 0 READY/DELIVERY duplicado; só LOYALTY_REDEEM condicional (comportamento de concludeSaleCore)", async () => {
     resetWaMock();
-    const id = await openSale({ withCustomer: true, progress: "PRONTO" });
+    const id = await openSale({ withCustomer: true, progress: "PRONTO", paid: true });
     const calls0 = sendTextMock.mock.calls.length;
     const ob0 = await prisma.outboundNotification.count({ where: { recipient: { startsWith: PHONE_PFX } } });
     await setSaleProgress(id, { progress: "ENTREGUE" }, { byUserId: adminId });

@@ -1014,7 +1014,26 @@ export async function setSaleProgress(
         );
       }
       if (sale.status === SaleStatus.ABERTA) {
-        // Venda pura: concluir (claim ABERTA→CONCLUIDA, SAIDA, totais, fidelidade) AQUI,
+        // ADJUDICAÇÃO F1.1 (doc 122): a conclusão é o ponto de SETTLEMENT (após ela
+        // `addSalePayment` é bloqueado por ensureEditable e `recomputeSaleTotals` trata
+        // o não pago como desconto). O PDV só conclui com restante ≤ 0; o balcão registra
+        // o pagamento na retirada/entrega. Logo "Entregue" (KDS/vendas/IA) NÃO pode
+        // concluir uma venda pura não quitada — fail-closed com erro humano. Predicado
+        // canônico = os mesmos números de recomputeSaleTotals (Σ SalePayment ≥ Σ itens);
+        // OnlinePayment PENDING não conta; RECEIVED já concluiu via webhook (status ≠ ABERTA).
+        await recomputeSaleTotals(tx, saleId);
+        const totals = await tx.sale.findUniqueOrThrow({
+          where: { id: saleId },
+          select: { totalRevenue: true, totalPaid: true },
+        });
+        const restante = toDecimal(totals.totalRevenue).minus(toDecimal(totals.totalPaid));
+        if (restante.gt(0)) {
+          throw new BusinessError(
+            `Venda ainda não paga (faltam R$ ${restante.toFixed(2).replace(".", ",")}). ` +
+              "Registre o pagamento no PDV ou em Vendas antes de marcar como entregue.",
+          );
+        }
+        // Venda pura QUITADA: concluir (claim ABERTA→CONCLUIDA, SAIDA, totais, fidelidade) AQUI,
         // dentro da tx do progress. Sem duplicar lógica: a primitive é a canônica.
         const res = await concludeSaleCore(tx, saleId, {
           byUserId: opts.byUserId ?? null,
