@@ -51,3 +51,14 @@ describe("capabilities — divergência", () => {
     expect(c.blockedByDivergence).toBe(true);
   });
 });
+
+describe("F1.1-UX (doc 131): consistencia != capability", () => {
+  it("terminal DIVERGENTE (venda ABERTA × progress ENTREGUE): sem acoes, terminal, flag de divergencia preservado", () => {
+    const c = cap("ENTREGUE", "sale", null, "DIVERGENT");
+    expect(c).toEqual({ primary: null, actions: [], terminal: true, blockedByDivergence: true });
+  });
+  it("vinculada DIVERGENTE nao terminal (OR PRONTA × Sale CONCLUIDA): nenhuma acao (nem COMPLETE, nem reparo)", () => {
+    const c = cap("PRONTO", "orderRequest", "PICKUP", "DIVERGENT");
+    expect(c.actions).toEqual([]); expect(c.primary).toBeNull(); expect(c.blockedByDivergence).toBe(true); expect(c.terminal).toBe(false);
+  });
+});

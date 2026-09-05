@@ -35,34 +35,73 @@ describe("deriveOrigin (precedência, nunca por notes)", () => {
   });
 });
 
-describe("deriveOperationalStatus (+ consistency)", () => {
+describe("deriveOperationalStatus (+ consistency + divergence) — F1.1-UX (doc 131)", () => {
   const S = deriveOperationalStatus;
-  it("encomenda: OR mapeado; sale progress em dia → OK", () => {
-    expect(S({ orderRequestStatus: "PENDENTE", saleStatus: null, saleProgress: null })).toEqual({ status: "RECEBIDO", consistency: "OK" });
-    expect(S({ orderRequestStatus: "EM_PRODUCAO", saleStatus: "ABERTA", saleProgress: "PREPARANDO" })).toEqual({ status: "EM_PRODUCAO", consistency: "OK" });
-    expect(S({ orderRequestStatus: "ENTREGUE", saleStatus: "CONCLUIDA", saleProgress: "ENTREGUE" })).toEqual({ status: "ENTREGUE", consistency: "OK" });
+  const okk = (status: string, consistency = "OK") => ({ status, consistency, divergence: null });
+  it("encomenda: OR é a autoridade; tracking da Sale em dia ou atrasado → OK", () => {
+    expect(S({ orderRequestStatus: "PENDENTE", saleStatus: null, saleProgress: null })).toEqual(okk("RECEBIDO"));
+    expect(S({ orderRequestStatus: "APROVADA", saleStatus: "ABERTA", saleProgress: "NOVO" })).toEqual(okk("CONFIRMADO"));
+    expect(S({ orderRequestStatus: "EM_PRODUCAO", saleStatus: "ABERTA", saleProgress: "PREPARANDO" })).toEqual(okk("EM_PRODUCAO"));
+    expect(S({ orderRequestStatus: "PRONTA", saleStatus: "ABERTA", saleProgress: "NOVO" })).toEqual(okk("PRONTO"));
+    expect(S({ orderRequestStatus: "ENTREGUE", saleStatus: "CONCLUIDA", saleProgress: "ENTREGUE" })).toEqual(okk("ENTREGUE"));
   });
-  it("DIVERGENTE: OR PRONTA + Sale PREPARANDO (OR é autoridade, divergência sinalizada)", () => {
-    expect(S({ orderRequestStatus: "PRONTA", saleStatus: "ABERTA", saleProgress: "PREPARANDO" })).toEqual({ status: "PRONTO", consistency: "DIVERGENT" });
+  it("PROGRESS_MAP NAO e invariante de igualdade em vinculadas: OR PRONTA + Sale PREPARANDO / OR APROVADA + Sale PRONTO → OK (tracking secundario)", () => {
+    expect(S({ orderRequestStatus: "PRONTA", saleStatus: "ABERTA", saleProgress: "PREPARANDO" })).toEqual(okk("PRONTO"));
+    expect(S({ orderRequestStatus: "APROVADA", saleStatus: "ABERTA", saleProgress: "PRONTO" })).toEqual(okk("CONFIRMADO"));
   });
-  it("DIVERGENTE: OR APROVADA + Sale progress PRONTO", () => {
-    expect(S({ orderRequestStatus: "APROVADA", saleStatus: "ABERTA", saleProgress: "PRONTO" })).toEqual({ status: "CONFIRMADO", consistency: "DIVERGENT" });
+  it("vinculada terminal canonica: OR ENTREGUE + Sale CONCLUIDA com progress NOVO → OK (conclusao canonica nao toca progress; A07 pos-reconciliacao)", () => {
+    expect(S({ orderRequestStatus: "ENTREGUE", saleStatus: "CONCLUIDA", saleProgress: "NOVO" })).toEqual(okk("ENTREGUE"));
   });
-  it("DIVERGENTE: OR ENTREGUE + Sale ABERTA (progress NOVO)", () => {
-    expect(S({ orderRequestStatus: "ENTREGUE", saleStatus: "ABERTA", saleProgress: "NOVO" })).toEqual({ status: "ENTREGUE", consistency: "DIVERGENT" });
+  it("bridge B3.1: OR PRONTA + Sale SAIU_ENTREGA → EM_ENTREGA OK", () => {
+    expect(S({ orderRequestStatus: "PRONTA", saleStatus: "ABERTA", saleProgress: "SAIU_ENTREGA" })).toEqual(okk("EM_ENTREGA"));
+  });
+  it("DIVERGENTE: OR ENTREGUE + Sale ABERTA (DATA-018 historico) → diagnostico humano, sem reparo", () => {
+    const r = S({ orderRequestStatus: "ENTREGUE", saleStatus: "ABERTA", saleProgress: "NOVO" });
+    expect(r.status).toBe("ENTREGUE"); expect(r.consistency).toBe("DIVERGENT");
+    expect(r.divergence).toMatchObject({ kind: "ORDER_DELIVERED_SALE_OPEN", reviewRequired: true, autoRepair: false });
+    expect(r.divergence!.message).toMatch(/revisão manual/i); expect(r.divergence!.message).not.toMatch(/ABERTA|PROGRESS_MAP|enum/);
+  });
+  it("DIVERGENTE: OR nao terminal + Sale CONCLUIDA (materializacao DATA-032 / R2 historicos) → status = OR, revisao manual", () => {
+    for (const or of ["APROVADA", "EM_PRODUCAO", "PRONTA"]) {
+      const r = S({ orderRequestStatus: or, saleStatus: "CONCLUIDA", saleProgress: "NOVO" });
+      expect(r.consistency).toBe("DIVERGENT");
+      expect(r.divergence?.kind).toBe("SALE_CONCLUDED_ORDER_OPEN");
+      expect(r.divergence?.autoRepair).toBe(false);
+    }
+    expect(S({ orderRequestStatus: "PRONTA", saleStatus: "CONCLUIDA", saleProgress: "NOVO" }).status).toBe("PRONTO");
+  });
+  it("DIVERGENTE: OR nao terminal + Sale ABERTA com progress ENTREGUE", () => {
+    const r = S({ orderRequestStatus: "PRONTA", saleStatus: "ABERTA", saleProgress: "ENTREGUE" });
+    expect(r).toMatchObject({ status: "PRONTO", consistency: "DIVERGENT" });
+    expect(r.divergence?.kind).toBe("SALE_PROGRESS_DELIVERED_ORDER_OPEN");
+  });
+  it("LEGACY: OR ENTREGUE sem Sale (pre-vinculo, classe B) → ENTREGUE/LEGACY, sem divergencia", () => {
+    expect(S({ orderRequestStatus: "ENTREGUE", saleStatus: null, saleProgress: null })).toEqual(okk("ENTREGUE", "LEGACY"));
   });
   it("cancelamento vence em qualquer objeto", () => {
-    expect(S({ orderRequestStatus: "CANCELADA", saleStatus: "ABERTA", saleProgress: "NOVO" }).status).toBe("CANCELADO");
+    expect(S({ orderRequestStatus: "CANCELADA", saleStatus: "ABERTA", saleProgress: "NOVO" })).toEqual(okk("CANCELADO"));
     expect(S({ orderRequestStatus: "RECUSADA", saleStatus: null, saleProgress: null }).status).toBe("CANCELADO");
-    expect(S({ orderRequestStatus: null, saleStatus: "CANCELADA", saleProgress: "NOVO" }).status).toBe("CANCELADO");
+    expect(S({ orderRequestStatus: null, saleStatus: "CANCELADA", saleProgress: "NOVO" })).toEqual(okk("CANCELADO"));
   });
-  it("cancelamento divergente: Sale CANCELADA mas OR ENTREGUE", () => {
-    expect(S({ orderRequestStatus: "ENTREGUE", saleStatus: "CANCELADA", saleProgress: "ENTREGUE" })).toEqual({ status: "CANCELADO", consistency: "DIVERGENT" });
+  it("cancelamento divergente: Sale CANCELADA mas OR ENTREGUE / OR CANCELADA mas Sale CONCLUIDA", () => {
+    const a = S({ orderRequestStatus: "ENTREGUE", saleStatus: "CANCELADA", saleProgress: "ENTREGUE" });
+    expect(a).toMatchObject({ status: "CANCELADO", consistency: "DIVERGENT" }); expect(a.divergence?.kind).toBe("CANCEL_MISMATCH");
+    expect(S({ orderRequestStatus: "CANCELADA", saleStatus: "CONCLUIDA", saleProgress: "NOVO" }).divergence?.kind).toBe("CANCEL_MISMATCH");
   });
-  it("Sale pura: CONCLUIDA→ENTREGUE; ABERTA→progress", () => {
-    expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "NOVO" })).toEqual({ status: "ENTREGUE", consistency: "OK" });
-    expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "PREPARANDO" })).toEqual({ status: "EM_PRODUCAO", consistency: "OK" });
-    expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "SAIU_ENTREGA" })).toEqual({ status: "EM_ENTREGA", consistency: "OK" });
+  it("Sale pura: CONCLUIDA → ENTREGUE OK (qualquer progress: PDV/balcao/online nao usam progress); ABERTA → progress", () => {
+    for (const pr of ["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA", "ENTREGUE"]) {
+      expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: pr })).toEqual(okk("ENTREGUE"));
+    }
+    expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "NOVO" })).toEqual(okk("RECEBIDO"));
+    expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "PREPARANDO" })).toEqual(okk("EM_PRODUCAO"));
+    expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "PRONTO" })).toEqual(okk("PRONTO"));
+    expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "SAIU_ENTREGA" })).toEqual(okk("EM_ENTREGA"));
+  });
+  it("Sale pura DIVERGENTE: ABERTA × progress ENTREGUE (estado impossivel pelo dominio — DATA-031 historico) NUNCA e OK", () => {
+    const r = S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "ENTREGUE" });
+    expect(r.status).toBe("ENTREGUE"); expect(r.consistency).toBe("DIVERGENT");
+    expect(r.divergence).toMatchObject({ kind: "SALE_OPEN_PROGRESS_DELIVERED", reviewRequired: true, autoRepair: false });
+    expect(r.divergence!.message).toMatch(/não corresponde ao andamento/);
   });
 });
 
