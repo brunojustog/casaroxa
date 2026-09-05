@@ -11,7 +11,9 @@ export default async function LoginPage({
 }) {
   const session = await auth();
   const params = await searchParams;
-  if (session?.user) redirect(params.callbackUrl ?? "/dashboard");
+  // B3 (doc 101): landing operacional do OPERADOR = /hoje; ADMIN mantém Visão Geral (/dashboard).
+  if (session?.user)
+    redirect(params.callbackUrl ?? (session.user.role === "OPERADOR" ? "/hoje" : "/dashboard"));
 
   return (
     <main className="min-h-screen grid place-items-center bg-gradient-to-br from-roxa-50 via-white to-slate-100 p-6">

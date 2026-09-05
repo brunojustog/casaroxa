@@ -3,8 +3,10 @@ import { auth, signOut } from "@/server/auth";
 import { prisma } from "@/lib/prisma";
 import { SaleNotificationBell } from "./SaleNotificationBell";
 import { PushOptIn } from "./PushOptIn";
+import { MobileNav } from "./MobileNav";
+import type { NavRole, NavFeatures } from "./nav-config";
 
-export async function Header() {
+export async function Header({ role, features }: { role: NavRole; features: NavFeatures }) {
   const session = await auth();
   const settings = await prisma.settings.findUnique({ where: { id: 1 } });
 
@@ -14,12 +16,16 @@ export async function Header() {
   }
 
   return (
-    <header className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6">
-      <div>
-        <h1 className="text-base font-semibold text-slate-900">
-          {settings?.businessName ?? "Casa Roxa Assados"}
-        </h1>
-        <p className="text-xs text-slate-500">Gestão</p>
+    <header className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-6">
+      <div className="flex items-center gap-2 min-w-0">
+        {/* Fase A/doc 90: navegação mobile (md:hidden) — antes inexistente no admin. */}
+        <MobileNav role={role} features={features} />
+        <div className="min-w-0">
+          <h1 className="truncate text-base font-semibold text-slate-900">
+            {settings?.businessName ?? "Casa Roxa Assados"}
+          </h1>
+          <p className="text-xs text-slate-500">Gestão</p>
+        </div>
       </div>
 
       <div className="flex items-center gap-3">

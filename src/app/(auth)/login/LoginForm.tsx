@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { signIn } from "next-auth/react";
+import { signIn, getSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,7 +35,10 @@ export function LoginForm({
         setError("E-mail ou senha inválidos.");
         return;
       }
-      router.push(callbackUrl ?? "/dashboard");
+      // B3 (doc 101): landing por papel — OPERADOR → /hoje (cockpit); ADMIN → /dashboard.
+      const s = await getSession();
+      const landing = s?.user?.role === "OPERADOR" ? "/hoje" : "/dashboard";
+      router.push(callbackUrl ?? landing);
       router.refresh();
     });
   }

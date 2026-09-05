@@ -79,6 +79,9 @@ const ADMIN_PREFIXES = [
   "/estoque",
   "/fornecedores",
   "/compras",
+  "/hoje",
+  "/pedidos",
+  "/agenda",
   "/vendas",
   "/assistente",
   "/simulador",
@@ -113,6 +116,11 @@ const ADMIN_PREFIXES = [
  */
 const OPERATOR_ALLOWED_PREFIXES = [
   "/dashboard",
+  // B2/B3: superfícies unificadas de atendimento — acesso de ROTA p/ OPERADOR.
+  // Autorização de AÇÃO segue nos server actions (advanceOperationalOrderAction: ADMIN+OPERADOR).
+  "/hoje",
+  "/pedidos",
+  "/agenda",
   "/vendas",
   "/estoque",
   "/inventarios",
@@ -208,10 +216,10 @@ export default auth((req) => {
   }
 
   // Bloqueio por role: OPERADOR só pode acessar áreas operacionais.
-  // Tudo fora da whitelist redireciona pra /vendas (landing dele).
+  // Tudo fora da whitelist redireciona pra /hoje (cockpit operacional dele — B3, doc 101).
   const role = (req.auth?.user as { role?: string } | undefined)?.role;
   if (role === "OPERADOR" && !isOperatorAllowed(pathname)) {
-    return NextResponse.redirect(new URL("/vendas", req.nextUrl.origin));
+    return NextResponse.redirect(new URL("/hoje", req.nextUrl.origin));
   }
 
   // Defesa em profundidade: garante noindex em qualquer resposta admin,
