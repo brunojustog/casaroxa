@@ -112,10 +112,11 @@ describe("DATA-019 Feature — invariantes/atomicidade/notificação/toggle", ()
 
   it("18) notificação: rollback→0 intent; commit→1; retry→0 nova; worker processa", async () => {
     const saleId = await conclude(50, "20.00");
+    const t0 = new Date(); // RC0 (doc 133 §12): escopo temporal — contagem global de outbox é sensível à ordem da suíte maior
     // rollback (fault) → 0 intent
     wa.throwEnqueue = true;
     await cancelSale(saleId, adminId, "x").catch(() => {});
-    expect(await prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REVERSAL", aggregateType: "LOYALTY_TRANSACTION" } })).toBe(0);
+    expect(await prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REVERSAL", aggregateType: "LOYALTY_TRANSACTION", createdAt: { gte: t0 } } })).toBe(0);
     // commit → 1 intent
     wa.throwEnqueue = false;
     await cancelSale(saleId, adminId, "x");
