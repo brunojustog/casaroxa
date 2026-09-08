@@ -254,6 +254,8 @@ cx-rc0-artifacts\casa-roxa-gestao-release-20260908-uxrc0-0de1f38.tar` |
 
 ## 21. Veredito
 
+> **Atualização 2026-09-08 (doc 134 — pre-deploy hard gate):** a ressalva **R-b abaixo foi adjudicada como bloqueante e corrigida dentro do RC**: em `0de1f38` a boundary `advanceOperationalOrderAction` aceitava `COMPLETE` fabricado em registro DIVERGENT (provado via HTTP); o runtime `2aaed9a` (= `0de1f38` + orquestrador com `assertNotDivergent`, DB-current) nega server-side. O artefato `release-20260908-uxrc0-0de1f38` deste documento está **SUPERSEDED**; identidade nova no doc 134 §9. Mobile com ponteiro real (R-a) e precheck de prod (R-g) também no doc 134.
+
 **UX-RC0 READY FOR DEPLOY REVIEW** — artefato congelado `casa-roxa-gestao:release-20260908-uxrc0-0de1f38` (§18). Todos os gates verdes: provas INCLUDE/EXCLUDE/piso/deps (§3–5, §16), B2.5/B3.1 com transições, replay e efeitos exatamente uma vez (§6–7), DATA-032-R/UX-OPORD-01 preservados (§8–9), fronteiras PAY-12/reopen/DATA-033 com delta 0 (§11), testes completos sem waiver e estáticos 0/0/0 (§12), browser hidratado desktop com pane visível — login, landings por papel, navegação, páginas, detalhes, mutations por clique real e denies (§13, §15) —, mobile 375×812 (§14, com a limitação de ponteiro do pane documentada; interações disparadas na página hidratada), build Node 20 clean-room e EtherHiding malicious = 0 (§17–19). **Nenhum deploy executado.**
 
 Registro para o deploy review (não bloqueantes):
