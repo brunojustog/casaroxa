@@ -141,6 +141,8 @@ function mapOrderRequest(o: OrRow): OperationalOrderListItem {
   });
   const { status, consistency, divergence } = deriveOperationalStatus({
     orderRequestStatus: o.status, saleStatus: sale?.status ?? null, saleProgress: sale?.progress ?? null,
+    openedInPdv: sale?.openedInPdv ?? false,
+    concludedByPayment: sale?.onlinePayment?.status === "RECEIVED" || sale?.onlinePayment?.status === "CONFIRMED",
   });
   const isPickupNoDeposit = o.deliveryMode === "PICKUP" && !o.depositRequiredCents;
   const paymentStatus = deriveOperationalPayment({
@@ -173,6 +175,9 @@ function mapStandaloneSale(s: SaleRow): OperationalOrderListItem {
   });
   const { status, consistency, divergence } = deriveOperationalStatus({
     orderRequestStatus: null, saleStatus: s.status, saleProgress: s.progress,
+    // UX-KDS-02: fulfillment da venda pura vem do eixo operacional + discriminadores estruturais (PDV / pago online).
+    openedInPdv: s.openedInPdv ?? false,
+    concludedByPayment: s.onlinePayment?.status === "RECEIVED" || s.onlinePayment?.status === "CONFIRMED",
   });
   const paymentStatus = deriveOperationalPayment({
     totalRevenue: s.totalRevenue, totalPaid: s.totalPaid,

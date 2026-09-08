@@ -1,0 +1,88 @@
+import { deriveOperationalStatus, type OperationalOrderStatus, type OperationalConsistency, type OperationalDivergence } from "./operational-order";
+import { deriveCapabilities } from "./operational-capabilities";
+import type { OperationalAction } from "@/schemas/operational-order.schema";
+
+/**
+ * KDS (Cozinha) — projeção PURA de um card (UX-KDS-02b, doc 140).
+ *
+ * Eixos: `Sale.status` é econômico e NUNCA decide coluna/ação. Venda pura: a coluna é `Sale.progress` e a ação avança o
+ * progress (`setSaleProgressAction`, primitive canônica com o gate F1.1 em ENTREGUE). Venda VINCULADA a encomenda: a fonte
+ * operacional é `OrderRequest.status` (B1–B3, DATA-018) — a coluna é derivada do OperationalOrder (mesmo read model de
+ * `/hoje`) e a ação é a capability canônica, executada pelo orquestrador (`advanceOperationalOrderAction`) com autoridade
+ * server-side (R-b). Nenhum card oferece botão que o servidor sempre negaria (ex.: "Entregue" via setSaleProgress em
+ * vinculada, negado pelo guard F1.2). Registros DIVERGENT (revisão) não recebem ação.
+ */
+export type KdsColumn = "NOVO" | "CONFIRMADO" | "PREPARANDO" | "PRONTO" | "SAIU_ENTREGA";
+
+/** OperationalOrderStatus → coluna do painel (contrato visual do KdsBoard). Terminais não têm coluna (não entram no KDS). */
+export function kdsColumnForOperationalStatus(s: OperationalOrderStatus): KdsColumn | null {
+  switch (s) {
+    case "RECEBIDO": return "NOVO";
+    case "CONFIRMADO": return "CONFIRMADO";
+    case "EM_PRODUCAO": return "PREPARANDO";
+    case "PRONTO": return "PRONTO";
+    case "EM_ENTREGA": return "SAIU_ENTREGA";
+    default: return null; // ENTREGUE / CANCELADO
+  }
+}
+
+export interface KdsSourceRow {
+  id: string;
+  status: string;               // Sale.status (econômico)
+  progress: string;             // Sale.progress (eixo operacional da venda pura)
+  openedInPdv: boolean;
+  onlinePaymentStatus: string | null;
+  orderRequest: { id: string; status: string; deliveryMode: string | null } | null;
+}
+
+export interface KdsProjection {
+  /** Coluna do painel (para vinculada, derivada da encomenda; para venda pura, o próprio progress). */
+  column: KdsColumn | null;
+  linked: boolean;
+  /** Identidade canônica do OperationalOrder (orderRequest:<id> | sale:<id>). */
+  canonicalId: string;
+  /** Ação primária canônica (vinculada) — executada via orquestrador; null = sem botão. */
+  action: OperationalAction | null;
+  /** Etapa seguinte do progress (venda pura) — executada via setSaleProgressAction; null = sem botão. */
+  nextProgress: KdsColumn | "ENTREGUE" | null;
+  consistency: OperationalConsistency;
+  divergence: OperationalDivergence | null;
+}
+
+const NEXT_PROGRESS: Record<KdsColumn, KdsColumn | "ENTREGUE"> = {
+  NOVO: "CONFIRMADO", CONFIRMADO: "PREPARANDO", PREPARANDO: "PRONTO", PRONTO: "SAIU_ENTREGA", SAIU_ENTREGA: "ENTREGUE",
+};
+
+export function projectKdsRow(row: KdsSourceRow, role: "ADMIN" | "OPERADOR"): KdsProjection {
+  const concludedByPayment = row.onlinePaymentStatus === "RECEIVED" || row.onlinePaymentStatus === "CONFIRMED";
+  const op = deriveOperationalStatus({
+    orderRequestStatus: row.orderRequest?.status ?? null,
+    saleStatus: row.status,
+    saleProgress: row.progress,
+    openedInPdv: row.openedInPdv,
+    concludedByPayment,
+  });
+  const linked = row.orderRequest != null;
+  const canonicalId = linked ? `orderRequest:${row.orderRequest!.id}` : `sale:${row.id}`;
+
+  if (linked) {
+    const column = kdsColumnForOperationalStatus(op.status);
+    const caps = deriveCapabilities({
+      status: op.status, kind: "orderRequest", deliveryMode: row.orderRequest!.deliveryMode ?? null,
+      consistency: op.consistency, role,
+    });
+    return { column, linked, canonicalId, action: caps.primary, nextProgress: null, consistency: op.consistency, divergence: op.divergence };
+  }
+
+  // Venda pura: coluna = progress (contrato atual do KDS); ação = próxima etapa, exceto em revisão/divergência.
+  const column = (["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA"] as const).includes(row.progress as KdsColumn)
+    ? (row.progress as KdsColumn) : null;
+  const blocked = op.consistency === "DIVERGENT" && op.divergence?.kind !== "SALE_CONCLUDED_FULFILLMENT_UNRECORDED";
+  // Conclusão manual sem entrega registrada: o KDS é justamente a superfície para registrar a entrega (progress),
+  // sem efeito econômico (setSaleProgress em CONCLUIDA só alinha o progress). Mantém as etapas.
+  return {
+    column, linked, canonicalId, action: null,
+    nextProgress: column && !blocked ? NEXT_PROGRESS[column] : null,
+    consistency: op.consistency, divergence: op.divergence,
+  };
+}

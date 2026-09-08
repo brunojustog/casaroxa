@@ -242,6 +242,9 @@ export async function getKdsOrders() {
       },
       customer: { select: { name: true, phone: true } },
       onlinePayment: { select: { status: true } },
+      // UX-KDS-02b: para venda vinculada, a encomenda é a fonte operacional (coluna e ação do card).
+      openedInPdv: true,
+      orderRequest: { select: { id: true, status: true, deliveryMode: true } },
     },
   });
 }

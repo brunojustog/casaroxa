@@ -58,19 +58,32 @@ export interface OperationalActionResult {
  * atômicos existentes (DATA-010B/018/031): a primitive continua a autoridade da transição.
  */
 async function assertNotDivergent(kind: "orderRequest" | "sale", id: string): Promise<void> {
-  let input: { orderRequestStatus: string | null; saleStatus: string | null; saleProgress: string | null };
+  let input: {
+    orderRequestStatus: string | null; saleStatus: string | null; saleProgress: string | null;
+    openedInPdv: boolean; concludedByPayment: boolean;
+  };
+  const paid = (st: string | null | undefined) => st === "RECEIVED" || st === "CONFIRMED";
   if (kind === "orderRequest") {
     const o = await prisma.orderRequest.findUnique({
-      where: { id }, select: { status: true, sale: { select: { status: true, progress: true } } },
+      where: { id },
+      select: { status: true, sale: { select: { status: true, progress: true, openedInPdv: true, onlinePayment: { select: { status: true } } } } },
     });
     if (!o) throw new BusinessError("Encomenda não encontrada.");
-    input = { orderRequestStatus: o.status, saleStatus: o.sale?.status ?? null, saleProgress: o.sale?.progress ?? null };
+    input = {
+      orderRequestStatus: o.status, saleStatus: o.sale?.status ?? null, saleProgress: o.sale?.progress ?? null,
+      openedInPdv: o.sale?.openedInPdv ?? false, concludedByPayment: paid(o.sale?.onlinePayment?.status),
+    };
   } else {
     const s = await prisma.sale.findUnique({
-      where: { id }, select: { status: true, progress: true, orderRequest: { select: { status: true } } },
+      where: { id },
+      select: { status: true, progress: true, openedInPdv: true, onlinePayment: { select: { status: true } }, orderRequest: { select: { status: true } } },
     });
     if (!s) throw new BusinessError("Venda não encontrada.");
-    input = { orderRequestStatus: s.orderRequest?.status ?? null, saleStatus: s.status, saleProgress: s.progress };
+    // UX-KDS-02: mesma projeção da UI (eixo operacional + PDV/pago online) — conclusão manual sem entrega registrada é REVISÃO → deny.
+    input = {
+      orderRequestStatus: s.orderRequest?.status ?? null, saleStatus: s.status, saleProgress: s.progress,
+      openedInPdv: s.openedInPdv, concludedByPayment: paid(s.onlinePayment?.status),
+    };
   }
   const { consistency, divergence } = deriveOperationalStatus(input);
   if (consistency === "DIVERGENT") {

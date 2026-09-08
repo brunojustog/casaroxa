@@ -64,6 +64,19 @@ export interface StatusInput {
   orderRequestStatus: string | null; // null se não há OrderRequest
   saleStatus: string | null;         // ABERTA|CONCLUIDA|CANCELADA | null (OR sem Sale)
   saleProgress: string | null;
+  /**
+   * UX-KDS-02 (doc 140) — eixos separados: `saleStatus` é ECONÔMICO; `saleProgress` é o eixo OPERACIONAL da
+   * venda pura. Para venda pura CONCLUIDA com progress não terminal, o fulfillment é decidido por dados
+   * persistidos estruturais, nunca por status:
+   *  - `openedInPdv=true` → venda de balcão do PDV: entrega no ato por construção → terminal operacional;
+   *  - `concludedByPayment=true` (conclusão pelo webhook de pagamento online, PAY-10) → a conclusão econômica
+   *    aconteceu ANTES de qualquer trabalho → trabalho pendente conhecido (status pelo progress);
+   *  - caso contrário (conclusão manual sem registro de entrega) → REVISÃO (`SALE_CONCLUDED_FULFILLMENT_UNRECORDED`):
+   *    nem "entregue", nem "ativa" — o dado persistido não distingue; nenhuma ação automática.
+   * Omitidos (chamadores legados/testes) valem `false`.
+   */
+  openedInPdv?: boolean;
+  concludedByPayment?: boolean;
 }
 
 /**
@@ -78,6 +91,7 @@ export type OperationalDivergenceKind =
   | "ORDER_DELIVERED_SALE_OPEN"          // vinculada: OR ENTREGUE × Sale ABERTA (DATA-018 histórico)
   | "SALE_CONCLUDED_ORDER_OPEN"          // vinculada: OR não terminal × Sale CONCLUIDA (materialização DATA-032 / R2 históricos)
   | "SALE_PROGRESS_DELIVERED_ORDER_OPEN" // vinculada: OR não terminal × Sale ABERTA com progress ENTREGUE
+  | "SALE_CONCLUDED_FULFILLMENT_UNRECORDED" // venda pura não-PDV: CONCLUIDA manualmente × progress não terminal — entrega não registrada (UX-KDS-02)
   | "CANCEL_MISMATCH";                   // cancelamento em um registro com o outro ativo/avançado
 export interface OperationalDivergence {
   kind: OperationalDivergenceKind;
@@ -95,6 +109,8 @@ const DIVERGENCE_MESSAGE: Record<OperationalDivergenceKind, string> = {
     "A venda foi concluída, mas a encomenda não foi marcada como entregue. Registro com estados divergentes — revisão manual necessária; nenhuma ação automática.",
   SALE_PROGRESS_DELIVERED_ORDER_OPEN:
     "O andamento da venda indica entrega, mas a encomenda não foi marcada como entregue. Revisão manual necessária.",
+  SALE_CONCLUDED_FULFILLMENT_UNRECORDED:
+    "A venda foi concluída no atendimento, mas a entrega não foi registrada. Se o pedido já foi entregue, registre a entrega na Cozinha; caso contrário, o preparo/entrega continua pendente. Nenhuma ação automática.",
   CANCEL_MISMATCH:
     "Há um cancelamento em um dos registros deste pedido enquanto o outro segue ativo. Revisão manual necessária.",
 };
@@ -153,8 +169,14 @@ export function deriveOperationalStatus(i: StatusInput): {
     return ok(primary); // atraso/avanço de tracking não terminal NÃO é divergência de domínio
   }
 
-  // Sale pura (sem OrderRequest)
-  if (i.saleStatus === "CONCLUIDA") return ok("ENTREGUE");
+  // Sale pura (sem OrderRequest) — UX-KDS-02: o eixo econômico (status) NÃO decide fulfillment.
+  if (i.saleStatus === "CONCLUIDA") {
+    if (i.saleProgress === "ENTREGUE") return ok("ENTREGUE");            // fulfillment registrado
+    if (i.openedInPdv) return ok("ENTREGUE");                             // PDV: entrega no ato por construção
+    const mapped = (i.saleProgress && PROGRESS_MAP[i.saleProgress]) || "RECEBIDO";
+    if (i.concludedByPayment) return ok(mapped);                          // pago online antes do trabalho → pendente conhecido
+    return divergent(mapped, "SALE_CONCLUDED_FULFILLMENT_UNRECORDED");   // conclusão manual sem entrega registrada → revisão
+  }
   if (i.saleStatus === "ABERTA") {
     if (i.saleProgress === "ENTREGUE") return divergent("ENTREGUE", "SALE_OPEN_PROGRESS_DELIVERED"); // impossível hoje (DATA-031)
     const mapped = (i.saleProgress && PROGRESS_MAP[i.saleProgress]) || "RECEBIDO";

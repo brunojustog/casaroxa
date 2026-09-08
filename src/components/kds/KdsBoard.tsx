@@ -11,6 +11,8 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { setSaleProgressAction } from "@/server/actions/sales";
+import { advanceOperationalOrderAction } from "@/server/actions/operational-orders";
+import type { OperationalAction } from "@/schemas/operational-order.schema";
 
 type SaleProgress =
   | "NOVO"
@@ -20,10 +22,26 @@ type SaleProgress =
   | "SAIU_ENTREGA"
   | "ENTREGUE";
 
+type KdsColumn = Exclude<SaleProgress, "ENTREGUE">;
+
+/**
+ * Card do KDS (UX-KDS-02b). O servidor decide coluna e ação:
+ *  - venda pura: `column` = progress, `nextProgress` = próxima etapa (setSaleProgressAction);
+ *  - vinculada a encomenda: `column`/`action` derivadas do OperationalOrder (OrderRequest.status é a fonte),
+ *    executadas pelo orchestrator (`advanceOperationalOrderAction`), com autoridade server-side.
+ * Sem ação (`action`/`nextProgress` null) → sem botão. `review` → registro em revisão (nota, sem ação).
+ */
 type Order = {
   id: string;
   number: number;
   progress: SaleProgress;
+  column: KdsColumn;
+  linked: boolean;
+  canonicalId: string;
+  action: OperationalAction | null;
+  actionLabel: string | null;
+  nextProgress: SaleProgress | null;
+  review: string | null;
   progressUpdatedAt: string | null;
   progressEstimateMinutes: number | null;
   occurredAt: string;
@@ -125,11 +143,15 @@ export function KdsBoard() {
     return () => clearInterval(t);
   }, []);
 
-  function advance(orderId: string, nextProgress: SaleProgress) {
+  function advance(order: Order) {
     startTransition(async () => {
-      const res = await setSaleProgressAction(orderId, {
-        progress: nextProgress,
-      });
+      const res = order.linked
+        ? order.action
+          ? await advanceOperationalOrderAction({ canonicalId: order.canonicalId, action: order.action })
+          : ({ ok: false, error: "Sem ação disponível." } as const)
+        : order.nextProgress
+          ? await setSaleProgressAction(order.id, { progress: order.nextProgress })
+          : ({ ok: false, error: "Sem ação disponível." } as const);
       if (!res.ok) {
         window.alert(res.error);
         return;
@@ -161,11 +183,12 @@ export function KdsBoard() {
     );
   }
 
-  // Agrupa por progress
+  // Agrupa pela coluna decidida no servidor (venda pura = progress; vinculada = estado da encomenda)
   const byCol: Record<string, Order[]> = {};
   for (const col of COLUMNS) byCol[col.key] = [];
   for (const o of orders) {
-    if (byCol[o.progress]) byCol[o.progress].push(o);
+    const key = o.column ?? o.progress;
+    if (byCol[key]) byCol[key].push(o);
   }
 
   return (
@@ -214,8 +237,7 @@ export function KdsBoard() {
                       key={o.id}
                       order={o}
                       now={now}
-                      nextProgress={col.next}
-                      nextLabel={col.nextLabel}
+                      fallbackLabel={col.nextLabel}
                       onAdvance={advance}
                       pending={pending}
                     />
@@ -233,18 +255,19 @@ export function KdsBoard() {
 function OrderCard({
   order,
   now,
-  nextProgress,
-  nextLabel,
+  fallbackLabel,
   onAdvance,
   pending,
 }: {
   order: Order;
   now: number;
-  nextProgress: SaleProgress | null;
-  nextLabel: string;
-  onAdvance: (id: string, next: SaleProgress) => void;
+  fallbackLabel: string;
+  onAdvance: (order: Order) => void;
   pending: boolean;
 }) {
+  // Botão só quando o servidor ofereceu uma ação que ele mesmo aceitaria (nada de botão "sempre negado").
+  const hasAction = order.linked ? order.action != null : order.nextProgress != null;
+  const label = order.linked ? (order.actionLabel ?? fallbackLabel) : fallbackLabel;
   const since = order.progressUpdatedAt
     ? new Date(order.progressUpdatedAt).getTime()
     : new Date(order.occurredAt).getTime();
@@ -291,14 +314,25 @@ function OrderCard({
           ⚠ Aguardando pagamento
         </p>
       )}
-      {nextProgress && (
+      {order.linked && (
+        <p className="mt-1 text-[10px] font-semibold text-roxa-700">📦 Encomenda</p>
+      )}
+      {order.review && (
+        <p
+          className="mt-1 text-[10px] text-amber-800 border-t border-amber-100 pt-1"
+          title={order.review}
+        >
+          ⚠ Em revisão — sem ação automática
+        </p>
+      )}
+      {hasAction && (
         <button
           type="button"
-          onClick={() => onAdvance(order.id, nextProgress)}
+          onClick={() => onAdvance(order)}
           disabled={pending}
           className="mt-2 inline-flex w-full items-center justify-center gap-1 rounded-md bg-roxa-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-roxa-800 disabled:opacity-50"
         >
-          {nextLabel}
+          {label}
           <ChevronRight className="h-3 w-3" />
         </button>
       )}
