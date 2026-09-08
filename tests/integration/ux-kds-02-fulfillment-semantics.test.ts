@@ -121,6 +121,46 @@ describe("UX-KDS-02 — /hoje (listToday): buckets por classe; um registro, um b
     expect(r.completedTodayCount).toBe(before + 3);
   });
 
+  it("RC §5: PDV (openedInPdv=true) CONCLUIDA → terminal com QUALQUER progress histórico (NOVO…SAIU_ENTREGA): nunca ativo, nunca revisão, conta como concluído", async () => {
+    const before = (await bucketsOf([])).r.completedTodayCount;
+    const rows = await Promise.all((["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA"] as const).map((progress) => mkSale({ ...concluded({ openedInPdv: true }), progress })));
+    const { r, where } = await bucketsOf([]);
+    for (const s of rows) expect(where(s.id), `#${s.number}`).toEqual(["none"]);
+    expect(r.completedTodayCount).toBe(before + rows.length);
+  });
+
+  it("RC §6: SITE pago online (OnlinePayment RECEIVED/CONFIRMED) CONCLUIDA + NOVO/PREPARANDO/PRONTO/SAIU_ENTREGA → NOT terminal, ativo pelo progress; + ENTREGUE → terminal", async () => {
+    const cases = [["NOVO", "RECEBIDO"], ["PREPARANDO", "EM_PRODUCAO"], ["PRONTO", "PRONTO"], ["SAIU_ENTREGA", "EM_ENTREGA"]] as const;
+    const rows = [] as Array<{ id: string; number: number; expected: string }>;
+    for (const [progress, expected] of cases) {
+      const s = await mkSale({ ...concluded({ closedById: null }), source: "SITE", progress });
+      await onlinePaid(s.id, rows.length % 2 ? "CONFIRMED" : "RECEIVED");
+      rows.push({ ...s, expected });
+    }
+    const done = await mkSale({ ...concluded({ closedById: null }), source: "SITE", progress: "ENTREGUE" });
+    await onlinePaid(done.id, "RECEIVED");
+    const { where, item } = await bucketsOf([]);
+    for (const s of rows) {
+      expect(where(s.id), `#${s.number}`).toEqual(["today"]);
+      expect(item(s.id)!.status, `#${s.number}`).toBe(s.expected);
+      expect(item(s.id)!.consistency).toBe("OK");
+      expect(item(s.id)!.capabilities.actions.length).toBeGreaterThan(0);
+    }
+    expect(where(done.id)).toEqual(["none"]);
+  });
+
+  it("RC §7: source=SITE sem pagamento online confirmado (concluída por operador; ou OnlinePayment PENDING) + progress pendente → segue a semântica manual: REVISÃO (source nunca é prova de pagamento)", async () => {
+    const manualSite = await mkSale({ ...concluded(), source: "SITE", progress: "NOVO" });
+    const pendingSite = await mkSale({ ...concluded(), source: "SITE", progress: "NOVO" });
+    await prisma.onlinePayment.create({ data: { saleId: pendingSite.id, customerId, asaasPaymentId: `${PFX}pay-${pendingSite.id}`, asaasCustomerId: `${PFX}cus`, billingType: "PIX" as never, value: "20.00", status: "PENDING", dueDate: new Date(), paidAt: null } });
+    const { where, item } = await bucketsOf([]);
+    for (const s of [manualSite, pendingSite]) {
+      expect(where(s.id), `#${s.number}`).toEqual(["review"]);
+      expect(item(s.id)!.divergence?.kind).toBe("SALE_CONCLUDED_FULFILLMENT_UNRECORDED");
+      expect(item(s.id)!.capabilities.actions).toEqual([]);
+    }
+  });
+
   it("SITE pago online CONCLUIDA + NOVO (PAY-10) → ATIVO hoje: status RECEBIDO, OK, capability CONFIRM (pendência conhecida, NÃO concluído)", async () => {
     const s = await mkSale({ ...concluded({ closedById: null }), source: "SITE", progress: "NOVO" });
     await onlinePaid(s.id, "RECEIVED");
@@ -136,7 +176,7 @@ describe("UX-KDS-02 — /hoje (listToday): buckets por classe; um registro, um b
     expect((await prisma.sale.findUniqueOrThrow({ where: { id: s.id } })).progress).toBe("CONFIRMADO");
   });
 
-  it("manual (WhatsApp/LOJA sem PDV) CONCLUIDA + progress pendente → REVISÃO (SALE_CONCLUDED_FULFILLMENT_UNRECORDED), capabilities [], orquestrador NEGA ×3 ADMIN/OPERADOR, DB/efeitos inalterados", async () => {
+  it("manual (WhatsApp/LOJA sem PDV) CONCLUIDA + progress pendente → REVISÃO (SALE_CONCLUDED_FULFILLMENT_UNRECORDED), capabilities [], orquestrador NEGA ×5 (5 ações) ADMIN e OPERADOR, DB/efeitos/outbox inalterados", async () => {
     const wa = await mkSale({ ...concluded(), source: "WHATSAPP", progress: "CONFIRMADO" });
     const loja = await mkSale({ ...concluded(), source: "LOJA", progress: "NOVO" });
     const { where, item } = await bucketsOf([]);
@@ -150,15 +190,19 @@ describe("UX-KDS-02 — /hoje (listToday): buckets por classe; um registro, um b
       expect(it.capabilities.blockedByDivergence).toBe(true);
     }
     const before = await saleSnap(wa.id);
+    const outboxBefore = await prisma.outboundNotification.count({ where: { aggregateId: wa.id } });
     for (const uid of [adminId, operId]) {
       as(uid);
-      for (const action of ["START_PRODUCTION", "MARK_READY", "COMPLETE"] as const) {
-        const r = await advanceOperationalOrderAction({ canonicalId: `sale:${wa.id}`, action });
-        expect(r.ok, action).toBe(false);
-        if (!r.ok) expect(r.error).toMatch(/entrega não foi registrada|Revisão manual|divergent/i);
+      for (let i = 0; i < 5; i++) {
+        for (const action of ["CONFIRM", "START_PRODUCTION", "MARK_READY", "START_DELIVERY", "COMPLETE"] as const) {
+          const r = await advanceOperationalOrderAction({ canonicalId: `sale:${wa.id}`, action });
+          expect(r.ok, `${uid === adminId ? "ADMIN" : "OPERADOR"} ${action} replay #${i + 1}`).toBe(false);
+          if (!r.ok) expect(r.error).toMatch(/entrega não foi registrada|Revisão manual|divergent/i);
+        }
       }
     }
     expect(await saleSnap(wa.id)).toBe(before);
+    expect(await prisma.outboundNotification.count({ where: { aggregateId: wa.id } })).toBe(outboxBefore);
     // detalhe (getOperationalOrder) reflete a mesma projeção
     const d = await getOperationalOrder(`sale:${wa.id}`, { userId: adminId, role: "ADMIN" });
     expect(d?.consistency).toBe("DIVERGENT"); expect(d?.divergence?.kind).toBe("SALE_CONCLUDED_FULFILLMENT_UNRECORDED");
@@ -167,13 +211,20 @@ describe("UX-KDS-02 — /hoje (listToday): buckets por classe; um registro, um b
   it("resolução da ambiguidade pela superfície existente: KDS 'Entregue' (setSaleProgress ENTREGUE) na venda pura CONCLUIDA só alinha o progress (efeitos 0) → sai da revisão para concluído", async () => {
     const s = await mkSale({ ...concluded(), source: "WHATSAPP", progress: "SAIU_ENTREGA" });
     expect((await bucketsOf([])).where(s.id)).toEqual(["review"]);
-    const stockBefore = await prisma.stockMovement.count({ where: { referenceType: "SALE", referenceId: s.id } });
+    const deltas = async () => JSON.stringify({
+      stock: await prisma.stockMovement.count({ where: { referenceType: "SALE", referenceId: s.id } }),
+      loyalty: await prisma.loyaltyTransaction.count({ where: { saleId: s.id } }),
+      payments: await prisma.salePayment.count({ where: { saleId: s.id } }),
+      totalPaid: String((await prisma.sale.findUniqueOrThrow({ where: { id: s.id }, select: { totalPaid: true } })).totalPaid),
+      closedAt: (await prisma.sale.findUniqueOrThrow({ where: { id: s.id }, select: { closedAt: true } })).closedAt?.toISOString(),
+    });
+    const before = await deltas();
     as(operId);
     const r = await setSaleProgressAction(s.id, { progress: "ENTREGUE" });
     expect(r.ok).toBe(true);
     const after = await prisma.sale.findUniqueOrThrow({ where: { id: s.id } });
-    expect(after.progress).toBe("ENTREGUE"); expect(after.status).toBe("CONCLUIDA");
-    expect(await prisma.stockMovement.count({ where: { referenceType: "SALE", referenceId: s.id } })).toBe(stockBefore); // delta 0
+    expect(after.progress).toBe("ENTREGUE"); expect(after.status).toBe("CONCLUIDA"); // não "reconclui": status/closedAt/pagamentos/estoque/fidelidade iguais
+    expect(await deltas()).toBe(before);
     expect((await bucketsOf([])).where(s.id)).toEqual(["none"]);
   });
 
@@ -192,11 +243,21 @@ describe("UX-KDS-02 — /hoje (listToday): buckets por classe; um registro, um b
     void where; void item;
   });
 
-  it("um registro, um bucket: nenhum id da suíte aparece em mais de uma fila", async () => {
-    const { r } = await bucketsOf([]);
+  it("RC §15: um registro, exatamente um bucket (active | review | completed) — nenhum id em duas filas; terminal-hoje só no contador", async () => {
+    const before = (await bucketsOf([])).r.completedTodayCount;
+    const active = await mkSale({ source: "WHATSAPP", progress: "PREPARANDO" });
+    const review = await mkSale({ ...concluded(), source: "WHATSAPP", progress: "PRONTO" });
+    const completed = await mkSale({ ...concluded({ openedInPdv: true }), progress: "NOVO" });
+    const { r, where } = await bucketsOf([]);
+    expect(where(active.id)).toEqual(["today"]);
+    expect(where(review.id)).toEqual(["review"]);
+    expect(where(completed.id)).toEqual(["none"]);
+    expect(r.completedTodayCount).toBe(before + 1);
     const seen = new Map<string, number>();
     for (const i of [...r.today, ...r.overdue, ...r.review]) seen.set(i.canonicalId, (seen.get(i.canonicalId) ?? 0) + 1);
     for (const [cid, c] of seen) expect(c, cid).toBe(1);
+    expect(r.counts.revisao).toBe(r.review.length);
+    expect(r.totalOrders).toBe(r.today.length + r.overdue.length);
   });
 });
 
@@ -256,6 +317,37 @@ describe("UX-KDS-02b — KDS vinculada: coluna/ação pela encomenda, executada 
       const r = await advanceOperationalOrderAction({ canonicalId: row.canonicalId, action: row.action! });
       expect(r.ok, `${target} → ${row.action}`).toBe(true);
     }
+  });
+
+  it("RC §14 NO DOOMED BUTTONS: toda ação visível no KDS (todas as linhas elegíveis da suíte: venda pura ABERTA, pago online, manual ambígua, vinculadas por estado) é aceita pelo servidor; linhas divergentes vinculadas não têm ação", async () => {
+    // amostra completa das classes
+    await mkSale({ source: "WHATSAPP", progress: "NOVO" });
+    await mkSale({ ...concluded({ closedById: null }), source: "SITE", progress: "PRONTO" }).then((s) => onlinePaid(s.id));
+    await mkSale({ ...concluded(), source: "LOJA", progress: "SAIU_ENTREGA" });
+    await mkLinked("PICKUP", "APROVADA"); await mkLinked("DELIVERY", "EM_PRODUCAO"); await mkLinked("DELIVERY", "PRONTA");
+    const rows = (await getKdsOrders()).filter((o) => o.customerName?.startsWith(PFX));
+    expect(rows.length).toBeGreaterThanOrEqual(6);
+    let executed = 0;
+    for (const o of rows) {
+      const p = projectKdsRow({ id: o.id, status: o.status, progress: o.progress, openedInPdv: o.openedInPdv, onlinePaymentStatus: o.onlinePayment?.status ?? null, orderRequest: o.orderRequest ? { id: o.orderRequest.id, status: o.orderRequest.status, deliveryMode: o.orderRequest.deliveryMode } : null }, "OPERADOR");
+      if (!p.column) continue; // não renderizado
+      as(operId);
+      if (p.linked) {
+        expect(p.nextProgress, `#${o.number} vinculada nunca oferece setSaleProgress`).toBeNull();
+        if (p.action) {
+          const r = await advanceOperationalOrderAction({ canonicalId: p.canonicalId, action: p.action });
+          expect(r.ok, `#${o.number} ${p.canonicalId} ${p.action}: ${!r.ok ? r.error : ""}`).toBe(true);
+          executed++;
+        } else {
+          expect(p.consistency, `#${o.number} sem ação só se divergente`).toBe("DIVERGENT");
+        }
+      } else if (p.nextProgress) {
+        const r = await setSaleProgressAction(o.id, { progress: p.nextProgress });
+        expect(r.ok, `#${o.number} ${p.nextProgress}: ${!r.ok ? r.error : ""}`).toBe(true);
+        executed++;
+      }
+    }
+    expect(executed).toBeGreaterThanOrEqual(6);
   });
 
   it("vinculada divergente (OR PRONTA + Sale CONCLUIDA, R2 na janela): coluna PRONTO, revisão, SEM ação; fabricada COMPLETE → negada", async () => {
