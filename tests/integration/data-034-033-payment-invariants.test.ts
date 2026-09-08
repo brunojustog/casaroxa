@@ -9,7 +9,8 @@ vi.mock("@/server/services/whatsapp.service", async (orig) => (await import("./w
 vi.mock("@/server/services/push.service", () => ({ sendPushToAllUsers: vi.fn().mockResolvedValue(undefined), isPushConfigured: () => true }));
 
 import { prisma } from "@/lib/prisma";
-import { addSalePayment, updateSaleItem, removeSaleItem, completeSaleManually, getSaleById, listSales } from "@/server/services/sales.service";
+import { addSalePayment, updateSaleItem, removeSaleItem, completeSaleManually, getSaleById, listSales, setSaleProgress } from "@/server/services/sales.service";
+import { setOrderRequestStatus } from "@/server/services/order-request.service";
 import { addSalePaymentAction } from "@/server/actions/sales";
 import { computeBasePayable } from "@/domain/payable";
 
@@ -210,6 +211,28 @@ describe("§26/§27 — históricos sobrepagados (perfil O01–O04) continuam le
     await expect(pay(s.id, 0.01)).rejects.toThrow(/já está quitada/);
     await expect(completeSaleManually(s.id, userId)).rejects.toThrow(/total pago \(R\$ 48,00\) é maior que o valor devido \(R\$ 47,95\)/);
     expect((await totals(s.id)).status).toBe("ABERTA");
+  });
+});
+
+describe("RC §19 — overpaid NÃO terminal operacional em prod (perfis O03/O04): o caminho de resolução não passa pelo cap nem pelo gate", () => {
+  it("perfil O04: CONCLUIDA sobrepaga com progress CONFIRMADO → KDS 'Entregue' (setSaleProgress ENTREGUE) continua aceito (só alinha progress; sem checagem de devido)", async () => {
+    const s = await mkSale([{ unitPrice: "62.90" }], { source: "WHATSAPP", status: "CONCLUIDA", progress: "CONFIRMADO", closedAt: new Date(), closedById: userId, totalPaid: "63.00" });
+    await prisma.salePayment.create({ data: { saleId: s.id, method: "DINHEIRO", amount: "63.00", feePercent: "0", feeAmount: "0", netAmount: "63.00" } });
+    const before = JSON.stringify(await totals(s.id));
+    await setSaleProgress(s.id, { progress: "ENTREGUE" } as never, { byUserId: userId });
+    const t = await prisma.sale.findUniqueOrThrow({ where: { id: s.id }, select: { status: true, progress: true, totalPaid: true } });
+    expect(t.progress).toBe("ENTREGUE"); expect(t.status).toBe("CONCLUIDA"); expect(D(t.totalPaid)).toBe("63");
+    expect(JSON.stringify(await totals(s.id))).toBe(before); // totais intactos (progress não está no snapshot)
+  });
+  it("perfil O03: vinculada OR PRONTA + Sale CONCLUIDA sobrepaga (R2) → OR → ENTREGUE pelo lifecycle da encomenda continua aceito (concludeSaleCore no-op; sem cap/gate)", async () => {
+    const s = await mkSale([{ unitPrice: "106.90" }], { source: "OUTRO", status: "CONCLUIDA", progress: "NOVO", closedAt: new Date(), closedById: userId, totalPaid: "109.90" });
+    await prisma.salePayment.create({ data: { saleId: s.id, method: "PIX", amount: "109.90", feePercent: "0", feeAmount: "0", netAmount: "109.90" } });
+    const or = await prisma.orderRequest.create({ data: { customerName: `${PFX}o`, customerPhone: "5514900000399", customerId, deliveryMode: "PICKUP", status: "PRONTA", source: "SITE", kind: "SEMANAL", requestedFor: new Date(), saleId: s.id, approvedAt: new Date(), items: { create: [{ productId, quantity: "1.0000", unitPriceSnapshot: "106.90" }] } }, select: { id: true } });
+    await setOrderRequestStatus(or.id, "ENTREGUE" as never, userId);
+    expect((await prisma.orderRequest.findUniqueOrThrow({ where: { id: or.id } })).status).toBe("ENTREGUE");
+    const t = await prisma.sale.findUniqueOrThrow({ where: { id: s.id }, select: { status: true, totalPaid: true } });
+    expect(t.status).toBe("CONCLUIDA"); expect(D(t.totalPaid)).toBe("109.9");
+    await prisma.orderRequestItem.deleteMany({ where: { orderRequestId: or.id } }); await prisma.orderRequest.delete({ where: { id: or.id } });
   });
 });
 
