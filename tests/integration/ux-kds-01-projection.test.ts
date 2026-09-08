@@ -32,7 +32,7 @@ const concluded = (extra: Record<string, unknown> = {}) => ({ status: "CONCLUIDA
 async function onlinePaid(saleId: string, status: "RECEIVED" | "CONFIRMED" | "PENDING" = "RECEIVED") {
   await prisma.onlinePayment.create({ data: { saleId, customerId, asaasPaymentId: `${PFX}pay-${saleId}`, asaasCustomerId: `${PFX}cus`, billingType: "PIX" as never, value: "20.00", status, dueDate: NOW(), paidAt: status === "PENDING" ? null : NOW() } });
 }
-async function mkLinked(orStatus: "PENDENTE" | "APROVADA" | "EM_PRODUCAO" | "PRONTA" | "ENTREGUE" | "CANCELADA", saleExtra: Record<string, unknown> = {}) {
+async function mkLinked(orStatus: "PENDENTE" | "APROVADA" | "EM_PRODUCAO" | "PRONTA" | "ENTREGUE" | "CANCELADA" | "RECUSADA", saleExtra: Record<string, unknown> = {}) {
   const s = await mkSale({ source: "OUTRO", ...saleExtra });
   await prisma.orderRequest.create({ data: { customerName: `${PFX}o${n++}`, customerPhone: `55149000008${String(n).padStart(2, "0")}`, customerId, deliveryMode: "PICKUP", status: orStatus, source: "SITE", kind: "SEMANAL", requestedFor: NOW(), saleId: s.id, approvedAt: NOW(), items: { create: [{ productId, quantity: "1.0000", unitPriceSnapshot: "20.00" }] } } });
   return s;
@@ -114,9 +114,10 @@ describe("UX-KDS-01.1 — getKdsOrders: elegibilidade operacional (não PDV) × 
     const entregue = await mkLinked("ENTREGUE", concluded());
     const entregueOpen = await mkLinked("ENTREGUE"); // OR entregue + Sale aberta (divergente histórica): a encomenda é a fonte → não
     const cancel = await mkLinked("CANCELADA");
+    const recusada = await mkLinked("RECUSADA");
     const ids = await kdsIds();
     for (const s of [pend, prod, pronta, prontaConcl]) expect(ids.has(s.id), `#${s.number} deveria aparecer`).toBe(true);
-    for (const s of [entregue, entregueOpen, cancel]) expect(ids.has(s.id), `#${s.number} não deveria aparecer`).toBe(false);
+    for (const s of [entregue, entregueOpen, cancel, recusada]) expect(ids.has(s.id), `#${s.number} não deveria aparecer`).toBe(false);
   });
 
   it("janela 24h: ABERTA antiga → não aparece", async () => {
