@@ -192,18 +192,32 @@ export async function getCurrentPdvSale() {
 }
 
 /**
- * KDS (Kitchen Display System) — pedidos em produção pra cozinha.
- * Retorna pedidos com status ABERTA OU CONCLUIDA cujo progress não é
- * ENTREGUE e occurredAt nos últimos 24h (evita exibir histórico antigo).
- * Ordenado por occurredAt ASC pra fila do mais antigo pro mais novo.
+ * KDS (Kitchen Display System) — fila de trabalho FÍSICO pendente (preparar/embalar/entregar).
+ * Semântica adjudicada (UX-KDS-01.1, doc 137): elegibilidade e término são OPERACIONAIS, nunca o
+ * lifecycle econômico. `Sale.status = CONCLUIDA` NÃO implica trabalho terminado (venda paga online ou
+ * quitada antes da entrega continua devendo fulfillment) — regra "só ABERTA" REJEITADA.
+ *   - ELEGÍVEL: venda não aberta no PDV (`openedInPdv = false`). A venda de balcão do PDV é entrega
+ *     imediata por construção (checkout = pagamento + entrega no ato; nunca passa pela cozinha) —
+ *     discriminador persistido explícito, sem inferência por status/horário.
+ *   - TERMINAL (sai da fila): `progress = ENTREGUE` (eixo operacional, F1.1) ou, para venda vinculada a
+ *     encomenda, `OrderRequest.status` terminal (ENTREGUE/CANCELADA/RECUSADA — DATA-018: a encomenda é a
+ *     fonte operacional canônica). CANCELADA nunca entra.
+ *   - Conclusão econômica (webhook PAY-10, `/vendas` manual) NÃO retira da fila: sem `progress = ENTREGUE`
+ *     o dado persistido não prova entrega — a fila prefere mostrar a esconder trabalho.
+ * Janela: occurredAt nos últimos 24h. Ordenado por occurredAt ASC. Somente leitura; 0 lifecycle/schema.
  */
 export async function getKdsOrders() {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
   return prisma.sale.findMany({
     where: {
-      status: { in: ["ABERTA", "CONCLUIDA"] },
+      openedInPdv: false,
+      status: { not: "CANCELADA" },
       progress: { not: "ENTREGUE" },
       occurredAt: { gte: since },
+      OR: [
+        { orderRequest: { is: null } },
+        { orderRequest: { status: { notIn: ["ENTREGUE", "CANCELADA", "RECUSADA"] } } },
+      ],
     },
     orderBy: { occurredAt: "asc" },
     select: {
