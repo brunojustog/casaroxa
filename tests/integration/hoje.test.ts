@@ -31,8 +31,8 @@ describe("B3 listToday — bucketing hoje/atrasados/futuro (SP)", () => {
     const ystDelivered = await mkOR({ status: "ENTREGUE", requestedFor: new Date("2026-03-14T15:00:00Z") }); // ontem, terminal
     // imediato hoje (sem fulfillment) → refDate = createdAt (setado explícito p/ hoje)
     const immediate = await mkSale({ occurredAt: new Date("2026-03-15T14:00:00Z"), createdAt: new Date("2026-03-15T14:00:00Z") });
-    // concluído hoje → contador, fora da fila
-    await mkSale({ status: "CONCLUIDA", occurredAt: new Date("2026-03-15T13:00:00Z"), createdAt: new Date("2026-03-15T13:00:00Z"), closedAt: new Date("2026-03-15T13:30:00Z") });
+    // concluído hoje (PDV: entrega no ato — UX-KDS-02) → contador, fora da fila
+    await mkSale({ status: "CONCLUIDA", openedInPdv: true, occurredAt: new Date("2026-03-15T13:00:00Z"), createdAt: new Date("2026-03-15T13:00:00Z"), closedAt: new Date("2026-03-15T13:30:00Z") });
 
     const r = await listToday(ACTOR, now);
     const mineToday = r.today.filter((i) => i.customer.name?.startsWith(PFX));

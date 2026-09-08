@@ -124,11 +124,13 @@ describe("F1.0 §6–§7 — venda PURA → OperationalOrder → COMPLETE (carac
     expect(caps.actions).toEqual([]);
   });
 
-  it("F1.1-UX (doc 131): read model puro — ABERTA×ENTREGUE (sem closedAt) → DIVERGENT (estado impossivel hoje, DATA-031 historico); CONCLUIDA×NOVO → OK; vinculada PRONTA×CONCLUIDA → DIVERGENT", () => {
+  it("F1.1-UX (doc 131): read model puro — ABERTA×ENTREGUE (sem closedAt) → DIVERGENT (estado impossivel hoje, DATA-031 historico); CONCLUIDA×NOVO manual → DIVERGENT (UX-KDS-02: entrega nao registrada), PDV → OK; vinculada PRONTA×CONCLUIDA → DIVERGENT", () => {
     const a = deriveOperationalStatus({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "ENTREGUE" });
     expect(a).toMatchObject({ status: "ENTREGUE", consistency: "DIVERGENT" });
     expect(a.divergence?.kind).toBe("SALE_OPEN_PROGRESS_DELIVERED");
-    expect(deriveOperationalStatus({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "NOVO" })).toMatchObject({ status: "ENTREGUE", consistency: "OK" });
+    // UX-KDS-02 (doc 140): conclusão ECONÔMICA não é entrega. Manual sem entrega registrada → revisão; PDV (entrega no ato) → ENTREGUE OK.
+    expect(deriveOperationalStatus({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "NOVO" })).toMatchObject({ status: "RECEBIDO", consistency: "DIVERGENT", divergence: { kind: "SALE_CONCLUDED_FULFILLMENT_UNRECORDED" } });
+    expect(deriveOperationalStatus({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "NOVO", openedInPdv: true })).toMatchObject({ status: "ENTREGUE", consistency: "OK" });
     expect(deriveOperationalStatus({ orderRequestStatus: "PRONTA", saleStatus: "CONCLUIDA", saleProgress: "NOVO" }).consistency).toBe("DIVERGENT");
   });
 

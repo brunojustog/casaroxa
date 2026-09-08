@@ -112,7 +112,8 @@ describe("OperationalOrder read model (B1)", () => {
   });
 
   it("detail: getOperationalOrder por canonicalId + timeline comprovável", async () => {
-    const sale = await mkSale({ source: "LOJA", status: "CONCLUIDA", totalRevenue: "10.00", totalPaid: "10.00", closedAt: now });
+    // UX-KDS-02: terminal operacional exige entrega registrada (progress ENTREGUE) ou PDV — status CONCLUIDA sozinho é revisão.
+    const sale = await mkSale({ source: "LOJA", status: "CONCLUIDA", progress: "ENTREGUE", totalRevenue: "10.00", totalPaid: "10.00", closedAt: now });
     const d = await getOperationalOrder(`sale:${sale.id}`, ACTOR);
     expect(d).not.toBeNull();
     expect(d!.status).toBe("ENTREGUE");

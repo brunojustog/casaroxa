@@ -88,10 +88,36 @@ describe("deriveOperationalStatus (+ consistency + divergence) — F1.1-UX (doc 
     expect(a).toMatchObject({ status: "CANCELADO", consistency: "DIVERGENT" }); expect(a.divergence?.kind).toBe("CANCEL_MISMATCH");
     expect(S({ orderRequestStatus: "CANCELADA", saleStatus: "CONCLUIDA", saleProgress: "NOVO" }).divergence?.kind).toBe("CANCEL_MISMATCH");
   });
-  it("Sale pura: CONCLUIDA → ENTREGUE OK (qualquer progress: PDV/balcao/online nao usam progress); ABERTA → progress", () => {
+  // UX-KDS-02 (doc 140): conclusão ECONÔMICA (status) ≠ conclusão OPERACIONAL (fulfillment). Só dados persistidos
+  // confiáveis decidem: progress ENTREGUE, openedInPdv (entrega no ato) ou conclusão pelo pagamento online (webhook).
+  it("Sale pura CONCLUIDA + progress ENTREGUE → ENTREGUE OK (fulfillment registrado), qualquer origem", () => {
+    expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "ENTREGUE" })).toEqual(okk("ENTREGUE"));
+    expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "ENTREGUE", concludedByPayment: true })).toEqual(okk("ENTREGUE"));
+  });
+  it("PDV (openedInPdv=true) CONCLUIDA → ENTREGUE OK com qualquer progress (checkout = pagamento + entrega no ato)", () => {
     for (const pr of ["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA", "ENTREGUE"]) {
-      expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: pr })).toEqual(okk("ENTREGUE"));
+      expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: pr, openedInPdv: true })).toEqual(okk("ENTREGUE"));
     }
+  });
+  it("SITE pago online (concludedByPayment) CONCLUIDA + NOVO → RECEBIDO OK (pendência CONHECIDA, não concluído operacionalmente); + PRONTO → PRONTO", () => {
+    expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "NOVO", concludedByPayment: true })).toEqual(okk("RECEBIDO"));
+    expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "PREPARANDO", concludedByPayment: true })).toEqual(okk("EM_PRODUCAO"));
+    expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "PRONTO", concludedByPayment: true })).toEqual(okk("PRONTO"));
+    expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "SAIU_ENTREGA", concludedByPayment: true })).toEqual(okk("EM_ENTREGA"));
+  });
+  it("manual (WhatsApp/LOJA sem PDV) CONCLUIDA + progress não terminal → AMBÍGUO: DIVERGENT/revisão, nem ENTREGUE nem ativo, sem reparo", () => {
+    for (const pr of ["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA"]) {
+      const r = S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: pr });
+      expect(r.consistency, pr).toBe("DIVERGENT");
+      expect(r.status, pr).not.toBe("ENTREGUE");
+      expect(r.divergence).toMatchObject({ kind: "SALE_CONCLUDED_FULFILLMENT_UNRECORDED", reviewRequired: true, autoRepair: false });
+      expect(r.divergence!.message).toMatch(/entrega não foi registrada/);
+      expect(r.divergence!.message).toMatch(/Nenhuma ação automática/);
+    }
+    // omitir os discriminadores == false (compat com chamadores antigos → nunca "conclui" por omissão)
+    expect(S({ orderRequestStatus: null, saleStatus: "CONCLUIDA", saleProgress: "NOVO", openedInPdv: false, concludedByPayment: false }).consistency).toBe("DIVERGENT");
+  });
+  it("Sale pura ABERTA → progress (inalterado)", () => {
     expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "NOVO" })).toEqual(okk("RECEBIDO"));
     expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "PREPARANDO" })).toEqual(okk("EM_PRODUCAO"));
     expect(S({ orderRequestStatus: null, saleStatus: "ABERTA", saleProgress: "PRONTO" })).toEqual(okk("PRONTO"));

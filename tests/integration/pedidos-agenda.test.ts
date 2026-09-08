@@ -119,7 +119,8 @@ describe("B2 /pedidos/[...] — detalhe", () => {
   });
 
   it("detalhe de Sale: itens da própria Sale + timeline comprovável", async () => {
-    const s = await mkSale({ status: "CONCLUIDA", totalRevenue: "20.00", totalPaid: "20.00", closedAt: now });
+    // UX-KDS-02: terminal operacional exige entrega registrada (progress ENTREGUE) ou PDV.
+    const s = await mkSale({ status: "CONCLUIDA", progress: "ENTREGUE", totalRevenue: "20.00", totalPaid: "20.00", closedAt: now });
     await addSaleItem(s.id);
     const d = await getOperationalOrder(`sale:${s.id}`, ACTOR);
     expect(d!.status).toBe("ENTREGUE");
