@@ -4,11 +4,10 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 vi.mock("@/server/auth", () => ({ auth: async () => null, signOut: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
-// UX-KDS-01 (doc 136) — KDS = trabalho físico pendente da cozinha (eixo progress), não lifecycle financeiro.
-// Matriz do GO §15: ABERTA+{NOVO,PREPARANDO,PRONTO} aparecem; CONCLUIDA+{NOVO,PREPARANDO,PRONTO,SAIU_ENTREGA,ENTREGUE}
-// NÃO aparecem (conclusão manual/PDV/vinculada = entregue no balcão / encomenda entregue), EXCETO a venda concluída
-// por pagamento online (PAY-10: webhook conclui antes do preparo) com progress ≠ ENTREGUE. Linked: ABERTA continua
-// (comportamento atual), CONCLUIDA (via OR ENTREGUE) sai. A query não muta nada.
+// UX-KDS-01.1 (doc 137) — KDS = trabalho FÍSICO pendente. Eixos separados: econômico (Sale.status) × operacional
+// (Sale.progress / OrderRequest.status). Elegibilidade = não é venda de balcão do PDV (`openedInPdv=false`, entrega
+// imediata por construção). Terminal = progress ENTREGUE (standalone) ou OrderRequest terminal (vinculada).
+// `status = CONCLUIDA` NUNCA é critério de fila (regra "só ABERTA" REJEITADA; heurística por OnlinePayment REJEITADA).
 import { prisma } from "@/lib/prisma";
 import { getKdsOrders } from "@/server/services/sales.service";
 
@@ -33,7 +32,7 @@ const concluded = (extra: Record<string, unknown> = {}) => ({ status: "CONCLUIDA
 async function onlinePaid(saleId: string, status: "RECEIVED" | "CONFIRMED" | "PENDING" = "RECEIVED") {
   await prisma.onlinePayment.create({ data: { saleId, customerId, asaasPaymentId: `${PFX}pay-${saleId}`, asaasCustomerId: `${PFX}cus`, billingType: "PIX" as never, value: "20.00", status, dueDate: NOW(), paidAt: status === "PENDING" ? null : NOW() } });
 }
-async function mkLinked(orStatus: "PRONTA" | "ENTREGUE", saleExtra: Record<string, unknown> = {}) {
+async function mkLinked(orStatus: "PENDENTE" | "APROVADA" | "EM_PRODUCAO" | "PRONTA" | "ENTREGUE" | "CANCELADA", saleExtra: Record<string, unknown> = {}) {
   const s = await mkSale({ source: "OUTRO", ...saleExtra });
   await prisma.orderRequest.create({ data: { customerName: `${PFX}o${n++}`, customerPhone: `55149000008${String(n).padStart(2, "0")}`, customerId, deliveryMode: "PICKUP", status: orStatus, source: "SITE", kind: "SEMANAL", requestedFor: NOW(), saleId: s.id, approvedAt: NOW(), items: { create: [{ productId, quantity: "1.0000", unitPriceSnapshot: "20.00" }] } } });
   return s;
@@ -61,71 +60,68 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe("UX-KDS-01 — getKdsOrders projeta trabalho físico pendente, não lifecycle financeiro", () => {
-  it("ABERTA + NOVO / PREPARANDO / PRONTO → aparecem (trabalho pendente)", async () => {
-    const a = await mkSale({ progress: "NOVO" });
-    const b = await mkSale({ progress: "PREPARANDO" });
-    const c = await mkSale({ progress: "PRONTO" });
+describe("UX-KDS-01.1 — getKdsOrders: elegibilidade operacional (não PDV) × término operacional (progress / encomenda)", () => {
+  it("CRÍTICO: conclusão ECONÔMICA não implica conclusão OPERACIONAL — CONCLUIDA + NOVO/CONFIRMADO/PREPARANDO/PRONTO/SAIU_ENTREGA (não PDV, sem pagamento online) → APARECEM", async () => {
+    // Falha em qualquer implementação que use só Sale.status (ou OnlinePayment) como critério de fila.
+    const rows = await Promise.all((["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA"] as const).map((progress) => mkSale({ ...concluded(), source: "WHATSAPP", progress })));
+    const ids = await kdsIds();
+    for (const s of rows) expect(ids.has(s.id), `#${s.number}`).toBe(true);
+  });
+
+  it("PDV imediato (openedInPdv=true): CONCLUIDA + NOVO → NÃO aparece; ABERTA + NOVO (PDV) → NÃO aparece (nunca é cozinha)", async () => {
+    const pdvDone = await mkSale({ ...concluded({ openedInPdv: true }), progress: "NOVO" });
+    const pdvOpen = await mkSale({ openedInPdv: true, progress: "NOVO" });
+    const ids = await kdsIds();
+    expect(ids.has(pdvDone.id)).toBe(false);
+    expect(ids.has(pdvOpen.id)).toBe(false);
+  });
+
+  it("ABERTA + NOVO / PREPARANDO / PRONTO (site, WhatsApp, loja manual) → aparecem", async () => {
+    const a = await mkSale({ source: "SITE", progress: "NOVO" });
+    const b = await mkSale({ source: "WHATSAPP", progress: "PREPARANDO" });
+    const c = await mkSale({ source: "LOJA", progress: "PRONTO" });
     const ids = await kdsIds();
     expect(ids.has(a.id) && ids.has(b.id) && ids.has(c.id)).toBe(true);
   });
 
-  it("ABERTA + ENTREGUE (divergente F1.1) e CANCELADA → não aparecem", async () => {
-    const a = await mkSale({ progress: "ENTREGUE" });
-    const b = await mkSale({ status: "CANCELADA", cancelledAt: NOW() });
+  it("online pago (PAY-10: CONCLUIDA por webhook) + fulfillment pendente → APARECE; com progress ENTREGUE → não; PENDING + ABERTA → aparece", async () => {
+    const paidPending = await mkSale({ ...concluded(), source: "SITE", progress: "NOVO", closedById: null });
+    await onlinePaid(paidPending.id, "RECEIVED");
+    const paidDone = await mkSale({ ...concluded(), source: "SITE", progress: "ENTREGUE", closedById: null });
+    await onlinePaid(paidDone.id, "CONFIRMED");
+    const unpaidOpen = await mkSale({ source: "SITE", progress: "NOVO" });
+    await onlinePaid(unpaidOpen.id, "PENDING");
     const ids = await kdsIds();
-    expect(ids.has(a.id)).toBe(false);
-    expect(ids.has(b.id)).toBe(false);
+    expect(ids.has(paidPending.id)).toBe(true);
+    expect(ids.has(paidDone.id)).toBe(false);
+    expect(ids.has(unpaidOpen.id)).toBe(true);
   });
 
-  it("CONCLUIDA + NOVO / PREPARANDO / PRONTO / SAIU_ENTREGA / ENTREGUE (conclusão manual: PDV e /vendas) → NÃO aparecem", async () => {
-    const pdvNovo = await mkSale({ ...concluded({ openedInPdv: true }), progress: "NOVO" });
-    const manualNovo = await mkSale({ ...concluded(), source: "WHATSAPP", progress: "NOVO" });
-    const prep = await mkSale({ ...concluded(), progress: "PREPARANDO" });
-    const pronto = await mkSale({ ...concluded(), progress: "PRONTO" });
-    const saiu = await mkSale({ ...concluded(), progress: "SAIU_ENTREGA" });
-    const entregue = await mkSale({ ...concluded(), progress: "ENTREGUE" });
+  it("término operacional real: progress ENTREGUE (ABERTA divergente ou CONCLUIDA) e CANCELADA → NÃO aparecem", async () => {
+    const openDelivered = await mkSale({ progress: "ENTREGUE" });
+    const doneDelivered = await mkSale({ ...concluded(), progress: "ENTREGUE" });
+    const cancelled = await mkSale({ status: "CANCELADA", cancelledAt: NOW() });
+    const cancelledPronto = await mkSale({ status: "CANCELADA", cancelledAt: NOW(), progress: "PRONTO" });
     const ids = await kdsIds();
-    for (const s of [pdvNovo, manualNovo, prep, pronto, saiu, entregue]) expect(ids.has(s.id), `#${s.number}`).toBe(false);
+    for (const s of [openDelivered, doneDelivered, cancelled, cancelledPronto]) expect(ids.has(s.id), `#${s.number}`).toBe(false);
   });
 
-  it("CONCLUIDA por pagamento ONLINE (PAY-10, RECEIVED/CONFIRMED) + progress ≠ ENTREGUE → APARECE (cozinha ainda tem trabalho)", async () => {
-    const received = await mkSale({ ...concluded(), source: "SITE", progress: "NOVO" });
-    await onlinePaid(received.id, "RECEIVED");
-    const confirmed = await mkSale({ ...concluded(), source: "SITE", progress: "PREPARANDO" });
-    await onlinePaid(confirmed.id, "CONFIRMED");
-    const delivered = await mkSale({ ...concluded(), source: "SITE", progress: "ENTREGUE" });
-    await onlinePaid(delivered.id, "RECEIVED");
+  it("vinculada: encomenda não terminal (PENDENTE/APROVADA/EM_PRODUCAO/PRONTA) → aparece (mesmo com Sale CONCLUIDA); encomenda ENTREGUE/CANCELADA → NÃO aparece", async () => {
+    const pend = await mkLinked("APROVADA");
+    const prod = await mkLinked("EM_PRODUCAO");
+    const pronta = await mkLinked("PRONTA");
+    const prontaConcl = await mkLinked("PRONTA", concluded()); // R2-equivalente dentro da janela: encomenda ainda aberta → trabalho pendente
+    const entregue = await mkLinked("ENTREGUE", concluded());
+    const entregueOpen = await mkLinked("ENTREGUE"); // OR entregue + Sale aberta (divergente histórica): a encomenda é a fonte → não
+    const cancel = await mkLinked("CANCELADA");
     const ids = await kdsIds();
-    expect(ids.has(received.id)).toBe(true);
-    expect(ids.has(confirmed.id)).toBe(true);
-    expect(ids.has(delivered.id)).toBe(false);
+    for (const s of [pend, prod, pronta, prontaConcl]) expect(ids.has(s.id), `#${s.number} deveria aparecer`).toBe(true);
+    for (const s of [entregue, entregueOpen, cancel]) expect(ids.has(s.id), `#${s.number} não deveria aparecer`).toBe(false);
   });
 
-  it("online PENDING + venda ABERTA → aparece (trabalho pendente, pagamento não conta); online PENDING + CONCLUIDA manual → não", async () => {
-    const open = await mkSale({ source: "SITE", progress: "NOVO" });
-    await onlinePaid(open.id, "PENDING");
-    const manual = await mkSale({ ...concluded(), source: "SITE", progress: "NOVO" });
-    await onlinePaid(manual.id, "PENDING");
-    const ids = await kdsIds();
-    expect(ids.has(open.id)).toBe(true);
-    expect(ids.has(manual.id)).toBe(false);
-  });
-
-  it("vinculada: OR PRONTA + Sale ABERTA → aparece (comportamento atual); OR ENTREGUE + Sale CONCLUIDA (DATA-018) → não", async () => {
-    const open = await mkLinked("PRONTA");
-    const done = await mkLinked("ENTREGUE", concluded());
-    const ids = await kdsIds();
-    expect(ids.has(open.id)).toBe(true);
-    expect(ids.has(done.id)).toBe(false);
-  });
-
-  it("janela: ABERTA fora de 24h → não aparece; R2-equivalente (CONCLUIDA histórica, OR PRONTA) → não aparece", async () => {
+  it("janela 24h: ABERTA antiga → não aparece", async () => {
     const old = await mkSale({ occurredAt: OLD() });
-    const r2 = await mkLinked("PRONTA", { ...concluded(), occurredAt: OLD(), closedAt: OLD() });
-    const ids = await kdsIds();
-    expect(ids.has(old.id)).toBe(false);
-    expect(ids.has(r2.id)).toBe(false);
+    expect((await kdsIds()).has(old.id)).toBe(false);
   });
 
   it("a query não muta nenhuma venda (snapshot idêntico após 3 leituras)", async () => {
