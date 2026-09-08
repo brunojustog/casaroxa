@@ -77,8 +77,8 @@ describe("§13/§14 — cap direto e cumulativo (Decimal exato)", () => {
 });
 
 describe("§15/§16 — concorrência (lock FOR UPDATE da Sale)", () => {
-  it("exato: A=50 ∥ B=50 sobre 50 → 1 sucesso, 1 negação, 1 linha, totalPaid 50 (×5 rodadas)", async () => {
-    for (let round = 0; round < 5; round++) {
+  it("exato: A=50 ∥ B=50 sobre 50 → 1 sucesso, 1 negação, 1 linha, totalPaid 50 (×10 rodadas)", async () => {
+    for (let round = 0; round < 10; round++) {
       const s = await mkSale([{ unitPrice: "50.00" }]);
       const r = await Promise.allSettled([pay(s.id, 50), addSalePayment(s.id, { method: "DINHEIRO", amount: 50 } as never)]);
       expect(r.filter((x) => x.status === "fulfilled").length, `rodada ${round}`).toBe(1);
@@ -87,8 +87,8 @@ describe("§15/§16 — concorrência (lock FOR UPDATE da Sale)", () => {
       expect(D((await totals(s.id)).totalPaid)).toBe("50");
     }
   });
-  it("parcial incompatível: A=70 ∥ B=70 sobre 100 → só uma persiste; compatível: A=40 ∥ B=60 → ambas, totalPaid 100 (×3)", async () => {
-    for (let round = 0; round < 3; round++) {
+  it("parcial incompatível: A=70 ∥ B=70 sobre 100 → só uma persiste; compatível: A=40 ∥ B=60 → ambas, totalPaid 100 (×5)", async () => {
+    for (let round = 0; round < 5; round++) {
       const s = await mkSale([{ unitPrice: "100.00" }]);
       const r = await Promise.allSettled([pay(s.id, 70), addSalePayment(s.id, { method: "DINHEIRO", amount: 70 } as never)]);
       expect(r.filter((x) => x.status === "fulfilled").length).toBe(1);
