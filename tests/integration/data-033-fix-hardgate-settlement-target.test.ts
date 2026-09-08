@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
-// DATA-033 FIX — HARD GATE §1/§2 (doc 144): o "valor devido" NÃO é único no domínio. Caracterização (sem fix):
-//  - F1.2 `assertSaleSettledForCompletion`: restante = totalRevenue − totalPaid − descontoExplícito  (IGNORA couponDiscount)
-//  - `initiateSalePayment` (cobrança online) e fidelidade: devido = totalRevenue − couponDiscount
-// Enquanto os dois discordarem, um invariante `Σ pagos ≤ devido` teria de escolher um lado. GO §2: STOP + finding.
+// DATA-034 — HARD GATE do doc 144 → GREEN sob a semântica aprovada (doc 145 §29):
+//   basePayable = totalRevenue − couponDiscount ; effectiveSettlementTarget = basePayable − explicitDiscount.
+// HISTÓRICO (RED em ee312f1): F1.2 ignorava o cupom — pagar 40 numa venda 50 c/ cupom 10 era negado ("faltam R$ 10,00").
 vi.mock("@/server/auth-helpers", () => {
   class BusinessError extends Error {}
   class UnauthorizedError extends Error {}
@@ -30,16 +29,15 @@ const PFX = "d033hg-";
 let productId = "", userId = "", customerId = "";
 
 async function couponSale() {
-  // Venda de site com cupom (como `createPublicOrder` grava): itens 50.00, couponDiscount 10.00 → cliente deve 40.00
-  const s = await prisma.sale.create({
+  return prisma.sale.create({
     data: {
       source: "SITE", status: "ABERTA", progress: "NOVO", customerName: `${PFX}s`, customerId, totalRevenue: "50.00", couponDiscount: "10.00", couponCode: `${PFX}CUPOM`,
       items: { create: [{ productId, quantity: "1.0000", unitPrice: "50.00", unitCost: "1.0000", totalPrice: "50.00", totalCost: "1.0000" }] },
     },
     select: { id: true, number: true },
   });
-  return s;
 }
+const sale = (id: string) => prisma.sale.findUniqueOrThrow({ where: { id }, select: { status: true, totalPaid: true, totalRevenue: true, couponDiscount: true, totalDiscount: true } });
 
 beforeAll(async () => {
   userId = (await prisma.user.upsert({ where: { email: `${PFX}u@t.local` }, update: { active: true }, create: { email: `${PFX}u@t.local`, name: `${PFX}u`, passwordHash: "x", role: "ADMIN" }, select: { id: true } })).id;
@@ -61,28 +59,49 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe("HARD GATE — valor devido canônico: cobrança online × quitação F1.2 discordam quando há cupom", () => {
-  it("cobrança online (`initiateOnlinePayment`) cobra totalRevenue − couponDiscount = 40.00", async () => {
+describe("DATA-034 — valor devido canônico: cobrança, cap e quitação F1.2 concordam (cupom contado exatamente uma vez)", () => {
+  it("§7/§29: cobrança online (`initiateOnlinePayment`) = basePayable = 40 (revenue 50 − cupom 10)", async () => {
     const s = await couponSale();
     asaas.createAsaasPayment.mockResolvedValueOnce({ ok: true, payment: { id: `pay_${s.id}`, status: "PENDING", invoiceUrl: null, dueDate: new Date().toISOString() } });
-    const err = await initiateOnlinePayment({ kind: "sale", saleId: s.id, billingType: "PIX", cpfCnpj: "52998224725" } as never).then(() => null, (e: Error) => e.message); if (err) console.log("initiate threw:", err);
+    const err = await initiateOnlinePayment({ kind: "sale", saleId: s.id, billingType: "PIX", cpfCnpj: "52998224725" } as never).then(() => null, (e: Error) => e.message);
+    if (err) console.log("pós-cobrança (mock parcial do Asaas):", err); // o ponto do teste é o VALOR enviado à cobrança
     const call = asaas.createAsaasPayment.mock.calls.at(-1)?.[0] as { value?: number } | undefined;
     expect(call?.value).toBe(40);
   });
-  it("quitação manual F1.2: pagar exatamente o que o cliente deve (40.00) → conclusão NEGADA ('faltam R$ 10,00'): o gate usa totalRevenue bruto e ignora o cupom", async () => {
+  it("§3/§29: revenue 50, cupom 10, pago 40, explicit 0 → quitação ALLOW (era RED: 'faltam R$ 10,00')", async () => {
     const s = await couponSale();
     await addSalePayment(s.id, { method: "PIX", amount: 40 } as never);
-    await expect(completeSaleManually(s.id, userId)).rejects.toThrow(/faltam R\$ 10,00/);
-  });
-  it("consequência: para quitar manualmente uma venda com cupom hoje é preciso pagar o BRUTO (50.00) — 10.00 acima do devido — ou informar o cupom de novo como 'desconto explícito'", async () => {
-    const s = await couponSale();
-    await addSalePayment(s.id, { method: "PIX", amount: 50 } as never);
     await completeSaleManually(s.id, userId);
-    const t = await prisma.sale.findUniqueOrThrow({ where: { id: s.id }, select: { status: true, totalPaid: true, totalRevenue: true, couponDiscount: true } });
-    expect(t.status).toBe("CONCLUIDA"); expect(String(t.totalPaid)).toBe("50"); expect(String(t.couponDiscount)).toBe("10");
-    const s2 = await couponSale();
-    await addSalePayment(s2.id, { method: "PIX", amount: 40 } as never);
-    await completeSaleManually(s2.id, userId, { explicitDiscount: 10 });
-    expect((await prisma.sale.findUniqueOrThrow({ where: { id: s2.id }, select: { status: true } })).status).toBe("CONCLUIDA");
+    const t = await sale(s.id);
+    expect(t.status).toBe("CONCLUIDA"); expect(String(t.totalPaid)).toBe("40"); expect(String(t.couponDiscount)).toBe("10");
+  });
+  it("§29: revenue 50, cupom 10 → pagar 50 (o bruto) é NEGADO pelo cap (saldo restante 40)", async () => {
+    const s = await couponSale();
+    await expect(addSalePayment(s.id, { method: "PIX", amount: 50 } as never)).rejects.toThrow(/saldo restante de R\$ 40,00/);
+    expect(String((await sale(s.id)).totalPaid)).toBe("0");
+  });
+  it("§4/§29: revenue 50, cupom 10, pago 40, explicit 10 → target 30 < pago → conclusão NEGADA com erro humano", async () => {
+    const s = await couponSale();
+    await addSalePayment(s.id, { method: "PIX", amount: 40 } as never);
+    await expect(completeSaleManually(s.id, userId, { explicitDiscount: 10 })).rejects.toThrow(/desconto informado \(R\$ 10,00\) reduziria o valor devido para R\$ 30,00, menos do que o total já pago \(R\$ 40,00\)/);
+    expect((await sale(s.id)).status).toBe("ABERTA");
+  });
+  it("§29: revenue 50, cupom 10, pago 30, explicit 10 → target 30 = pago → ALLOW", async () => {
+    const s = await couponSale();
+    await addSalePayment(s.id, { method: "PIX", amount: 30 } as never);
+    await completeSaleManually(s.id, userId, { explicitDiscount: 10 });
+    expect((await sale(s.id)).status).toBe("CONCLUIDA");
+  });
+  it("§2: sem cupom, revenue 50, explicit 10 → target 40; pago 40 → ALLOW; pago 45 + explicit 10 → NEGADA (45 > 40); explicit 5 → ALLOW", async () => {
+    const mk = () => prisma.sale.create({ data: { source: "LOJA", status: "ABERTA", progress: "NOVO", customerName: `${PFX}s`, totalRevenue: "50.00", items: { create: [{ productId, quantity: "1.0000", unitPrice: "50.00", unitCost: "1.0000", totalPrice: "50.00", totalCost: "1.0000" }] } }, select: { id: true } });
+    const a = await mk();
+    await addSalePayment(a.id, { method: "DINHEIRO", amount: 40 } as never);
+    await completeSaleManually(a.id, userId, { explicitDiscount: 10 });
+    expect((await sale(a.id)).status).toBe("CONCLUIDA");
+    const b = await mk();
+    await addSalePayment(b.id, { method: "DINHEIRO", amount: 45 } as never);
+    await expect(completeSaleManually(b.id, userId, { explicitDiscount: 10 })).rejects.toThrow(/menos do que o total já pago \(R\$ 45,00\)/);
+    await completeSaleManually(b.id, userId, { explicitDiscount: 5 });
+    expect((await sale(b.id)).status).toBe("CONCLUIDA");
   });
 });
