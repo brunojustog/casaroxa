@@ -89,7 +89,8 @@ Arquivo único de runtime: `src/server/services/sales.service.ts` (`getKdsOrders
 
 **RED em `2aaed9a` (prod): 3 falhas / 5 passam** (as três de "concluída não aparece"). **GREEN com o fix: 8/8.**
 
-Suítes (worktree `F:	mpcx-kds`, staging `:5544`, sem waiver): targeted 15 arquivos / 119 (1 falha de ordem em `data-019-invariants` #19 — outbox worker; passa isolada) · unit 12 / 107 · components 8 / 46 · security 22 / 189 · **integração completa re-executada limpa: 49 arquivos / 337 testes verdes** (a 1ª rodada teve 1 falha de ordem em `data-019-cancel-loyalty` #16 — worker de outbox; isolada 11/11 e em par com o teste novo 19/19; nenhuma relação com o KDS) · tsc 0 · lint "No ESLint warnings or errors" · audit 0.
+Suítes (worktree `F:	mp
+cx-kds`, staging `:5544`, sem waiver): targeted 15 arquivos / 119 (1 falha de ordem em `data-019-invariants` #19 — outbox worker; passa isolada) · unit 12 / 107 · components 8 / 46 · security 22 / 189 · **integração completa re-executada limpa: 49 arquivos / 337 testes verdes** (a 1ª rodada teve 1 falha de ordem em `data-019-cancel-loyalty` #16 — worker de outbox; isolada 11/11 e em par com o teste novo 19/19; nenhuma relação com o KDS) · tsc 0 · lint "No ESLint warnings or errors" · audit 0.
 
 ## 10. Browser (staging, fixtures sintéticas `kdsb-*`)
 
@@ -114,6 +115,8 @@ Todas na suíte completa 49/337 verde: DATA-031 (`f1-1-terminal-completion`), DA
 Nenhuma atualização em massa (`CONCLUIDA + NOVO → ENTREGUE` **não** executada nem proposta). Os 158 registros concluídos permanecem como estão; os 9 R2 (DATA-032-R) não recebem mutação e continuam fora do KDS (janela) e como "Revisão" em `/hoje`. O fix é apenas de leitura; `production data mutation = 0`.
 
 ## 13. Veredito
+
+> **SUPERSEDED (2026-09-08, doc 137):** a regra H2 (§6–§8) usava `OnlinePayment` como heurística e escondia vendas concluídas manualmente que ainda deviam entrega; `137d8e7` não pode ser deployado. Regra vigente (H2A) e runtime `9a71988` no doc 137. Recon (§3–§5) e a rejeição de H1 permanecem válidos.
 
 **UX-KDS-01 = FIXED IN STAGING / READY FOR RC** (não deployado). Regra: KDS = trabalho físico pendente — ABERTA com progress ≠ ENTREGUE, ou CONCLUIDA por pagamento online (RECEIVED/CONFIRMED) com progress ≠ ENTREGUE. Lifecycle inalterado; schema/migration/dados 0. Runtime candidato **`137d8e7`** (= prod `2aaed9a` + `getKdsOrders`), testes `f2ba986`, docs (este). Próximo passo recomendado: RC/deploy curto sobre `2aaed9a` (swap de imagem, 0 migrations) com o mesmo runbook do doc 135, após GO; e registrar **UX-KDS-02** (vinculadas no KDS pela Sale.progress; "Entregue" falha pelo guard de vinculada; fonte correta = OperationalOrder) como follow-up não bloqueante para F2.
 

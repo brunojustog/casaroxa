@@ -97,7 +97,9 @@ Nenhuma Sale é reaberta ou alterada (§13 do GO): a fila é uma leitura. Arquiv
 | **RED** em `2aaed9a` (prod) | 2 falhas (PDV aparece; vinculada ENTREGUE+ABERTA aparece) |
 | **RED** em `137d8e7` (H2/OnlinePayment) | 3 falhas — inclui o teste crítico (esconde CONCLUIDA manual pendente) e vinculada PRONTA+CONCLUIDA |
 
-(§12-A — suítes de regressão: preenchido na execução.)
+Suítes (worktree `F:	mpcx-kds`, staging `:5544`, sem waiver): targeted 15 arquivos / 119 (1 falha de ordem em `data-019-invariants` #19 — outbox worker, dependente da ordem do subconjunto; isolada 5/5 e verde na suíte completa) · unit 12 / 107 · components 8 / 46 · security 22 / 189 · **integração completa: 49 arquivos / 337 testes verdes na primeira execução** (inclui R-b `opord-divergence-deny` 6/6, DATA-031 `f1-1-terminal-completion`, DATA-032 `f1-2-data-032-completion-boundary`, DATA-018 `data-018-entregue-sem-efeitos` + `b31-delivery-bridge`, PAY-10 `pay-10-late-payment`, R1 `uxmsg-r1-orchestration`, DATA-019 ×2, OperationalOrder `operational-order` + `f1-1-ux-projection`, `hoje`, `pedidos-agenda`) · tsc 0 · lint "No ESLint warnings or errors" · audit 0.
+
+**Browser (staging, fixtures `kdsb-*`, dev server do runtime H2A):** `GET /api/admin/kds` = 5 pedidos — #6516 ABERTA/NOVO site · #6517 ABERTA/PREPARANDO WhatsApp · **#6520 CONCLUIDA manual/CONFIRMADO** (econômico ≠ operacional: aparece) · **#6521 CONCLUIDA por pagamento online/NOVO** (aparece) · #6523 vinculada com encomenda EM_PRODUCAO; **ausentes** #6518 PDV concluída, #6519 PDV aberta, #6522 progress ENTREGUE, #6524 vinculada com encomenda ENTREGUE. KDS desktop (Chrome real, screenshot): Recebido 3 (#6523, #6516, #6521), Confirmado 1 (#6520), Preparando 1 (#6517); 0 botões Cancelar/Reabrir; ações = etapas. KDS mobile 375×812 (iframe no Chrome real, screenshot): colunas empilhadas, `scrollWidth 358`, mesmos 5 cards. `/hoje` (screenshot): Aguardando 2 (#6516 e #6519 — o PDV aberto aparece em `/hoje`, comportamento pré-existente), Em produção 2 (encomenda + #6517), Prontos 0, **Concluídos 5** (#6518, **#6520**, **#6521**, #6522, #6524), Revisão 0 — i.e., `/hoje` projeta como concluídas as duas vendas que o KDS (corretamente) mantém como trabalho: **finding UX-KDS-02 explícito e reproduzido**.
 
 ## 13. Recon de prod com a regra nova (read-only; 2026-09-08 16:26Z)
 
@@ -111,4 +113,8 @@ Trabalho pendente escondido por engano: **0** (nada removido além de PDV imedia
 
 ## 14. Veredito
 
-(§14-A — preenchido na execução.)
+**UX-KDS-01 = FIXED IN STAGING / READY FOR RC** com a regra H2A (`9a71988` = prod `2aaed9a` + `getKdsOrders`; `137d8e7` SUPERSEDED). Regra por `status` = REJECTED; heurística por `OnlinePayment` = REJECTED. O KDS não esconde trabalho pendente (recon prod: 0 removidos além de PDV imediato e encomenda já entregue; ambíguos §8 mantidos visíveis). Lifecycle/payment/schema/dados: delta 0. Suíte completa 49/337; tsc/lint/audit 0; browser desktop+mobile OK.
+
+**UX-KDS-02 = OPEN / PROD OBSERVED** (root cause §10: `deriveOperationalStatus` promove CONCLUIDA standalone a ENTREGUE operacional). Correção segura exige o atributo explícito de entrega na conclusão manual (§8) e revisão de consistência/capabilities/autoridade — F2 com GO próprio. Registrado também **UX-KDS-02b** (vinculadas no KDS pela `Sale.progress`; "Entregue" falha pelo guard de vinculada).
+
+**RC recomendado:** deploy curto de `9a71988` sobre `2aaed9a` (swap de imagem, 0 migrations, runbook doc 135) após GO — o KDS passa a excluir o balcão do PDV e a respeitar a encomenda como fonte; nenhum trabalho real deixa de aparecer. Não deployar `137d8e7`.
