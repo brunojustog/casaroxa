@@ -43,6 +43,7 @@ import {
   releasePendingRaffleEntries,
 } from "./raffle.service";
 import { concludeSaleCore } from "./sales.service";
+import { computeBasePayable } from "@/domain/payable";
 import { isValidCpfOrCnpj } from "@/lib/cpf-cnpj";
 
 /** Erro vindo do Asaas significa que o CPF/CNPJ é ruim de verdade. */
@@ -306,7 +307,8 @@ async function initiateSalePayment(input: {
       "Pedido sem cliente identificado. Identifique-se pelo WhatsApp primeiro.",
     );
   }
-  const value = Number(sale.totalRevenue) - Number(sale.couponDiscount);
+  // DATA-034 (doc 145): cobrança = basePayable canônico (Σ itens − cupom), mesma definição da quitação F1.2.
+  const value = Number(computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount }).toFixed(2));
   if (value <= 0) {
     throw new BusinessError("Valor do pedido inválido pra cobrança online.");
   }

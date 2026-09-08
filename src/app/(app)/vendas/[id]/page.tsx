@@ -270,6 +270,7 @@ export default async function VendaPage({
                   app: Number(settings.appFeePercent),
                 }}
                 readOnly={readOnly}
+                basePayable={Number(sale.totalRevenue) - Number(sale.couponDiscount)}
               />
             </CardContent>
           </Card>

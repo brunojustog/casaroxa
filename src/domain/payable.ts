@@ -1,0 +1,57 @@
+import Decimal from "decimal.js";
+import { toDecimal, type DecimalLike } from "@/lib/decimal";
+
+/**
+ * DATA-034 — valor devido CANÔNICO de uma venda (doc 145). Fonte única, pura, Decimal.
+ *
+ *   basePayable             = totalRevenue − couponDiscount          (o que o cliente deve pela venda)
+ *   effectiveSettlementTarget = basePayable − explicitDiscount        (o que o operador aceita receber para quitar,
+ *                                                                      decisão do PDV na conclusão; NÃO é persistida)
+ *
+ * `totalRevenue` continua BRUTO (Σ itens); `couponDiscount` é contado exatamente uma vez (aqui); o desconto explícito
+ * é input da operação de conclusão. NUNCA derivar o devido de `totalPaid`, do `totalDiscount` derivado ou do DRE.
+ * Inputs impossíveis (negativos, cupom/desconto maiores que a base) falham fechado (`PayableError`).
+ */
+export class PayableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PayableError";
+  }
+}
+
+const brl = (d: Decimal) => `R$ ${d.toFixed(2).replace(".", ",")}`;
+
+export function computeBasePayable(i: { totalRevenue: DecimalLike; couponDiscount: DecimalLike }): Decimal {
+  const revenue = toDecimal(i.totalRevenue);
+  const coupon = toDecimal(i.couponDiscount ?? 0);
+  if (revenue.lt(0)) throw new PayableError("Valor da venda inválido.");
+  if (coupon.lt(0)) throw new PayableError("Desconto de cupom inválido.");
+  const base = revenue.minus(coupon);
+  if (base.lt(0)) throw new PayableError(`O cupom (${brl(coupon)}) é maior que o valor da venda (${brl(revenue)}).`);
+  return base;
+}
+
+export function computeSettlementTarget(i: { basePayable: DecimalLike; explicitDiscount?: DecimalLike }): Decimal {
+  const base = toDecimal(i.basePayable);
+  const explicit = toDecimal(i.explicitDiscount ?? 0);
+  if (base.lt(0)) throw new PayableError("Valor devido inválido.");
+  if (explicit.lt(0)) throw new PayableError("Desconto inválido.");
+  const target = base.minus(explicit);
+  if (target.lt(0)) throw new PayableError(`O desconto (${brl(explicit)}) é maior que o valor devido (${brl(base)}).`);
+  return target;
+}
+
+/** Restante a receber = basePayable − Σ pagos (pode ser ≤ 0 em vendas históricas sobrepagadas — só leitura). */
+export function computeRemaining(i: { basePayable: DecimalLike; currentPaid: DecimalLike }): Decimal {
+  return toDecimal(i.basePayable).minus(toDecimal(i.currentPaid ?? 0));
+}
+
+/** Troco (S2): dinheiro entregue − valor aplicado à venda; só faz sentido em DINHEIRO. */
+export function computeChange(i: { amount: DecimalLike; receivedAmount: DecimalLike }): Decimal {
+  const amount = toDecimal(i.amount);
+  const received = toDecimal(i.receivedAmount);
+  if (received.lt(amount)) throw new PayableError(`Valor recebido (${brl(received)}) menor que o valor do pagamento (${brl(amount)}).`);
+  return received.minus(amount);
+}
+
+export const formatPayableBRL = brl;

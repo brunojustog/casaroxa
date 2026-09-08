@@ -24,8 +24,10 @@ import {
   StockMovementType,
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import type Decimal from "decimal.js";
 import { BusinessError } from "@/server/auth-helpers";
 import { toDecimal, sumDecimal } from "@/lib/decimal";
+import { computeBasePayable, computeSettlementTarget, computeRemaining, PayableError, formatPayableBRL as brl } from "@/domain/payable";
 import { applyEarnForSale, reverseLoyaltyForCancelledSale } from "./loyalty.service";
 import { sendText } from "./whatsapp.service";
 import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.service";
@@ -393,6 +395,42 @@ async function ensureEditable(tx: Tx, saleId: string) {
   }
 }
 
+/**
+ * DATA-033a — LOCK compartilhado da Sale (doc 145 §3). `SELECT … FOR UPDATE` da linha da venda dentro da transação:
+ * serializa, por venda, todo writer que altera Σ pagos ou o valor devido (addSalePayment, removeSaleItem, updateSaleItem,
+ * conclusão manual com desconto explícito, F1.1/F1.2). Depois do lock o estado é RELIDO (nunca validar antes do lock).
+ */
+async function lockSaleForUpdate(tx: Tx, saleId: string): Promise<void> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Sale" WHERE "id" = ${saleId} FOR UPDATE`;
+  if (rows.length === 0) throw new BusinessError("Venda não encontrada.");
+}
+
+/**
+ * DATA-034 — estado autoritativo do valor devido, lido DEPOIS do lock: itens (bruto), cupom, Σ pagos.
+ * `basePayable = Σ itens − couponDiscount` (helper puro `computeBasePayable`); nunca deriva de totalPaid/totalDiscount.
+ */
+async function readPayableState(tx: Tx, saleId: string) {
+  const [sale, items, payments] = await Promise.all([
+    tx.sale.findUnique({ where: { id: saleId }, select: { status: true, couponDiscount: true } }),
+    tx.saleItem.findMany({ where: { saleId }, select: { id: true, totalPrice: true } }),
+    tx.salePayment.findMany({ where: { saleId }, select: { amount: true } }),
+  ]);
+  if (!sale) throw new BusinessError("Venda não encontrada.");
+  const revenue = sumDecimal(items.map((i) => i.totalPrice));
+  const currentPaid = sumDecimal(payments.map((p) => p.amount));
+  const basePayable = payableOrBusiness(() => computeBasePayable({ totalRevenue: revenue, couponDiscount: sale.couponDiscount }));
+  return { status: sale.status, couponDiscount: toDecimal(sale.couponDiscount), items, revenue, currentPaid, basePayable, remaining: computeRemaining({ basePayable, currentPaid }) };
+}
+
+function payableOrBusiness<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof PayableError) throw new BusinessError(e.message);
+    throw e;
+  }
+}
+
 // ---------- Cabeçalho ----------
 
 export async function createSale(input: SaleHeaderFormData, userId: string) {
@@ -479,14 +517,34 @@ export async function removeSaleItem(itemId: string) {
   return prisma.$transaction(async (tx) => {
     const item = await tx.saleItem.findUnique({
       where: { id: itemId },
-      select: { saleId: true },
+      select: { saleId: true, totalPrice: true },
     });
     if (!item) throw new BusinessError("Item de venda não encontrado.");
+    await lockSaleForUpdate(tx, item.saleId);
     await ensureEditable(tx, item.saleId);
+    // DATA-033 (guarda retroativa): a remoção não pode levar o devido abaixo do já pago.
+    const st = await readPayableState(tx, item.saleId);
+    assertReductionKeepsPaidCovered(st, st.revenue.minus(toDecimal(item.totalPrice)));
 
     await tx.saleItem.delete({ where: { id: itemId } });
     await recomputeSaleTotals(tx, item.saleId);
   });
+}
+
+/**
+ * DATA-033 — guarda retroativa (doc 145 §22): com pagamentos existentes, qualquer alteração que reduza o valor devido
+ * (remover item, reduzir qty/preço) só é aceita se `Σ pagos ≤ novo basePayable`. Aumentos sempre passam.
+ */
+function assertReductionKeepsPaidCovered(
+  st: { couponDiscount: Decimal; currentPaid: Decimal },
+  resultingRevenue: Decimal,
+) {
+  const resultingBase = payableOrBusiness(() => computeBasePayable({ totalRevenue: resultingRevenue, couponDiscount: st.couponDiscount }));
+  if (st.currentPaid.gt(resultingBase)) {
+    throw new BusinessError(
+      `Esta alteração reduziria o valor da venda para ${brl(resultingBase)}, menos do que o total já pago (${brl(st.currentPaid)}). Remova ou ajuste o pagamento antes.`,
+    );
+  }
 }
 
 /**
@@ -500,13 +558,17 @@ export async function updateSaleItem(
   return prisma.$transaction(async (tx) => {
     const item = await tx.saleItem.findUnique({
       where: { id: itemId },
-      select: { id: true, saleId: true, unitCost: true },
+      select: { id: true, saleId: true, unitCost: true, totalPrice: true },
     });
     if (!item) throw new BusinessError("Item de venda não encontrado.");
+    await lockSaleForUpdate(tx, item.saleId);
     await ensureEditable(tx, item.saleId);
 
     const totalPrice = toDecimal(input.quantity).mul(input.unitPrice);
     const totalCost = toDecimal(input.quantity).mul(toDecimal(item.unitCost));
+    // DATA-033 (guarda retroativa): reduzir qty/preço não pode levar o devido abaixo do já pago.
+    const st = await readPayableState(tx, item.saleId);
+    assertReductionKeepsPaidCovered(st, st.revenue.minus(toDecimal(item.totalPrice)).plus(totalPrice));
 
     await tx.saleItem.update({
       where: { id: itemId },
@@ -525,9 +587,35 @@ export async function updateSaleItem(
 
 // ---------- Pagamentos ----------
 
+/**
+ * DATA-033/033a/034 (doc 145) — pagamento manual com CAP cumulativo, atômico, Decimal, server-side:
+ *   lock Sale → reler estado → basePayable = Σ itens − cupom → remaining = basePayable − Σ pagos →
+ *   amount > 0 ∧ amount ≤ remaining (remaining ≤ 0 → venda quitada, nenhum pagamento novo).
+ * S2 (troco): `amount` é o valor APLICADO à venda; `receivedAmount` (só DINHEIRO) é o dinheiro entregue, ≥ amount;
+ * troco = receivedAmount − amount, derivado; totalPaid soma só `amount`. Métodos não-dinheiro com `receivedAmount` → deny.
+ * O cliente (PDV/vendas) nunca é autoridade: `remaining`/`totalPaid`/`change` fabricados são ignorados pelo schema.
+ */
 export async function addSalePayment(saleId: string, input: SalePaymentFormData) {
   return prisma.$transaction(async (tx) => {
+    await lockSaleForUpdate(tx, saleId);
     await ensureEditable(tx, saleId);
+    const amount = toDecimal(input.amount);
+    if (amount.lte(0)) throw new BusinessError("Valor do pagamento deve ser maior que zero.");
+    const st = await readPayableState(tx, saleId);
+    if (st.remaining.lte(0)) {
+      throw new BusinessError(`Esta venda já está quitada (valor devido ${brl(st.basePayable)}, pago ${brl(st.currentPaid)}). Nenhum pagamento adicional é aceito.`);
+    }
+    if (amount.gt(st.remaining)) {
+      throw new BusinessError(`O valor informado (${brl(amount)}) é maior que o saldo restante de ${brl(st.remaining)}.`);
+    }
+    const received = input.receivedAmount !== undefined && input.receivedAmount !== null ? toDecimal(input.receivedAmount) : null;
+    if (input.method === PaymentMethod.DINHEIRO) {
+      if (received && received.lt(amount)) {
+        throw new BusinessError(`Valor recebido (${brl(received)}) menor que o valor do pagamento (${brl(amount)}).`);
+      }
+    } else if (received !== null) {
+      throw new BusinessError("Valor recebido (troco) só se aplica a pagamento em dinheiro.");
+    }
 
     const settings = await tx.settings.findUnique({
       where: { id: 1 },
@@ -537,7 +625,6 @@ export async function addSalePayment(saleId: string, input: SalePaymentFormData)
     const feePercent =
       input.feePercent ??
       (settings ? defaultFeePercentForMethod(input.method, settings) : 0);
-    const amount = toDecimal(input.amount);
     const feeAmount = amount.mul(feePercent);
     const netAmount = amount.minus(feeAmount);
 
@@ -549,10 +636,7 @@ export async function addSalePayment(saleId: string, input: SalePaymentFormData)
         feePercent: toDecimal(feePercent).toFixed(4),
         feeAmount: feeAmount.toFixed(2),
         netAmount: netAmount.toFixed(2),
-        receivedAmount:
-          input.receivedAmount !== undefined
-            ? toDecimal(input.receivedAmount).toFixed(2)
-            : undefined,
+        receivedAmount: received ? received.toFixed(2) : undefined,
         notes: input.notes,
       },
     });
@@ -759,15 +843,23 @@ async function assertSaleSettledForCompletion(
   saleId: string,
   opts: { explicitDiscount?: number | null; verb?: string } = {},
 ): Promise<void> {
+  // DATA-034 (doc 145): quitação = `totalPaid` × `effectiveSettlementTarget = (Σ itens − cupom) − descontoExplícito`,
+  // sob o MESMO lock da Sale usado pelos pagamentos (corrida pagamento × desconto explícito resolvida pela ordem do lock).
+  await lockSaleForUpdate(tx, saleId);
   await recomputeSaleTotals(tx, saleId);
-  const totals = await tx.sale.findUniqueOrThrow({
-    where: { id: saleId },
-    select: { totalRevenue: true, totalPaid: true },
-  });
+  const st = await readPayableState(tx, saleId);
   const discount = toDecimal(opts.explicitDiscount ?? 0);
-  const restante = toDecimal(totals.totalRevenue)
-    .minus(toDecimal(totals.totalPaid))
-    .minus(discount.gt(0) ? discount : toDecimal(0));
+  const target = payableOrBusiness(() => computeSettlementTarget({ basePayable: st.basePayable, explicitDiscount: discount.gt(0) ? discount : 0 }));
+  if (st.currentPaid.gt(target)) {
+    // Nunca concluir silenciosamente uma venda paga acima do devido (novo desconto sobre pagamento já feito, ou
+    // venda histórica sobrepagada ainda aberta): decisão humana — ajustar o desconto/pagamento antes.
+    throw new BusinessError(
+      discount.gt(0)
+        ? `O desconto informado (${brl(discount)}) reduziria o valor devido para ${brl(target)}, menos do que o total já pago (${brl(st.currentPaid)}). Ajuste o desconto ou o pagamento antes de ${opts.verb ?? "concluir"}.`
+        : `O total pago (${brl(st.currentPaid)}) é maior que o valor devido (${brl(target)}). Ajuste o pagamento antes de ${opts.verb ?? "concluir"}.`,
+    );
+  }
+  const restante = target.minus(st.currentPaid);
   if (restante.gt(0)) {
     throw new BusinessError(
       `Venda ainda não paga (faltam R$ ${restante.toFixed(2).replace(".", ",")}). ` +

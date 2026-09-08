@@ -34,16 +34,25 @@ export type SalePaymentRow = {
   netAmount: number;
 };
 
+/**
+ * DATA-034/033 (doc 145): o servidor é a autoridade (cap cumulativo, troco S2). Este editor só formata:
+ *  - "Restante" exibido a partir de `basePayable` (Σ itens − cupom) − Σ pagos, para orientar o operador;
+ *  - DINHEIRO: campo "Valor recebido" (dinheiro entregue) e troco derivado = recebido − valor aplicado;
+ *  - demais métodos: não envia `receivedAmount` (o servidor nega se vier).
+ */
 export function SalePaymentsEditor({
   saleId,
   payments,
   defaultFees,
   readOnly,
+  basePayable,
 }: {
   saleId: string;
   payments: SalePaymentRow[];
   defaultFees: { card: number; app: number };
   readOnly: boolean;
+  /** Valor devido canônico (totalRevenue − couponDiscount). Opcional só por compatibilidade. */
+  basePayable?: number;
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -51,6 +60,7 @@ export function SalePaymentsEditor({
   const [method, setMethod] = useState<PaymentMethod>(PaymentMethod.DINHEIRO);
   const [amount, setAmount] = useState("");
   const [feeOverride, setFeeOverride] = useState("");
+  const [received, setReceived] = useState("");
 
   function suggestedFee(m: PaymentMethod): number {
     if (m === "CARTAO_CREDITO" || m === "CARTAO_DEBITO") return defaultFees.card;
@@ -66,10 +76,17 @@ export function SalePaymentsEditor({
       setError("Valor deve ser maior que zero.");
       return;
     }
+    const isCash = method === PaymentMethod.DINHEIRO;
+    const receivedValue = isCash && received !== "" ? Number(received.replace(",", ".")) : undefined;
+    if (isCash && receivedValue !== undefined && receivedValue < value) {
+      setError("Valor recebido menor que o valor do pagamento.");
+      return;
+    }
     const payload = {
       method,
       amount: value,
       feePercent: feeOverride === "" ? undefined : feeOverride,
+      ...(isCash && receivedValue !== undefined ? { receivedAmount: receivedValue } : {}),
     };
     startTransition(async () => {
       const res = await addSalePaymentAction(saleId, payload);
@@ -80,6 +97,7 @@ export function SalePaymentsEditor({
       setMethod(PaymentMethod.DINHEIRO);
       setAmount("");
       setFeeOverride("");
+      setReceived("");
       router.refresh();
     });
   }
@@ -96,6 +114,11 @@ export function SalePaymentsEditor({
   const totalFees = payments.reduce((acc, p) => acc + p.feeAmount, 0);
   const totalNet = totalPaid - totalFees;
   const suggested = suggestedFee(method);
+  const remaining = basePayable !== undefined ? Math.max(0, basePayable - totalPaid) : null;
+  const isCashMethod = method === PaymentMethod.DINHEIRO;
+  const amountNum = Number(amount.replace(",", ".")) || 0;
+  const receivedNum = Number(received.replace(",", ".")) || 0;
+  const changePreview = isCashMethod && receivedNum > 0 && amountNum > 0 ? Math.max(0, receivedNum - amountNum) : 0;
 
   return (
     <div className="space-y-4">
@@ -116,17 +139,37 @@ export function SalePaymentsEditor({
             </Field>
           </div>
           <div className="md:col-span-3">
-            <Field label="Valor (R$)">
+            <Field
+              label="Valor (R$)"
+              hint={remaining !== null ? (remaining > 0 ? `Restante: ${formatBRL(remaining)}` : "Venda quitada") : undefined}
+            >
               <Input
                 type="number"
                 step="0.01"
                 min="0"
+                placeholder={remaining !== null && remaining > 0 ? remaining.toFixed(2) : undefined}
                 value={amount}
                 onChange={(e) => setAmount(e.currentTarget.value)}
               />
             </Field>
           </div>
-          <div className="md:col-span-4">
+          {isCashMethod && (
+            <div className="md:col-span-3" data-testid="cash-received">
+              <Field
+                label="Valor recebido (R$)"
+                hint={changePreview > 0 ? `Troco: ${formatBRL(changePreview)}` : "Dinheiro entregue pelo cliente (opcional)"}
+              >
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={received}
+                  onChange={(e) => setReceived(e.currentTarget.value)}
+                />
+              </Field>
+            </div>
+          )}
+          <div className={isCashMethod ? "md:col-span-1" : "md:col-span-4"}>
             <Field
               label="Taxa (%)"
               hint={
