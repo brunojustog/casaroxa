@@ -1,7 +1,7 @@
 import { OrderRequestStatus, SaleProgress } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { BusinessError } from "@/server/auth-helpers";
-import { parseCanonicalId } from "@/domain/operational-order";
+import { parseCanonicalId, deriveOperationalStatus } from "@/domain/operational-order";
 import { OPERATIONAL_ACTIONS, type OperationalAction } from "@/schemas/operational-order.schema";
 import { setOrderRequestStatus, approveOrderRequest } from "./order-request.service";
 import { setSaleProgress } from "./sales.service";
@@ -46,6 +46,41 @@ export interface OperationalActionResult {
   applied: string; // status/progress destino aplicado (ou "APPROVE")
 }
 
+/**
+ * Autoridade do orquestrador sobre DIVERGÊNCIA (UX-RC0 pre-deploy hard gate, doc 134).
+ * Antes de despachar QUALQUER ação mutativa, relê o estado DB-current e projeta a consistência
+ * pelo MESMO read model puro da UI (`deriveOperationalStatus`). Registro DIVERGENT (histórico
+ * DATA-032-R `SALE_CONCLUDED_ORDER_OPEN`, standalone ABERTA×ENTREGUE, cancel mismatch…) → DENY
+ * server-side com a mensagem humana do diagnóstico, 0 efeito, nada gravado. `capabilities` do
+ * cliente são só advisory: uma ação fabricada (ex.: COMPLETE em OR PRONTA com Sale já CONCLUIDA)
+ * é negada aqui, não pela ausência do botão. Não é reparo automático (F1.1-UX: diagnóstico ≠
+ * mutation authority). A janela entre esta leitura e o claim da primitive é coberta pelos claims
+ * atômicos existentes (DATA-010B/018/031): a primitive continua a autoridade da transição.
+ */
+async function assertNotDivergent(kind: "orderRequest" | "sale", id: string): Promise<void> {
+  let input: { orderRequestStatus: string | null; saleStatus: string | null; saleProgress: string | null };
+  if (kind === "orderRequest") {
+    const o = await prisma.orderRequest.findUnique({
+      where: { id }, select: { status: true, sale: { select: { status: true, progress: true } } },
+    });
+    if (!o) throw new BusinessError("Encomenda não encontrada.");
+    input = { orderRequestStatus: o.status, saleStatus: o.sale?.status ?? null, saleProgress: o.sale?.progress ?? null };
+  } else {
+    const s = await prisma.sale.findUnique({
+      where: { id }, select: { status: true, progress: true, orderRequest: { select: { status: true } } },
+    });
+    if (!s) throw new BusinessError("Venda não encontrada.");
+    input = { orderRequestStatus: s.orderRequest?.status ?? null, saleStatus: s.status, saleProgress: s.progress };
+  }
+  const { consistency, divergence } = deriveOperationalStatus(input);
+  if (consistency === "DIVERGENT") {
+    throw new BusinessError(
+      divergence?.message ??
+        "Registro com estados divergentes — revisão manual necessária; nenhuma ação automática.",
+    );
+  }
+}
+
 export async function advanceOperationalOrder(
   canonicalId: string,
   action: OperationalAction,
@@ -53,6 +88,8 @@ export async function advanceOperationalOrder(
 ): Promise<OperationalActionResult> {
   if (!actor?.userId) throw new BusinessError("Ação de pedido exige operador autenticado.");
   const { kind, id } = parseCanonicalId(canonicalId);
+  // Gate de elegibilidade server-side (DB-current), antes de qualquer primitive.
+  await assertNotDivergent(kind, id);
 
   if (kind === "orderRequest") {
     if (action === "CONFIRM") {
