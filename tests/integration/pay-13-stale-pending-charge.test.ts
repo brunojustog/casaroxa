@@ -19,6 +19,7 @@ vi.mock("@/server/services/asaas.service", () => ({
   updateAsaasCustomer: vi.fn().mockResolvedValue({ ok: true }),
   updateAsaasPaymentBillingType: asaas.updateBilling,
   getAsaasPayment: vi.fn(),
+  listAsaasPaymentsByExternalReference: vi.fn().mockResolvedValue({ ok: true, payments: [] }),
 }));
 vi.mock("@/server/services/raffle.service", () => ({ confirmRaffleEntriesFromPayment: vi.fn(), releasePendingRaffleEntries: vi.fn() }));
 vi.mock("@/server/services/whatsapp.service", () => ({ sendText: vi.fn().mockResolvedValue({ ok: true }) }));
@@ -63,7 +64,8 @@ const op = (saleId: string) => prisma.onlinePayment.findUniqueOrThrow({ where: {
 const sale = (id: string) => prisma.sale.findUniqueOrThrow({ where: { id }, select: { status: true, totalRevenue: true, totalPaid: true, totalDiscount: true, couponDiscount: true, closedAt: true } });
 const base = async (id: string) => { const s = await sale(id); return computeBasePayable({ totalRevenue: s.totalRevenue, couponDiscount: s.couponDiscount }); };
 const firstItem = (saleId: string) => prisma.saleItem.findFirstOrThrow({ where: { saleId }, orderBy: { createdAt: "asc" } });
-const webhook = (asaasId: string, value: number | undefined, status = "RECEIVED") => handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: asaasId, status, ...(value === undefined ? {} : { value }) } });
+// schema58: asaasPaymentId é nullable (claim antes do HTTP); nestes cenários a tentativa é sempre ACTIVE (id presente).
+const webhook = (asaasId: string | null, value: number | undefined, status = "RECEIVED") => handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: asaasId ?? "(sem id)", status, ...(value === undefined ? {} : { value }) } });
 const saidas = (saleId: string) => prisma.stockMovement.count({ where: { referenceType: "SALE", referenceId: saleId, type: "SAIDA" } });
 const earns = (saleId: string) => prisma.loyaltyTransaction.count({ where: { saleId, type: "EARN" } });
 const salePayments = (saleId: string) => prisma.salePayment.count({ where: { saleId } });
@@ -112,7 +114,9 @@ describe("PAY-13 §1/§2 — três valores e criação", () => {
     const s = await mkSale(["100.00"]);
     const r = await initiate(s.id);
     const sent = asaas.create.mock.calls.at(-1)?.[0] as { value: number; externalReference?: string };
-    expect(sent.value).toBe(100); expect(sent.externalReference).toBe(s.id);
+    expect(sent.value).toBe(100);
+    // schema58 (PAY-13a): externalReference passa a ser o id da tentativa (correlação pré-HTTP), não mais sale.id.
+    expect(sent.externalReference).toBe((await op(s.id)).id);
     const p = await op(s.id);
     expect(D(p.value)).toBe("100"); expect(p.status).toBe("PENDING"); expect(r.value).toBe(100);
   });
@@ -333,14 +337,17 @@ describe("PAY-13a (OPEN — bloqueado por schema 57) — iniciação concorrente
     await initiate(s.id); await initiate(s.id);
     expect(asaas.create.mock.calls.length - before).toBe(1);
   });
-  it.fails("RED (desejado, exige claim durável pré-HTTP = schema): initiate ×2 CONCORRENTE → providerCalls = 1", async () => {
-    const s = await mkSale(["100.00"]);
-    const before = asaas.create.mock.calls.length;
-    const r = await Promise.allSettled([initiate(s.id), initiate(s.id)]);
-    const calls = asaas.create.mock.calls.length - before;
-    console.log(`PAY-13a race: providerCalls=${calls} fulfilled=${r.filter((x) => x.status === "fulfilled").length} rejected=${r.filter((x) => x.status === "rejected").length}`);
-    expect(await prisma.onlinePayment.count({ where: { saleId: s.id } })).toBe(1);
-    expect(calls).toBe(1);
+  it("GREEN (schema58 / doc 155): initiate ×2 CONCORRENTE ×20 → providerCalls = 1 e 1 claim local por venda (era expected fail no doc 149/152)", async () => {
+    for (let round = 0; round < 20; round++) {
+      const s = await mkSale(["100.00"]);
+      const before = asaas.create.mock.calls.length;
+      const r = await Promise.allSettled([initiate(s.id), initiate(s.id)]);
+      const calls = asaas.create.mock.calls.length - before;
+      expect(await prisma.onlinePayment.count({ where: { saleId: s.id } })).toBe(1);
+      expect(calls).toBe(1);
+      expect(r.filter((x) => x.status === "fulfilled").length).toBeGreaterThanOrEqual(1);
+      expect((await op(s.id)).initiationState).toBe("ACTIVE");
+    }
   });
 });
 
