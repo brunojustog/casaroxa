@@ -90,12 +90,17 @@ describe("RC · OrderRequest (ponto 13)", () => {
     expect(await prisma.orderRequest.count()).toBe(1);
   });
   it("mixed cart future → 1 OrderRequest, todos os itens, zero split", async () => {
+    const t0 = new Date();
     const k = uuid();
     const res = await createPublicOrderRequest(orInput(k, { items: [{ productId: roastId, quantity: 1 }, { productId: frozenId, quantity: 1 }, { productId: sideId, quantity: 2 }] }));
     const or = await prisma.orderRequest.findUnique({ where: { id: res.id }, include: { items: true } });
     expect(or?.items.length).toBe(3);
-    expect(await prisma.sale.count()).toBe(0);
-    expect(await prisma.stockMovement.count()).toBe(0);
+    // TEST-FLAKE-01 (doc 156): "zero split" = NENHUMA Sale criada por ESTA submissão. A contagem global era sensível a
+    // vendas alheias que aparecem entre o beforeEach e a asserção; diagnóstico registra quem são, asserção fica precisa.
+    const strays = await prisma.sale.findMany({ select: { customerName: true, source: true, status: true, createdAt: true } });
+    if (strays.length) console.log("TEST-FLAKE-01 strays:", JSON.stringify(strays));
+    expect(await prisma.sale.count({ where: { createdAt: { gte: t0 } } })).toBe(0);
+    expect(await prisma.stockMovement.count({ where: { createdAt: { gte: t0 } } })).toBe(0);
   });
   it("same-key same-payload → mesmo pedido (replayed); same-key altered → conflict; new-key identical → 2º legítimo", async () => {
     const k = uuid();
