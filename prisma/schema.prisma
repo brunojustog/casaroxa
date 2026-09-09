@@ -1801,10 +1801,25 @@ model OnlinePayment {
   raffleId        String?
   /// FK pra OrderRequest quando o pagamento é sinal de encomenda.
   orderRequestId  String?                  @unique
-  /// ID do payment no Asaas (formato pay_xxxxx).
-  asaasPaymentId  String                   @unique
+  /// ID do payment no Asaas (formato pay_xxxxx). schema58 (PAY-13a, doc 155): NULO enquanto a tentativa é uma
+  /// claim local (initiationState CLAIMED/FAILED_BEFORE_CREATE/RECONCILE_REQUIRED); único entre os não nulos.
+  asaasPaymentId  String?                  @unique
   /// ID do customer no Asaas que originou esse payment.
   asaasCustomerId String
+  /// PAY-13a — máquina de estado LOCAL da iniciação (separada de `status`, que é o status do PROVEDOR).
+  /// Default ACTIVE + CHECK (ACTIVE ⇒ asaasPaymentId NOT NULL) fazem qualquer create sem id do provedor exigir
+  /// CLAIMED explícito; linhas históricas (todas com cobrança real) são ACTIVE.
+  initiationState OnlinePaymentInitiationState @default(ACTIVE)
+  /// Momento da claim local (TX1). Backfill: createdAt.
+  claimedAt       DateTime                 @default(now())
+  /// Momento em que a identidade devolvida pelo provedor foi persistida (TX2). NÃO é confirmação de pagamento.
+  /// Backfill: createdAt (identidade gravada na criação).
+  providerBoundAt DateTime?
+  /// Valor enviado como `externalReference` ao provedor. Novas tentativas: o próprio `id` (correlação pré-HTTP);
+  /// histórico: saleId / raffle:<id> / orderRequest:<id>.
+  externalReference String?
+  /// Último erro do provedor/rede na iniciação (sem PII), para reconciliação administrativa.
+  initiationError String?
   /// ID do customer da Casa Roxa (sempre preenchido).
   customerId      String
   billingType     OnlinePaymentBillingType
@@ -1829,6 +1844,18 @@ model OnlinePayment {
   @@index([raffleId])
   @@index([orderRequestId])
   @@index([customerId])
+  @@index([initiationState, claimedAt])
+}
+
+/// PAY-13a (schema58, doc 155) — estado LOCAL da iniciação de uma cobrança online.
+/// CLAIMED: claim durável gravada antes do HTTP · ACTIVE: identidade do provedor persistida ·
+/// FAILED_BEFORE_CREATE: provedor recusou com evidência de que NADA foi criado (retry permitido) ·
+/// RECONCILE_REQUIRED: desfecho externo ambíguo (timeout/5xx/rede) — novo POST proibido até reconciliar.
+enum OnlinePaymentInitiationState {
+  CLAIMED
+  ACTIVE
+  FAILED_BEFORE_CREATE
+  RECONCILE_REQUIRED
 }
 
 // ============================================================

@@ -174,6 +174,23 @@ export default async function VendaPage({
           </p>
         </div>
       )}
+      {onlinePayment && onlinePayment.initiationState !== "ACTIVE" && (
+        <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900" data-testid="pay13a-initiation">
+          <p className="font-semibold">
+            {onlinePayment.initiationState === "RECONCILE_REQUIRED"
+              ? "⚠ Cobrança online com resultado incerto — requer reconciliação (PAY-13a)."
+              : onlinePayment.initiationState === "FAILED_BEFORE_CREATE"
+                ? "Cobrança online não foi criada no provedor (falha definitiva) — o cliente pode tentar de novo."
+                : "Cobrança online em criação (claim registrada, aguardando o provedor)."}
+          </p>
+          <p className="mt-1">
+            Tentativa {onlinePayment.id} · {formatBRL(Number(onlinePayment.value))} via {onlinePayment.billingType} · claim em{" "}
+            {formatDateTime(onlinePayment.claimedAt)}
+            {onlinePayment.initiationError ? ` · ${onlinePayment.initiationError}` : ""}. Referência no Asaas = id da tentativa. Não crie
+            cobrança manual antes de conferir no painel do provedor.
+          </p>
+        </div>
+      )}
       {stalePendingCharge && onlinePayment && (
         <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900" data-testid="pay13-stale-pending">
           <p className="font-semibold">⚠ Cobrança online desatualizada (PAY-13).</p>

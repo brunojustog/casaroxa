@@ -232,7 +232,7 @@ export default async function ComprovantePage({
           label="Data da compra"
           value={fmtDateTime(new Date(data.createdAt))}
         />
-        <Row label="ID Asaas" value={data.asaasPaymentId} mono />
+        <Row label="ID Asaas" value={data.asaasPaymentId ?? "—"} mono />
       </div>
 
       {/* QR pra validação */}

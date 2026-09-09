@@ -29,6 +29,7 @@ import {
   createAsaasPayment,
   getAsaasPixQrCode,
   isAsaasConfigured,
+  listAsaasPaymentsByExternalReference,
   mapAsaasStatus,
   payAsaasPaymentWithCreditCard,
   updateAsaasCustomer,
@@ -66,6 +67,24 @@ export const PAY13_STALE_CHARGE_MESSAGE =
   "Esta cobrança foi gerada antes da última alteração do pedido e não pode mais ser utilizada. Fale com a Casa Roxa pelo WhatsApp para receber uma nova cobrança.";
 export const PAY13_UNDER_REVIEW_MESSAGE =
   "Pagamento recebido. Seu pedido está em conferência pela Casa Roxa — não realize outro pagamento.";
+
+// PAY-13a (schema58, doc 155) — estados da iniciação expostos ao cliente. Nunca resultam em novo POST ao provedor.
+/** Claim em voo (outra requisição está criando a cobrança) ou ausência ainda não conclusiva: aguardar e repetir. */
+export class ChargeCreatingError extends BusinessError {
+  readonly code = "CHARGE_CREATING" as const;
+}
+/** Desfecho externo ambíguo ou >1 cobrança para a mesma tentativa: reconciliação administrativa; nunca pagar de novo. */
+export class ChargeReconcileError extends BusinessError {
+  readonly code = "CHARGE_RECONCILE" as const;
+}
+export const PAY13A_CHARGE_CREATING_MESSAGE =
+  "Sua cobrança está sendo gerada. Aguarde alguns segundos e tente novamente.";
+export const PAY13A_CHARGE_RECONCILE_MESSAGE =
+  "Não conseguimos confirmar a cobrança com o banco. Nossa equipe vai verificar — não realize outro pagamento.";
+/** Janela em que uma claim CLAIMED é considerada "em voo" (HTTP do provedor tem timeout de 20 s + TX2). */
+export const CLAIM_IN_FLIGHT_GRACE_MS = 45_000;
+/** Janela mínima desde a claim para aceitar "0 cobranças com esta referência" como ausência conclusiva. */
+export const ABSENT_CONFIRM_MS = 5 * 60_000;
 import { isValidCpfOrCnpj } from "@/lib/cpf-cnpj";
 
 /** Erro vindo do Asaas significa que o CPF/CNPJ é ruim de verdade. */
@@ -268,8 +287,9 @@ async function initiateSalePayment(input: {
   }
   // DATA-034 (doc 145) / PAY-13 (doc 149): `currentPayable` = basePayable canônico (Σ itens − cupom) da venda AGORA.
   const currentPayable = computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount });
-  if (sale.onlinePayment) {
+  if (sale.onlinePayment && sale.onlinePayment.initiationState === "ACTIVE") {
     let p = sale.onlinePayment;
+    const asaasPaymentId = requireProviderId(p);
 
     // PAY-13 §15: pagamento já recebido mas a venda continua ABERTA (valor divergente detectado pelo webhook) →
     // em conferência. Nunca devolver QR/link nem induzir novo pagamento. providerCalls = 0.
@@ -281,7 +301,7 @@ async function initiateSalePayment(input: {
     }
     // PAY-13 §14: cobrança PENDING obsoleta (localChargeAmount ≠ currentPayable) NÃO é reutilizável — nega ANTES de
     // qualquer chamada ao provedor (troca de billingType / refetch de QR). providerCalls = 0.
-    // PAY-13b (OPEN, doc 149 §16): OVERDUE/FAILED/CANCELLED continuam sem reemissão (saleId @unique) — sem mudança aqui.
+    // PAY-13b (OPEN, doc 154/155): substituição/PUT ficam para o GO próprio — sem mudança aqui.
     if (p.status === OnlinePaymentStatus.PENDING && !toDecimal(p.value).eq(currentPayable)) {
       throw new StaleChargeError(PAY13_STALE_CHARGE_MESSAGE);
     }
@@ -294,7 +314,7 @@ async function initiateSalePayment(input: {
       p.billingType !== input.billingType
     ) {
       const updated = await updateAsaasPaymentBillingType(
-        p.asaasPaymentId,
+        asaasPaymentId,
         input.billingType === "CREDIT_CARD" ? "CREDIT_CARD" : "PIX",
       );
       if (updated.ok) {
@@ -318,7 +338,7 @@ async function initiateSalePayment(input: {
       p.billingType === "PIX" &&
       !p.pixPayload
     ) {
-      const qr = await getAsaasPixQrCode(p.asaasPaymentId);
+      const qr = await getAsaasPixQrCode(asaasPaymentId);
       if (qr.ok) {
         p = await prisma.onlinePayment.update({
           where: { id: p.id },
@@ -330,96 +350,286 @@ async function initiateSalePayment(input: {
       }
     }
 
-    return {
-      paymentId: p.id,
-      billingType: p.billingType,
-      status: p.status,
-      pixPayload: p.pixPayload,
-      pixQrCodeBase64: p.pixQrCodeBase64,
-      invoiceUrl: p.invoiceUrl,
-      value: Number(p.value),
-      dueDate: p.dueDate,
-    };
+    return toInitiateResult(p);
   }
   if (!sale.customerId) {
     throw new BusinessError(
       "Pedido sem cliente identificado. Identifique-se pelo WhatsApp primeiro.",
     );
   }
-  // DATA-034 (doc 145): cobrança = basePayable canônico (Σ itens − cupom), mesma definição da quitação F1.2.
-  // PAY-13a (doc 149, OPEN — bloqueado por schema): daqui até o `create` local NÃO há claim durável; dois initiate
-  // concorrentes podem criar 2 cobranças no provedor (1 local por `saleId @unique`). Não improvisar claim sem schema.
-  const value = Number(currentPayable.toFixed(2));
-  if (value <= 0) {
-    throw new BusinessError("Valor do pedido inválido pra cobrança online.");
-  }
-  if (value * 100 < ASAAS_MIN_VALUE_CENTS) {
-    throw new BusinessError(
-      "Valor mínimo de cobrança é R$ 5,00 (regra do banco).",
-    );
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // PAY-13a (schema58, doc 155) — CLAIM DURÁVEL ANTES DO HTTP.
+  //   TX1: lock da Sale → currentPayable → tentativa existente? → cria/reativa a claim (CLAIMED, asaasPaymentId NULL,
+  //        externalReference = id da própria tentativa) → COMMIT.
+  //   HTTP: POST /v3/payments com externalReference = claim.id — NENHUMA transação aberta.
+  //   TX2: relê a claim (ainda CLAIMED?) → grava identidade/QR/status → ACTIVE (providerBoundAt) → COMMIT.
+  //   Desfechos: 4xx com corpo (DEFINITE) → FAILED_BEFORE_CREATE (retry permitido); timeout/5xx/rede (AMBIGUOUS) →
+  //   RECONCILE_REQUIRED (novo POST proibido até o recovery por externalReference decidir 0 / 1 / >1).
+  //   Concorrência: o lock da Sale serializa as TX1; `saleId @unique` é o backstop do banco. O perdedor encontra a
+  //   claim recente e devolve CHARGE_CREATING (409) sem tocar o provedor.
+  // ---------------------------------------------------------------------------------------------------------------
+  const existing = sale.onlinePayment;
+  if (existing && existing.initiationState !== "ACTIVE") {
+    const outcome = await recoverOrGateClaim(existing, sale.id);
+    if (outcome.kind === "bound") return toInitiateResult(outcome.row);
+    // outcome.kind === "reclaimable": cai para a criação abaixo (mesma linha, FAILED_BEFORE_CREATE → CLAIMED)
   }
 
   const { asaasCustomerId } = await getOrCreateAsaasCustomer(
     sale.customerId,
     input.cpfCnpj,
   );
-
   const settings = await prisma.settings.findUnique({
     where: { id: 1 },
     select: { asaasPaymentTtlHours: true },
   });
   const ttlHours = settings?.asaasPaymentTtlHours ?? DEFAULT_TTL_HOURS;
   const dueDate = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
+  const billingType = input.billingType;
 
-  const asaasResult = await createAsaasPayment({
-    customerId: asaasCustomerId,
-    billingType: input.billingType === "CREDIT_CARD" ? "CREDIT_CARD" : "PIX",
-    value,
-    dueDate,
+  // ---- TX1: claim durável (sem I/O externo) ----
+  const claim = await prisma.$transaction(async (tx) => {
+    const cur = await readCurrentPayableLocked(tx, sale.id); // SELECT … FOR UPDATE na Sale
+    if (cur.status !== SaleStatus.ABERTA) {
+      throw new BusinessError("Pedido não está aberto para pagamento.");
+    }
+    const value = Number(cur.currentPayable.toFixed(2));
+    if (value <= 0) throw new BusinessError("Valor do pedido inválido pra cobrança online.");
+    if (value * 100 < ASAAS_MIN_VALUE_CENTS) {
+      throw new BusinessError("Valor mínimo de cobrança é R$ 5,00 (regra do banco).");
+    }
+    const row = await tx.onlinePayment.findUnique({ where: { saleId: sale.id } });
+    if (row) {
+      if (row.initiationState !== "FAILED_BEFORE_CREATE") {
+        // Outra requisição ganhou a corrida (ou virou ACTIVE/ambígua entre a leitura e o lock): nunca POSTar.
+        return { row, fresh: false as const };
+      }
+      // Retry após falha definitiva: mesma linha e mesma externalReference (= id) — segura porque a tentativa
+      // anterior comprovadamente NÃO criou cobrança (4xx com corpo, ou recovery que provou 0 objetos).
+      const re = await tx.onlinePayment.update({
+        where: { id: row.id },
+        data: {
+          initiationState: "CLAIMED",
+          claimedAt: new Date(),
+          initiationError: null,
+          value,
+          billingType,
+          dueDate,
+          asaasCustomerId,
+          status: OnlinePaymentStatus.PENDING,
+          invoiceUrl: null,
+          pixPayload: null,
+          pixQrCodeBase64: null,
+        },
+      });
+      return { row: re, fresh: true as const };
+    }
+    const created = await tx.onlinePayment.create({
+      data: {
+        saleId: sale.id,
+        customerId: sale.customerId!,
+        asaasPaymentId: null,
+        asaasCustomerId,
+        billingType,
+        value,
+        status: OnlinePaymentStatus.PENDING,
+        dueDate,
+        initiationState: "CLAIMED",
+        claimedAt: new Date(),
+      },
+    });
+    // Correlação pré-HTTP = o próprio id (cuid gerado no create). Persistida ANTES de qualquer chamada externa.
+    const withRef = await tx.onlinePayment.update({
+      where: { id: created.id },
+      data: { externalReference: created.id },
+    });
+    return { row: withRef, fresh: true as const };
+  });
+  if (!claim.fresh) {
+    // Perdedor da corrida: relê o estado canônico e devolve algo seguro (nunca um segundo POST).
+    const outcome = await recoverOrGateClaim(claim.row, sale.id);
+    if (outcome.kind === "bound") return toInitiateResult(outcome.row);
+    throw new ChargeCreatingError(PAY13A_CHARGE_CREATING_MESSAGE);
+  }
+
+  return createProviderChargeForClaim(claim.row, {
+    asaasCustomerId,
+    billingType,
     description: `Casa Roxa — Pedido #${sale.number}`,
-    externalReference: sale.id,
+  });
+}
+
+/** Resultado padronizado devolvido ao cliente (público/cartão). */
+function toInitiateResult(p: {
+  id: string;
+  billingType: OnlinePaymentBillingType;
+  status: OnlinePaymentStatus;
+  pixPayload: string | null;
+  pixQrCodeBase64: string | null;
+  invoiceUrl: string | null;
+  value: Prisma.Decimal;
+  dueDate: Date;
+}): InitiateOnlinePaymentResult {
+  return {
+    paymentId: p.id,
+    billingType: p.billingType,
+    status: p.status,
+    pixPayload: p.pixPayload,
+    pixQrCodeBase64: p.pixQrCodeBase64,
+    invoiceUrl: p.invoiceUrl,
+    value: Number(p.value),
+    dueDate: p.dueDate,
+  };
+}
+
+function requireProviderId(p: { asaasPaymentId: string | null; initiationState: string }): string {
+  if (!p.asaasPaymentId) {
+    // Impossível por CHECK (ACTIVE ⇒ id); defesa em profundidade.
+    throw new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
+  }
+  return p.asaasPaymentId;
+}
+
+type ClaimRow = Prisma.OnlinePaymentGetPayload<Record<string, never>>;
+
+/**
+ * PAY-13a — HTTP + TX2 para uma claim CLAIMED já commitada. Nenhuma transação aberta durante o POST.
+ */
+async function createProviderChargeForClaim(
+  claim: ClaimRow,
+  ctx: { asaasCustomerId: string; billingType: OnlinePaymentBillingType; description: string },
+): Promise<InitiateOnlinePaymentResult> {
+  const asaasResult = await createAsaasPayment({
+    customerId: ctx.asaasCustomerId,
+    billingType: ctx.billingType === "CREDIT_CARD" ? "CREDIT_CARD" : "PIX",
+    value: Number(claim.value),
+    dueDate: claim.dueDate,
+    description: ctx.description,
+    externalReference: claim.externalReference ?? claim.id,
   });
   if (!asaasResult.ok) {
-    throw new BusinessError(`Falha no Asaas: ${asaasResult.error}`);
+    if (asaasResult.kind === "DEFINITE") {
+      // Provedor recusou explicitamente: nada foi criado. Retry permitido (mesma linha volta a CLAIMED na próxima).
+      await prisma.onlinePayment.updateMany({
+        where: { id: claim.id, initiationState: "CLAIMED" },
+        data: { initiationState: "FAILED_BEFORE_CREATE", initiationError: `DEFINITE ${asaasResult.status}: ${asaasResult.error}`.slice(0, 500) },
+      });
+      throw new BusinessError(`Falha no Asaas: ${asaasResult.error}`);
+    }
+    // Ambíguo (timeout/rede/5xx): a cobrança PODE existir. Bloqueia novo POST até reconciliar por externalReference.
+    await prisma.onlinePayment.updateMany({
+      where: { id: claim.id, initiationState: "CLAIMED" },
+      data: { initiationState: "RECONCILE_REQUIRED", initiationError: `AMBIGUOUS ${asaasResult.status}: ${asaasResult.error}`.slice(0, 500) },
+    });
+    notifyInitiationException(claim, `desfecho ambíguo no provedor (${asaasResult.error})`);
+    throw new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
   }
-  const asaasPayment = asaasResult.payment;
+  const bound = await bindProviderPayment(claim.id, asaasResult.payment, ctx.billingType);
+  return toInitiateResult(bound);
+}
 
+/**
+ * PAY-13a — TX2: persiste a identidade do provedor numa claim CLAIMED/RECONCILE_REQUIRED (bind normal ou tardio).
+ * QR (PIX) é buscado ANTES da TX2 (I/O fora da transação); falha do QR não impede o bind (refetch no reuso).
+ */
+async function bindProviderPayment(
+  claimId: string,
+  payment: { id: string; status: string; invoiceUrl?: string },
+  billingType: OnlinePaymentBillingType,
+): Promise<ClaimRow> {
   let pixPayload: string | null = null;
   let pixQrCodeBase64: string | null = null;
-  if (input.billingType === "PIX") {
-    const qr = await getAsaasPixQrCode(asaasPayment.id);
+  if (billingType === "PIX") {
+    const qr = await getAsaasPixQrCode(payment.id);
     if (qr.ok) {
       pixPayload = qr.qr.payload;
       pixQrCodeBase64 = qr.qr.encodedImage;
     }
   }
-
-  const created = await prisma.onlinePayment.create({
-    data: {
-      saleId: sale.id,
-      customerId: sale.customerId,
-      asaasPaymentId: asaasPayment.id,
-      asaasCustomerId,
-      billingType: input.billingType,
-      value,
-      status: mapAsaasStatus(asaasPayment.status),
-      invoiceUrl: asaasPayment.invoiceUrl ?? null,
-      pixPayload,
-      pixQrCodeBase64,
-      dueDate,
-    },
+  const bound = await prisma.$transaction(async (tx) => {
+    const n = await tx.onlinePayment.updateMany({
+      where: { id: claimId, initiationState: { in: ["CLAIMED", "RECONCILE_REQUIRED"] } },
+      data: {
+        asaasPaymentId: payment.id,
+        status: mapAsaasStatus(payment.status),
+        invoiceUrl: payment.invoiceUrl ?? null,
+        pixPayload,
+        pixQrCodeBase64,
+        providerBoundAt: new Date(),
+        initiationState: "ACTIVE",
+        initiationError: null,
+      },
+    });
+    if (n.count !== 1) {
+      throw new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
+    }
+    return tx.onlinePayment.findUniqueOrThrow({ where: { id: claimId } });
   });
+  return bound;
+}
 
-  return {
-    paymentId: created.id,
-    billingType: created.billingType,
-    status: created.status,
-    pixPayload: created.pixPayload,
-    pixQrCodeBase64: created.pixQrCodeBase64,
-    invoiceUrl: created.invoiceUrl,
-    value: Number(created.value),
-    dueDate: created.dueDate,
-  };
+/**
+ * PAY-13a — tentativa existente NÃO ACTIVE: decide entre esperar (claim em voo), reconciliar pelo provedor
+ * (externalReference = id) ou permitir re-claim (falha definitiva / ausência provada).
+ *   CLAIMED recente (< CLAIM_IN_FLIGHT_GRACE_MS)        → CHARGE_CREATING (409), providerCalls 0.
+ *   CLAIMED antigo / RECONCILE_REQUIRED                 → GET por externalReference:
+ *       1 resultado → bind tardio (ACTIVE) · >1 → RECONCILE_REQUIRED + exceção (STOP) ·
+ *       0 resultados → só é "ausente" depois de ABSENT_CONFIRM_MS desde a claim (latência/consistência do provedor);
+ *                      antes disso → CHARGE_CREATING/CHARGE_RECONCILE (aguardar), depois → FAILED_BEFORE_CREATE.
+ *   FAILED_BEFORE_CREATE                                → re-claim (mesma linha).
+ * `asaasPaymentId IS NULL` nunca autoriza um novo POST por si só.
+ */
+async function recoverOrGateClaim(
+  row: ClaimRow,
+  saleId: string,
+): Promise<{ kind: "bound"; row: ClaimRow } | { kind: "reclaimable" }> {
+  if (row.initiationState === "ACTIVE") return { kind: "bound", row };
+  if (row.initiationState === "FAILED_BEFORE_CREATE") return { kind: "reclaimable" };
+  const ageMs = Date.now() - row.claimedAt.getTime();
+  if (row.initiationState === "CLAIMED" && ageMs < CLAIM_IN_FLIGHT_GRACE_MS) {
+    throw new ChargeCreatingError(PAY13A_CHARGE_CREATING_MESSAGE);
+  }
+  const ref = row.externalReference ?? row.id;
+  const found = await listAsaasPaymentsByExternalReference(ref);
+  if (!found.ok) {
+    // Não conseguimos consultar: nada muda; nunca POSTar.
+    throw new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
+  }
+  const live = found.payments.filter((p) => !p.deleted);
+  if (live.length === 1) {
+    const bound = await bindProviderPayment(row.id, live[0], row.billingType);
+    return { kind: "bound", row: bound };
+  }
+  if (live.length > 1 || found.payments.length > 1) {
+    await prisma.onlinePayment.updateMany({
+      where: { id: row.id, initiationState: { in: ["CLAIMED", "RECONCILE_REQUIRED"] } },
+      data: { initiationState: "RECONCILE_REQUIRED", initiationError: `RECOVERY: ${found.payments.length} cobranças com externalReference=${ref}`.slice(0, 500) },
+    });
+    notifyInitiationException(row, `${found.payments.length} cobranças no provedor para a mesma tentativa`);
+    throw new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
+  }
+  // 0 resultados: ausência só é conclusiva depois da janela (o GET logo após um timeout não prova inexistência).
+  if (ageMs < ABSENT_CONFIRM_MS) {
+    throw row.initiationState === "CLAIMED"
+      ? new ChargeCreatingError(PAY13A_CHARGE_CREATING_MESSAGE)
+      : new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
+  }
+  await prisma.onlinePayment.updateMany({
+    where: { id: row.id, initiationState: { in: ["CLAIMED", "RECONCILE_REQUIRED"] } },
+    data: { initiationState: "FAILED_BEFORE_CREATE", initiationError: `RECOVERY: 0 cobranças com externalReference=${ref} após ${Math.round(ageMs / 1000)}s`.slice(0, 500) },
+  });
+  void saleId;
+  return { kind: "reclaimable" };
+}
+
+function notifyInitiationException(row: { id: string; saleId: string | null; value: Prisma.Decimal }, reason: string) {
+  console.warn(`[PAY-13a] tentativa ${row.id} (venda ${row.saleId ?? "-"}) requer reconciliação: ${reason}`);
+  sendPushToAllUsers({
+    title: "Cobrança online precisa de reconciliação",
+    body: `Tentativa ${row.id.slice(-8)} de ${brl(toDecimal(row.value))}: ${reason}. Não gere nova cobrança antes de conferir no Asaas (referência = id da tentativa).`,
+    url: row.saleId ? `/vendas/${row.saleId}` : "/vendas",
+  }).catch((e) => console.error("[payment] push admin PAY-13a:", e));
 }
 
 async function initiateRafflePayment(input: {
@@ -532,6 +742,10 @@ async function initiateRafflePayment(input: {
         pixPayload,
         pixQrCodeBase64,
         dueDate,
+        // schema58: fluxo de rifa continua "create após POST" (fora do escopo PAY-13a); identidade já conhecida.
+        initiationState: "ACTIVE",
+        providerBoundAt: new Date(),
+        externalReference: `raffle:${input.raffleId}`,
       },
     });
     await tx.raffleEntry.updateMany({
@@ -697,6 +911,10 @@ export async function initiateOrderRequestDepositPayment(input: {
       pixPayload,
       pixQrCodeBase64,
       dueDate,
+      // schema58: sinal de encomenda continua "create após POST" (fora do escopo PAY-13a); identidade já conhecida.
+      initiationState: "ACTIVE",
+      providerBoundAt: new Date(),
+      externalReference: `orderRequest:${req.id}`,
     },
   });
 
@@ -793,6 +1011,10 @@ export async function paySaleWithCreditCard(input: {
     payment.status === OnlinePaymentStatus.CONFIRMED
   ) {
     throw new BusinessError("Este pedido já está pago. 🎉");
+  }
+  // PAY-13a: só uma tentativa ACTIVE (identidade do provedor persistida) pode ser paga com cartão.
+  if (!payment.asaasPaymentId) {
+    throw new ChargeCreatingError(PAY13A_CHARGE_CREATING_MESSAGE);
   }
 
   const result = await payAsaasPaymentWithCreditCard(payment.asaasPaymentId, {

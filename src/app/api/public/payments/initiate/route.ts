@@ -4,6 +4,8 @@ import {
   NeedCpfError,
   StaleChargeError,
   PaymentUnderReviewError,
+  ChargeCreatingError,
+  ChargeReconcileError,
 } from "@/server/services/payment.service";
 import { BusinessError } from "@/server/auth-helpers";
 import { getAuthedCustomer } from "@/server/services/customer-session.service";
@@ -77,7 +79,14 @@ export async function POST(req: Request) {
       );
     }
     // PAY-13 (doc 149): estados deriváveis para a UI — cobrança obsoleta (não reutilizável) e pagamento em conferência.
-    if (e instanceof StaleChargeError || e instanceof PaymentUnderReviewError) {
+    // PAY-13a (doc 155): claim em voo / ausência não conclusiva (CHARGE_CREATING → cliente repete) e reconciliação
+    // pendente (CHARGE_RECONCILE → cliente não paga de novo). Nenhum dos dois gera POST ao provedor.
+    if (
+      e instanceof StaleChargeError ||
+      e instanceof PaymentUnderReviewError ||
+      e instanceof ChargeCreatingError ||
+      e instanceof ChargeReconcileError
+    ) {
       return NextResponse.json(
         { ok: false, code: e.code, error: e.message },
         { status: 409 },

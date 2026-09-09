@@ -31,14 +31,24 @@ export function isAsaasConfigured(): boolean {
   return getConfig() !== null;
 }
 
+/**
+ * PAY-13a (doc 155) — classificação do desfecho de uma chamada mutativa ao provedor:
+ *   DEFINITE  = o provedor RESPONDEU recusando (4xx com corpo JSON): nada foi criado no provedor.
+ *   AMBIGUOUS = não há evidência do desfecho: timeout/abort, erro de rede/DNS/reset (o request pode ter sido
+ *               despachado), 5xx, ou resposta não interpretável. Um retry cego pode duplicar a cobrança.
+ * Config ausente também é DEFINITE (nenhum request foi enviado).
+ */
+export type AsaasFailureKind = "DEFINITE" | "AMBIGUOUS";
+const DEFINITE_STATUSES = new Set([400, 401, 403, 404, 405, 409, 422, 429]);
+
 async function asaasCall<T = Record<string, unknown>>(
   method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: unknown,
-): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string; kind: AsaasFailureKind }> {
   const config = getConfig();
   if (!config) {
-    return { ok: false, status: 0, error: "Asaas não configurado (env vars faltando)." };
+    return { ok: false, status: 0, error: "Asaas não configurado (env vars faltando).", kind: "DEFINITE" };
   }
   try {
     const res = await fetch(`${config.url}${path}`, {
@@ -64,7 +74,9 @@ async function asaasCall<T = Record<string, unknown>>(
         (errors && errors[0]?.description) ??
         (data as { message?: string } | null)?.message ??
         `HTTP ${res.status}`;
-      return { ok: false, status: res.status, error: msg };
+      // 4xx COM corpo JSON = recusa explícita do provedor (nada criado). 5xx ou corpo ilegível = ambíguo.
+      const kind: AsaasFailureKind = data !== null && DEFINITE_STATUSES.has(res.status) ? "DEFINITE" : "AMBIGUOUS";
+      return { ok: false, status: res.status, error: msg, kind };
     }
     return { ok: true, data: data as T };
   } catch (e) {
@@ -72,6 +84,7 @@ async function asaasCall<T = Record<string, unknown>>(
       ok: false,
       status: 0,
       error: e instanceof Error ? e.message : "Erro de rede.",
+      kind: "AMBIGUOUS",
     };
   }
 }
@@ -151,6 +164,9 @@ export type AsaasPayment = {
   bankSlipUrl?: string;
   dueDate: string;
   description?: string;
+  externalReference?: string;
+  /** Cobrança removida no provedor (DELETE /v3/payments/{id}); restaurável com o mesmo id. */
+  deleted?: boolean;
 };
 
 export async function createAsaasPayment(input: {
@@ -160,7 +176,7 @@ export async function createAsaasPayment(input: {
   dueDate: Date;
   description: string;
   externalReference?: string;
-}): Promise<{ ok: true; payment: AsaasPayment } | { ok: false; error: string }> {
+}): Promise<{ ok: true; payment: AsaasPayment } | { ok: false; error: string; kind: AsaasFailureKind; status: number }> {
   const r = await asaasCall<AsaasPayment>("POST", "/v3/payments", {
     customer: input.customerId,
     billingType: input.billingType,
@@ -169,8 +185,24 @@ export async function createAsaasPayment(input: {
     description: input.description.slice(0, 500),
     externalReference: input.externalReference,
   });
-  if (!r.ok) return { ok: false, error: r.error };
+  if (!r.ok) return { ok: false, error: r.error, kind: r.kind, status: r.status };
   return { ok: true, payment: r.data };
+}
+
+/**
+ * PAY-13a (doc 155) — recovery por correlação pré-HTTP: lista cobranças cujo `externalReference` é o id da
+ * tentativa local. Somente leitura. A doc oficial permite o filtro mas NÃO garante unicidade → o chamador trata
+ * 0 / 1 / >1 resultados. Inclui removidas (`deleted`) para que o chamador decida.
+ */
+export async function listAsaasPaymentsByExternalReference(
+  externalReference: string,
+): Promise<{ ok: true; payments: AsaasPayment[] } | { ok: false; error: string; kind: AsaasFailureKind }> {
+  const r = await asaasCall<{ data?: AsaasPayment[]; totalCount?: number }>(
+    "GET",
+    `/v3/payments?externalReference=${encodeURIComponent(externalReference)}&limit=20`,
+  );
+  if (!r.ok) return { ok: false, error: r.error, kind: r.kind };
+  return { ok: true, payments: Array.isArray(r.data?.data) ? r.data.data : [] };
 }
 
 /**

@@ -43,7 +43,16 @@ type InitiateResponse =
       dueDate: string;
       raffleEntryId?: string;
     }
-  | { ok: false; error: string; code?: "NEED_CPF" | "STALE_CHARGE" | "UNDER_REVIEW"; needsAuth?: boolean };
+  | {
+      ok: false;
+      error: string;
+      code?: "NEED_CPF" | "STALE_CHARGE" | "UNDER_REVIEW" | "CHARGE_CREATING" | "CHARGE_RECONCILE";
+      needsAuth?: boolean;
+    };
+
+/** PAY-13a: claim em voo — o servidor pede para repetir; limite evita loop infinito. */
+const CHARGE_CREATING_RETRY_MS = 3000;
+const CHARGE_CREATING_MAX_RETRIES = 20;
 
 type StatusResponse =
   | {
@@ -84,6 +93,10 @@ export function PaymentClient({ subject }: { subject: Subject }) {
   const [underReview, setUnderReview] = useState(false);
   // PAY-13: cobrança obsoleta (gerada antes da última alteração do pedido) — não reutilizável; sem "tentar de novo".
   const [staleCharge, setStaleCharge] = useState<string | null>(null);
+  // PAY-13a: criação em andamento (repete sozinho) / resultado incerto (não repete, não paga de novo).
+  const [chargeCreating, setChargeCreating] = useState(false);
+  const [chargeReconcile, setChargeReconcile] = useState<string | null>(null);
+  const creatingRetries = useRef(0);
   const [confirmedPaymentId, setConfirmedPaymentId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -123,6 +136,22 @@ export function PaymentClient({ subject }: { subject: Subject }) {
             setUnderReview(true);
             return;
           }
+          if (json.code === "CHARGE_CREATING") {
+            if (creatingRetries.current < CHARGE_CREATING_MAX_RETRIES) {
+              creatingRetries.current += 1;
+              setChargeCreating(true);
+              setTimeout(() => void initiate(m, cpfCnpj), CHARGE_CREATING_RETRY_MS);
+            } else {
+              setChargeCreating(false);
+              setChargeReconcile(json.error);
+            }
+            return;
+          }
+          if (json.code === "CHARGE_RECONCILE") {
+            setChargeCreating(false);
+            setChargeReconcile(json.error);
+            return;
+          }
           if (json.code === "STALE_CHARGE") {
             setStaleCharge(json.error);
             return;
@@ -144,6 +173,8 @@ export function PaymentClient({ subject }: { subject: Subject }) {
         }
         setNeedCpf(false);
         setNeedsAuth(false);
+        setChargeCreating(false);
+        creatingRetries.current = 0;
         setData(json);
         if (json.status === "RECEIVED" || json.status === "CONFIRMED") {
           setPaid(true);
@@ -240,6 +271,18 @@ export function PaymentClient({ subject }: { subject: Subject }) {
     );
   }
 
+  if (chargeReconcile) {
+    return (
+      <div className="space-y-5" data-testid="payment-charge-reconcile">
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-center">
+          <AlertCircle className="mx-auto h-10 w-10 text-amber-600" />
+          <h2 className="mt-3 font-serif text-xl font-bold text-amber-900">Criação da cobrança com resultado incerto</h2>
+          <p className="mt-2 text-sm text-amber-800">{chargeReconcile}</p>
+        </div>
+      </div>
+    );
+  }
+
   if (staleCharge) {
     return (
       <div className="space-y-5" data-testid="payment-stale-charge">
@@ -332,11 +375,11 @@ export function PaymentClient({ subject }: { subject: Subject }) {
         />
       )}
 
-      {loading && (
-        <div className="rounded-xl border border-roxa-100 bg-white p-8 text-center">
+      {(loading || chargeCreating) && (
+        <div className="rounded-xl border border-roxa-100 bg-white p-8 text-center" data-testid={chargeCreating ? "payment-charge-creating" : undefined}>
           <Loader2 className="mx-auto h-8 w-8 animate-spin text-roxa-600" />
           <p className="mt-3 text-sm text-slate-600">
-            Gerando cobrança no Asaas…
+            {chargeCreating ? "Cobrança sendo gerada… aguarde." : "Gerando cobrança no Asaas…"}
           </p>
         </div>
       )}
