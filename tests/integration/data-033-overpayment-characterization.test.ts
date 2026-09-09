@@ -167,18 +167,18 @@ describe("DATA-033 §13 — redução do valor DEPOIS do pagamento (venda ABERTA
 });
 
 describe("DATA-033 §11 — provider (webhook Asaas): fronteira INALTERADA neste slice (PAY-10; sem S4)", () => {
-  it("webhook RECEIVED com value MAIOR que o esperado → value local mantido, lastEventRaw guarda o evento, 0 SalePayment, totalPaid 0, Sale CONCLUIDA com totalDiscount derivado = revenue", async () => {
+  it("webhook RECEIVED com value MAIOR que o esperado → value local mantido, lastEventRaw guarda o evento, 0 SalePayment, totalPaid 0; PAY-13 (doc 149): Sale NÃO conclui (PROVIDER_AMOUNT_MISMATCH → exceção administrativa) — era CONCLUIDA silenciosa no doc 143", async () => {
     const s = await mkSale([{ unitPrice: "9.90" }], { source: "SITE", customerId });
     const asaasPaymentId = `${PFX}pay-${s.id}`;
     await prisma.onlinePayment.create({ data: { saleId: s.id, customerId, asaasPaymentId, asaasCustomerId: `${PFX}acust`, billingType: "PIX", value: "9.90", status: "PENDING", dueDate: new Date(Date.now() + 86400e3) } });
     const r = await handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: asaasPaymentId, status: "RECEIVED", value: 12 } });
-    expect(r.processed).toBe(true);
+    expect(r).toEqual({ processed: true, amountMismatch: "PROVIDER_AMOUNT_MISMATCH" });
     const op = await prisma.onlinePayment.findUniqueOrThrow({ where: { asaasPaymentId } });
     expect(op.status).toBe("RECEIVED"); expect(D(op.value)).toBe("9.9");
     expect((op.lastEventRaw as { payment?: { value?: number } })?.payment?.value).toBe(12);
     expect((await payments(s.id)).length).toBe(0);
     const t = await totals(s.id);
-    expect(t.status).toBe("CONCLUIDA"); expect(D(t.totalPaid)).toBe("0"); expect(D(t.totalDiscount)).toBe("9.9");
+    expect(t.status).toBe("ABERTA"); expect(D(t.totalPaid)).toBe("0");
   });
   it("webhook duplicado → claim DATA-006 nega; nada somado", async () => {
     const s = await mkSale([{ unitPrice: "9.90" }], { source: "SITE", customerId });

@@ -39,6 +39,9 @@ async function clearOrders() {
   await prisma.outboundNotification.deleteMany(); await prisma.guestCapability.deleteMany();
 }
 beforeAll(async () => {
+  // Independência de ordem (doc 149): "mixed cart future" assume 0 Sale global; vitest ordena arquivos por duração
+  // em cache, então um arquivo anterior pode deixar vendas. O wipe já é a política deste arquivo (clearOrders).
+  await clearOrders();
   savedSettings = await prisma.settings.findUnique({ where: { id: 1 } });
   await prisma.settings.upsert({ where: { id: 1 }, update: { cardapioClosed: false, minimumOrderValue: 0, ...SETTINGS }, create: { id: 1, cardapioClosed: false, minimumOrderValue: 0, ...SETTINGS } });
   const mk = (n: string, c: string, p: number, rk: boolean) => prisma.product.create({ data: { name: n, category: c as never, salePrice: p, totalCost: 1, showInMenu: true, active: true, requiresKitchen: rk }, select: { id: true } });

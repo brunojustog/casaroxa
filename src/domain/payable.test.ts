@@ -41,3 +41,25 @@ describe("computeRemaining / computeChange", () => {
     expect(() => computeChange({ amount: 33, receivedAmount: 20 })).toThrow(/menor que o valor do pagamento/);
   });
 });
+
+// PAY-13 (doc 149) — classificador puro do contrato de auto-quitação segura. Decimal exato, sem tolerância.
+import { classifyOnlineChargeAmounts } from "./payable";
+describe("classifyOnlineChargeAmounts", () => {
+  it("matched: local = payable (= evento quando presente) → null", () => {
+    expect(classifyOnlineChargeAmounts({ localChargeAmount: "100.00", currentPayable: 100, providerEventAmount: 100 })).toBeNull();
+    expect(classifyOnlineChargeAmounts({ localChargeAmount: "100.00", currentPayable: "100" })).toBeNull();
+    expect(classifyOnlineChargeAmounts({ localChargeAmount: "100.00", currentPayable: "100", providerEventAmount: null })).toBeNull();
+  });
+  it("STALE_HIGH / STALE_LOW pelo local × payable; evento igual ao local não altera", () => {
+    expect(classifyOnlineChargeAmounts({ localChargeAmount: 100, currentPayable: 70, providerEventAmount: 100 })?.type).toBe("STALE_HIGH");
+    expect(classifyOnlineChargeAmounts({ localChargeAmount: 100, currentPayable: 130 })?.type).toBe("STALE_LOW");
+    expect(classifyOnlineChargeAmounts({ localChargeAmount: "100.00", currentPayable: "99.99" })?.type).toBe("STALE_HIGH");
+  });
+  it("PROVIDER_AMOUNT_MISMATCH quando evento ≠ local, com precedência sobre stale", () => {
+    expect(classifyOnlineChargeAmounts({ localChargeAmount: 100, currentPayable: 100, providerEventAmount: 90 })?.type).toBe("PROVIDER_AMOUNT_MISMATCH");
+    expect(classifyOnlineChargeAmounts({ localChargeAmount: 100, currentPayable: 100, providerEventAmount: 110 })?.type).toBe("PROVIDER_AMOUNT_MISMATCH");
+    const m = classifyOnlineChargeAmounts({ localChargeAmount: 100, currentPayable: 70, providerEventAmount: 90 });
+    expect(m?.type).toBe("PROVIDER_AMOUNT_MISMATCH");
+    expect(m?.providerEventAmount?.toFixed(2)).toBe("90.00"); expect(m?.currentPayable.toFixed(2)).toBe("70.00");
+  });
+});

@@ -42,7 +42,7 @@ import { handlePaymentWebhook } from "@/server/services/payment.service";
  */
 const CONFIRMED = (asaasPaymentId: string) => ({
   event: "PAYMENT_CONFIRMED",
-  payment: { id: asaasPaymentId, status: "CONFIRMED", value: 100 },
+  payment: { id: asaasPaymentId, status: "CONFIRMED", value: 50 },
 });
 
 async function makePayableSale(idx: number) {
@@ -74,7 +74,7 @@ async function makePayableSale(idx: number) {
       asaasCustomerId: `cus_${idx}`,
       customerId: customer.id,
       billingType: "PIX",
-      value: "100.00",
+      value: "50.00", // PAY-13 (doc 149): cobrança = valor da venda (item 50) — o contrato de auto-quitação exige localChargeAmount == currentPayable
       status: "PENDING",
       dueDate: new Date(),
       saleId: sale.id,

@@ -78,7 +78,7 @@ const PRODUCT_NAME = "Produto PAY-01";
 function forgedConfirmed(asaasPaymentId: string) {
   return {
     event: "PAYMENT_CONFIRMED",
-    payment: { id: asaasPaymentId, status: "CONFIRMED", value: 100 },
+    payment: { id: asaasPaymentId, status: "CONFIRMED", value: 50 },
   };
 }
 
@@ -134,7 +134,7 @@ async function makePayableSale() {
       asaasCustomerId: `${PREFIX}cus-${seq}`,
       customerId: customer.id,
       billingType: "PIX",
-      value: "100.00",
+      value: "50.00", // PAY-13 (doc 149): cobrança = valor da venda (item 50) — o contrato de auto-quitação exige localChargeAmount == currentPayable
       status: "PENDING",
       dueDate: new Date(),
       saleId: sale.id,
