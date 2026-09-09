@@ -231,6 +231,12 @@ PAY-11 (downgrade de RECEIVED por evento posterior): intocado; o schema não pio
 
 runtime `1b0081f` (`lock 38d121c7…`), restarts 0, schema 57/0 pendentes; OnlinePayment 3 (RECEIVED 2, OVERDUE 1, PENDING 0), stale-high 0, stale-low 0, multi por venda 0, ABERTA com cobrança 0; constraints/índices conforme §1. 0 mutações.
 
+## 18b. Adjudicação (GO SCHEMA58 + PAY-13a, 2026-09-09 — doc 155)
+
+- **Alternativa B permanece o alvo de longo prazo**, mas o rollout é **faseado**: o schema58 implementa apenas a **claim durável 1:1** (PAY-13a) — `asaasPaymentId` nullable + `@unique` nativo, `initiationState` local {CLAIMED, ACTIVE, FAILED_BEFORE_CREATE, RECONCILE_REQUIRED} (sem `LEGACY`, sem `SUPERSEDED`), `claimedAt`, `providerBoundAt`, `externalReference`, `initiationError`; `saleId`/`orderRequestId` continuam UNIQUE e as relações 1:1.
+- **Backfill**: as 3 linhas produtivas ficam `ACTIVE` (todas têm cobrança real), `claimedAt = providerBoundAt = createdAt`, `externalReference = saleId` (valor histórico); fatos financeiros intactos.
+- **PAY-13b futuro** = sincronização/substituição: **preferência por `PUT` (update-in-place) de `value`/`dueDate` em PENDING/OVERDUE** (permitido pela doc oficial); `DELETE + nova tentativa` (e a eventual migração 1:N com `SUPERSEDED`) reservados para quando o update-in-place não for semanticamente adequado/suportado. **Política de QR**: após qualquer `PUT`, `GET payment` (validar `value`) → `GET /pixQrCode` de novo → persistir → só então expor; enquanto sincroniza, o QR em cache é inutilizável na UI. Nada disso está implementado.
+
 ## 19. Veredito
 
 - **schema58 required = SIM** (PAY-13a e PAY-13b não são resolvíveis com segurança em schema 57).
