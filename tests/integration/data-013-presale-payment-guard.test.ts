@@ -86,6 +86,8 @@ async function dropCatalog() {
 }
 
 beforeAll(async () => {
+  // schema58 kill switch (doc 156): iniciação exige Settings.asaasEnabled=true no staging.
+  await prisma.settings.upsert({ where: { id: 1 }, update: { asaasEnabled: true }, create: { id: 1, asaasEnabled: true } });
   await clearAll(); await dropCatalog();
   await prisma.customer.deleteMany({ where: { phone: "5514900000014" } });
   const c = await prisma.customer.create({ data: { name: `${PFX}cli`, phone: "5514900000014", cpfCnpj: CPF, asaasCustomerId: "cus_test" }, select: { id: true } });

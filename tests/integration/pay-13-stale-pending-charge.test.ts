@@ -84,6 +84,8 @@ async function assertMismatchException(saleId: string, expectedLocal: string, ex
 }
 
 beforeAll(async () => {
+  // schema58 kill switch (doc 156): iniciação exige Settings.asaasEnabled=true no staging.
+  await prisma.settings.upsert({ where: { id: 1 }, update: { asaasEnabled: true }, create: { id: 1, asaasEnabled: true } });
   const ing = await prisma.ingredient.create({ data: { name: `${PFX}ing`, category: "OUTRO" as never, unit: "UNIDADE" as never, unitCost: "1.0000" }, select: { id: true } });
   ingredientId = ing.id;
   productId = (await prisma.product.create({ data: { name: `${PFX}p`, category: "EXTRAS" as never, salePrice: "10.00", totalCost: "1.0000", active: true }, select: { id: true } })).id;

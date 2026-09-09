@@ -169,6 +169,7 @@ describe("initiateOnlinePayment — Sale", () => {
     asaasMock.updateAsaasCustomer.mockResolvedValue({ ok: true });
     prismaMock.settings.findUnique.mockResolvedValue({
       asaasPaymentTtlHours: 24,
+      asaasEnabled: true, // kill switch (doc 156)
     });
     asaasMock.createAsaasPayment.mockResolvedValue({
       ok: true,

@@ -33,8 +33,8 @@ import {
   ChargeReconcileError,
   StaleChargeError,
   PaymentUnderReviewError,
-  ABSENT_CONFIRM_MS,
   CLAIM_IN_FLIGHT_GRACE_MS,
+  InitiationDisabledError,
 } from "@/server/services/payment.service";
 import { sendPushToAllUsers } from "@/server/services/push.service";
 
@@ -43,8 +43,9 @@ let productId = "", customerId = "";
 let n = 0;
 const D = (v: unknown) => String(v);
 const okCreate = () => asaas.create.mockImplementation(async (input: { value: number; externalReference?: string }) => ({ ok: true, payment: { id: `pay_${PFX}${++asaas.seq}`, status: "PENDING", value: input.value, billingType: "PIX", invoiceUrl: null, dueDate: new Date().toISOString(), externalReference: input.externalReference } }));
-const definiteCreate = () => asaas.create.mockResolvedValue({ ok: false, kind: "DEFINITE", status: 400, error: "invalid_action: Valor inválido" });
-const ambiguousCreate = (msg = "The operation was aborted due to timeout", status = 0) => asaas.create.mockResolvedValue({ ok: false, kind: "AMBIGUOUS", status, error: msg });
+// DEFINITE_NO_CREATE = 400/401 com `errors[]` estruturado do Asaas (evidência positiva de recusa antes de criar).
+const definiteCreate = () => asaas.create.mockResolvedValue({ ok: false, kind: "DEFINITE_NO_CREATE", status: 400, code: "invalid_value", error: "O valor da cobrança é inválido" });
+const ambiguousCreate = (msg = "The operation was aborted due to timeout", status = 0, code = "network") => asaas.create.mockResolvedValue({ ok: false, kind: "AMBIGUOUS", status, code, error: msg });
 const listNone = () => asaas.list.mockResolvedValue({ ok: true, payments: [] });
 const listOne = (id = `pay_${PFX}recovered`, extra: Record<string, unknown> = {}) => asaas.list.mockResolvedValue({ ok: true, payments: [{ id, status: "PENDING", value: 100, billingType: "PIX", dueDate: "", ...extra }] });
 const listMany = () => asaas.list.mockResolvedValue({ ok: true, payments: [{ id: "pay_a", status: "PENDING", value: 100, billingType: "PIX", dueDate: "" }, { id: "pay_b", status: "PENDING", value: 100, billingType: "PIX", dueDate: "" }] });
@@ -69,6 +70,7 @@ const age = (saleId: string, ms: number) => prisma.onlinePayment.update({ where:
 const webhook = (asaasId: string, value: number, status = "RECEIVED") => handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: asaasId, status, value } });
 
 beforeAll(async () => {
+  await prisma.settings.upsert({ where: { id: 1 }, update: { asaasEnabled: true }, create: { id: 1, asaasEnabled: true } });
   productId = (await prisma.product.create({ data: { name: `${PFX}p`, category: "EXTRAS" as never, salePrice: "10.00", totalCost: "1.0000", active: true }, select: { id: true } })).id;
   customerId = (await prisma.customer.create({ data: { name: `${PFX}c`, phone: "5514900000338", loyaltyPoints: 0, asaasCustomerId: "cus_test" } as never, select: { id: true } })).id;
 });
@@ -139,8 +141,8 @@ describe("PAY-13a §CONCURRENT — initiate A || B ×20: 1 claim, 1 POST", () =>
     expect(outcomes.other).toBe(0);
     expect(outcomes.bound).toBeGreaterThanOrEqual(20);
   });
-  it("×5 com 3 concorrentes: ainda 1 POST", async () => {
-    for (let round = 0; round < 5; round++) {
+  it("×10 com 3 concorrentes: ainda 1 POST", async () => {
+    for (let round = 0; round < 10; round++) {
       const s = await mkSale();
       const before = posts();
       const r = await Promise.allSettled([initiate(s.id), initiate(s.id), initiate(s.id)]);
@@ -154,9 +156,9 @@ describe("PAY-13a §DEFINITE / §AMBIGUOUS / §RECOVERY", () => {
   it("4xx definitivo com corpo → FAILED_BEFORE_CREATE (claim preservada, asaasPaymentId NULL, initiationError gravado); erro humano; retry permitido: mesma linha volta a CLAIMED e POSTa de novo (2 POSTs no total)", async () => {
     const s = await mkSale();
     definiteCreate();
-    await expect(initiate(s.id)).rejects.toThrow(/Falha no Asaas: invalid_action/);
+    await expect(initiate(s.id)).rejects.toThrow(/Falha no Asaas: O valor da cobrança é inválido/);
     let p = await op(s.id);
-    expect(p.initiationState).toBe("FAILED_BEFORE_CREATE"); expect(p.asaasPaymentId).toBeNull(); expect(p.initiationError).toMatch(/DEFINITE 400/);
+    expect(p.initiationState).toBe("FAILED_BEFORE_CREATE"); expect(p.asaasPaymentId).toBeNull(); expect(p.initiationError).toMatch(/DEFINITE_NO_CREATE 400 invalid_value/);
     const firstId = p.id; const firstRef = p.externalReference;
     okCreate();
     const r = await initiate(s.id);
@@ -170,7 +172,7 @@ describe("PAY-13a §DEFINITE / §AMBIGUOUS / §RECOVERY", () => {
     ambiguousCreate();
     await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError);
     let p = await op(s.id);
-    expect(p.initiationState).toBe("RECONCILE_REQUIRED"); expect(p.asaasPaymentId).toBeNull(); expect(p.initiationError).toMatch(/AMBIGUOUS 0/);
+    expect(p.initiationState).toBe("RECONCILE_REQUIRED"); expect(p.asaasPaymentId).toBeNull(); expect(p.initiationError).toMatch(/AMBIGUOUS 0 network/);
     expect(vi.mocked(sendPushToAllUsers)).toHaveBeenCalledTimes(1);
     okCreate(); listNone();
     await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError);
@@ -212,18 +214,33 @@ describe("PAY-13a §DEFINITE / §AMBIGUOUS / §RECOVERY", () => {
     expect(p.initiationState).toBe("RECONCILE_REQUIRED"); expect(p.initiationError).toMatch(/RECOVERY: 2 cobranças/);
     expect(vi.mocked(sendPushToAllUsers)).toHaveBeenCalledTimes(1); expect(posts()).toBe(1);
   });
-  it("recovery 0 matches: bloqueado dentro da janela (ABSENT_CONFIRM_MS); após a janela → FAILED_BEFORE_CREATE → re-claim → POST (mesma linha/referência)", async () => {
+  it("recovery 0 matches (R1, fail-closed): permanece RECONCILE_REQUIRED para sempre — initiate repetido ×5 nunca POSTa (providerCalls = 1), mesmo com claim envelhecida", async () => {
     const s = await mkSale();
     ambiguousCreate();
     await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError);
     okCreate(); listNone();
-    await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError); // dentro da janela: 0 não prova ausência
-    expect(posts()).toBe(1);
-    await age(s.id, ABSENT_CONFIRM_MS + 1000);
-    const r = await initiate(s.id);
-    const p = await op(s.id);
-    expect(p.initiationState).toBe("ACTIVE"); expect(r.paymentId).toBe(p.id); expect(posts()).toBe(2);
+    for (let i = 0; i < 5; i++) {
+      await age(s.id, (i + 1) * 60 * 60_000); // 1h, 2h, … — tempo nenhum libera
+      await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError);
+      const p = await op(s.id);
+      expect(p.initiationState).toBe("RECONCILE_REQUIRED"); expect(p.asaasPaymentId).toBeNull();
+      expect(p.initiationError).toMatch(/inexistência NÃO provada; POST bloqueado/);
+    }
+    expect(posts()).toBe(1); expect(gets()).toBe(5);
     expect(await prisma.onlinePayment.count({ where: { saleId: s.id } })).toBe(1);
+  });
+  it("429 / 403 / 409 / 422 / 500 / corpo desconhecido chegam como AMBIGUOUS → RECONCILE_REQUIRED, nunca FAILED_BEFORE_CREATE, POST 1 cada", async () => {
+    const cases: Array<[number, string | undefined, string]> = [[429, undefined, "HTTP 429"], [403, undefined, "Request not authorized"], [409, undefined, "HTTP 409"], [422, "invalid_action", "Unprocessable"], [500, undefined, "HTTP 500"], [200, undefined, "corpo inesperado"]];
+    for (const [status, code, msg] of cases) {
+      const s = await mkSale();
+      ambiguousCreate(msg, status, code);
+      await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError);
+      const p = await op(s.id);
+      expect(p.initiationState).toBe("RECONCILE_REQUIRED"); expect(p.initiationError).toMatch(new RegExp(`AMBIGUOUS ${status}`));
+      okCreate(); listNone();
+      await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError);
+    }
+    expect(posts()).toBe(6);
   });
   it("recovery: cobrança removida no provedor (deleted) não conta como match", async () => {
     const s = await mkSale();
@@ -262,15 +279,50 @@ describe("PAY-13a §SUCCESS + TX2 FAILURE (provedor criou, app não persistiu)",
     await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeCreatingError);
     expect(posts()).toBe(0); expect(gets()).toBe(0);
   });
-  it("claim CLAIMED antiga e GET 0 dentro da janela de ausência → CHARGE_CREATING (aguardar); após a janela → FAILED_BEFORE_CREATE → re-claim → 1 POST", async () => {
+  it("claim CLAIMED antiga (TX2 nunca aconteceu) e GET 0 → vira RECONCILE_REQUIRED (exceção admin 1×) e NUNCA re-POSTa, mesmo horas depois; 1 match futuro ainda faz bind tardio", async () => {
     const s = await mkSale();
     const claim = await prisma.onlinePayment.create({ data: { saleId: s.id, customerId, asaasCustomerId: "cus_test", billingType: "PIX", value: "100.00", dueDate: new Date(), initiationState: "CLAIMED", claimedAt: new Date(Date.now() - CLAIM_IN_FLIGHT_GRACE_MS - 1000) } });
     await prisma.onlinePayment.update({ where: { id: claim.id }, data: { externalReference: claim.id } });
-    await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeCreatingError);
-    expect(posts()).toBe(0);
-    await age(s.id, ABSENT_CONFIRM_MS + 1000);
+    await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError);
+    expect((await op(s.id)).initiationState).toBe("RECONCILE_REQUIRED");
+    expect(vi.mocked(sendPushToAllUsers)).toHaveBeenCalledTimes(1);
+    await age(s.id, 24 * 60 * 60_000);
+    await expect(initiate(s.id)).rejects.toBeInstanceOf(ChargeReconcileError);
+    expect(posts()).toBe(0); expect(gets()).toBe(2);
+    expect(vi.mocked(sendPushToAllUsers)).toHaveBeenCalledTimes(1); // sem spam nas consultas seguintes
+    listOne(`pay_${PFX}late2`);
     const r = await initiate(s.id);
-    expect(posts()).toBe(1); expect(r.paymentId).toBe(claim.id); expect((await op(s.id)).initiationState).toBe("ACTIVE");
+    expect(r.paymentId).toBe(claim.id); expect((await op(s.id)).initiationState).toBe("ACTIVE"); expect(posts()).toBe(0);
+  });
+});
+
+describe("PAY-13a §KILL SWITCH — Settings.asaasEnabled (server-side)", () => {
+  it("asaasEnabled=false: nova iniciação negada (INITIATION_DISABLED, POST 0, 0 claim); reuso de ACTIVE, recovery e webhook continuam; volta ao reativar", async () => {
+    const active = await mkSale();
+    await initiate(active.id);
+    const stuck = await mkSale();
+    ambiguousCreate();
+    await expect(initiate(stuck.id)).rejects.toBeInstanceOf(ChargeReconcileError);
+    okCreate();
+    await prisma.settings.update({ where: { id: 1 }, data: { asaasEnabled: false } });
+    try {
+      const fresh = await mkSale();
+      const before = posts();
+      await expect(initiate(fresh.id)).rejects.toBeInstanceOf(InitiationDisabledError);
+      expect(posts()).toBe(before);
+      expect(await prisma.onlinePayment.count({ where: { saleId: fresh.id } })).toBe(0);
+      const reuse = await initiate(active.id);
+      expect(reuse.paymentId).toBe((await op(active.id)).id);
+      listOne(`pay_${PFX}ks`);
+      const rec = await initiate(stuck.id);
+      expect(rec.paymentId).toBe((await op(stuck.id)).id); expect(posts()).toBe(before);
+      expect(await webhook((await op(active.id)).asaasPaymentId!, 100)).toEqual({ processed: true });
+    } finally {
+      await prisma.settings.update({ where: { id: 1 }, data: { asaasEnabled: true } });
+    }
+    const again = await mkSale();
+    await initiate(again.id);
+    expect((await op(again.id)).initiationState).toBe("ACTIVE");
   });
 });
 

@@ -40,6 +40,8 @@ async function couponSale() {
 const sale = (id: string) => prisma.sale.findUniqueOrThrow({ where: { id }, select: { status: true, totalPaid: true, totalRevenue: true, couponDiscount: true, totalDiscount: true } });
 
 beforeAll(async () => {
+  // schema58 kill switch (doc 156): iniciação exige Settings.asaasEnabled=true no staging.
+  await prisma.settings.upsert({ where: { id: 1 }, update: { asaasEnabled: true }, create: { id: 1, asaasEnabled: true } });
   userId = (await prisma.user.upsert({ where: { email: `${PFX}u@t.local` }, update: { active: true }, create: { email: `${PFX}u@t.local`, name: `${PFX}u`, passwordHash: "x", role: "ADMIN" }, select: { id: true } })).id;
   productId = (await prisma.product.create({ data: { name: `${PFX}p`, category: "EXTRAS" as never, salePrice: "50.00", totalCost: "1.0000", active: true }, select: { id: true } })).id;
   customerId = (await prisma.customer.create({ data: { name: `${PFX}c`, phone: "5514900000334", loyaltyPoints: 0, asaasCustomerId: "cus_test" } as never, select: { id: true } })).id;
