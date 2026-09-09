@@ -2,6 +2,8 @@
 
 **Data:** 2026-09-09 · **Branch:** `fix/data-034-033` · **Produção:** runtime `1b0081f`, schema 57 (intocada) · **Staging:** schema **58** (migration aplicada) · **Escopo adjudicado:** PAY-13a apenas; PAY-13b não implementado; sem deploy.
 
+> **Supersedido parcialmente pelo doc 156 (hardening fail-closed, 2026-09-09):** §6 (classificador por status 4xx), §7 (recovery 0 → FAILED_BEFORE_CREATE após 5 min) e §9 (retry após ausência "provada" por tempo) foram substituídos — hoje só 400/401 com `errors[]` são `DEFINITE_NO_CREATE`; recovery 0 permanece `RECONCILE_REQUIRED` para sempre; `ABSENT_CONFIRM_MS` não existe mais; kill switch server-side `Settings.asaasEnabled`. Este documento é preservado como evidência da primeira implementação.
+
 ## 1. Baseline e escopo
 
 Prod `1b0081f`/57, 0 migrations pendentes (recon do doc 154). Adjudicação: o modelo B (doc 154) continua o alvo; este slice entrega só a **claim durável 1:1**. `saleId @unique` e `orderRequestId @unique` mantidos; sem 1:N, sem `SUPERSEDED`, sem `LEGACY`, sem DELETE/PUT de cobrança.
