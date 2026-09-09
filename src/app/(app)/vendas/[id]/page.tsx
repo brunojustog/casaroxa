@@ -22,6 +22,7 @@ import { getSettings } from "@/server/services/settings.service";
 import { getOnlinePaymentBySaleId } from "@/server/services/payment.service";
 import { SALE_STATUS_LABEL } from "@/lib/enums";
 import { formatBRL, formatDateTime } from "@/lib/format";
+import { toDecimal } from "@/lib/decimal";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,12 @@ export default async function VendaPage({
   // PAY-10 (doc 114): exceção de reconciliação derivada — pagamento online recebido em venda cancelada (nunca só no banco).
   const paymentReceived = onlinePayment != null && (onlinePayment.status === "RECEIVED" || onlinePayment.status === "CONFIRMED");
   const lateAfterCancel = paymentReceived && sale.status === SaleStatus.CANCELADA;
+  // PAY-13 (doc 149): compara OnlinePayment.value com o basePayable ATUAL (Decimal). PENDING divergente = cobrança
+  // desatualizada (não reutilizável); RECEIVED/CONFIRMED com venda ainda ABERTA = exceção financeira (webhook não concluiu).
+  const currentPayable = toDecimal(sale.totalRevenue).minus(toDecimal(sale.couponDiscount));
+  const chargeMismatch = onlinePayment != null && !toDecimal(onlinePayment.value).eq(currentPayable);
+  const stalePendingCharge = onlinePayment?.status === "PENDING" && chargeMismatch;
+  const receivedUnderReview = paymentReceived && sale.status === SaleStatus.ABERTA;
 
   const readOnly = sale.status !== SaleStatus.ABERTA;
   const tone = statusTone(sale.status);
@@ -155,7 +162,29 @@ export default async function VendaPage({
           </p>
         </div>
       )}
-      {onlinePayment && !lateAfterCancel && (
+      {receivedUnderReview && onlinePayment && (
+        <div className="rounded-xl border-2 border-red-400 bg-red-50 p-4 text-sm text-red-900" data-testid="pay13-received-mismatch">
+          <p className="font-semibold">⚠ Exceção financeira — pagamento online recebido com valor divergente (PAY-13).</p>
+          <p className="mt-1">
+            Cobrança {formatBRL(Number(onlinePayment.value))} via {onlinePayment.billingType}
+            {onlinePayment.paidAt ? ` recebida em ${formatDateTime(onlinePayment.paidAt)}` : ""} · valor atual da venda{" "}
+            {formatBRL(Number(currentPayable))}. A venda <strong>não</strong> foi concluída automaticamente: estoque, fidelidade e
+            pedido NÃO foram acionados e o cliente vê &quot;em conferência&quot;. Ajuste a venda ou decida estorno/complemento antes de
+            concluir (decisão administrativa, não automática).
+          </p>
+        </div>
+      )}
+      {stalePendingCharge && onlinePayment && (
+        <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900" data-testid="pay13-stale-pending">
+          <p className="font-semibold">⚠ Cobrança online desatualizada (PAY-13).</p>
+          <p className="mt-1">
+            Cobrança pendente de {formatBRL(Number(onlinePayment.value))} via {onlinePayment.billingType}, mas a venda vale{" "}
+            {formatBRL(Number(currentPayable))} agora. Esta cobrança <strong>não é mais reutilizável</strong>: o site recusa o QR/link
+            antigo e um pagamento dela não conclui a venda. O cliente precisa de uma nova cobrança (fora do sistema até PAY-13b).
+          </p>
+        </div>
+      )}
+      {onlinePayment && !lateAfterCancel && !receivedUnderReview && !stalePendingCharge && (
         <p className="text-xs text-slate-500">
           Pagamento online: {onlinePayment.status} · {formatBRL(Number(onlinePayment.value))} via {onlinePayment.billingType}
           {onlinePayment.paidAt ? ` · recebido em ${formatDateTime(onlinePayment.paidAt)}` : ""}

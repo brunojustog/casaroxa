@@ -42,8 +42,30 @@ import {
   confirmRaffleEntriesFromPayment,
   releasePendingRaffleEntries,
 } from "./raffle.service";
-import { concludeSaleCore } from "./sales.service";
-import { computeBasePayable } from "@/domain/payable";
+import { concludeSaleCore, readCurrentPayableLocked } from "./sales.service";
+import {
+  computeBasePayable,
+  classifyOnlineChargeAmounts,
+  formatPayableBRL as brl,
+  type OnlineChargeMismatch,
+  type OnlineChargeMismatchType,
+} from "@/domain/payable";
+import { toDecimal } from "@/lib/decimal";
+
+// PAY-13 (doc 149) — erros humanos da iniciação. Subclasses de BusinessError: a rota pública devolve `code`
+// para a UI derivar o estado sem depender do texto.
+/** Cobrança PENDING cujo valor ≠ valor atual da venda: NÃO é reutilizável (nem QR nem link antigos). */
+export class StaleChargeError extends BusinessError {
+  readonly code = "STALE_CHARGE" as const;
+}
+/** Pagamento já RECEBIDO para venda ainda ABERTA (valor divergente): em conferência — nunca pedir novo pagamento. */
+export class PaymentUnderReviewError extends BusinessError {
+  readonly code = "UNDER_REVIEW" as const;
+}
+export const PAY13_STALE_CHARGE_MESSAGE =
+  "Esta cobrança foi gerada antes da última alteração do pedido e não pode mais ser utilizada. Fale com a Casa Roxa pelo WhatsApp para receber uma nova cobrança.";
+export const PAY13_UNDER_REVIEW_MESSAGE =
+  "Pagamento recebido. Seu pedido está em conferência pela Casa Roxa — não realize outro pagamento.";
 import { isValidCpfOrCnpj } from "@/lib/cpf-cnpj";
 
 /** Erro vindo do Asaas significa que o CPF/CNPJ é ruim de verdade. */
@@ -244,8 +266,25 @@ async function initiateSalePayment(input: {
   if (sale.status === SaleStatus.CANCELADA) {
     throw new BusinessError("Pedido cancelado — não pode pagar.");
   }
+  // DATA-034 (doc 145) / PAY-13 (doc 149): `currentPayable` = basePayable canônico (Σ itens − cupom) da venda AGORA.
+  const currentPayable = computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount });
   if (sale.onlinePayment) {
     let p = sale.onlinePayment;
+
+    // PAY-13 §15: pagamento já recebido mas a venda continua ABERTA (valor divergente detectado pelo webhook) →
+    // em conferência. Nunca devolver QR/link nem induzir novo pagamento. providerCalls = 0.
+    if (
+      (p.status === OnlinePaymentStatus.RECEIVED || p.status === OnlinePaymentStatus.CONFIRMED) &&
+      sale.status === SaleStatus.ABERTA
+    ) {
+      throw new PaymentUnderReviewError(PAY13_UNDER_REVIEW_MESSAGE);
+    }
+    // PAY-13 §14: cobrança PENDING obsoleta (localChargeAmount ≠ currentPayable) NÃO é reutilizável — nega ANTES de
+    // qualquer chamada ao provedor (troca de billingType / refetch de QR). providerCalls = 0.
+    // PAY-13b (OPEN, doc 149 §16): OVERDUE/FAILED/CANCELLED continuam sem reemissão (saleId @unique) — sem mudança aqui.
+    if (p.status === OnlinePaymentStatus.PENDING && !toDecimal(p.value).eq(currentPayable)) {
+      throw new StaleChargeError(PAY13_STALE_CHARGE_MESSAGE);
+    }
 
     // Cobrança PENDENTE mas o cliente trocou de método (ex.: clicou em
     // Cartão, mudou de ideia e quer PIX): atualiza o billingType no Asaas
@@ -308,7 +347,9 @@ async function initiateSalePayment(input: {
     );
   }
   // DATA-034 (doc 145): cobrança = basePayable canônico (Σ itens − cupom), mesma definição da quitação F1.2.
-  const value = Number(computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount }).toFixed(2));
+  // PAY-13a (doc 149, OPEN — bloqueado por schema): daqui até o `create` local NÃO há claim durável; dois initiate
+  // concorrentes podem criar 2 cobranças no provedor (1 local por `saleId @unique`). Não improvisar claim sem schema.
+  const value = Number(currentPayable.toFixed(2));
   if (value <= 0) {
     throw new BusinessError("Valor do pedido inválido pra cobrança online.");
   }
@@ -797,7 +838,7 @@ export async function getOnlinePaymentById(paymentId: string) {
 export async function handlePaymentWebhook(payload: {
   event: string;
   payment?: { id: string; status: string; value?: number };
-}): Promise<{ processed: boolean; reason?: string }> {
+}): Promise<{ processed: boolean; reason?: string; amountMismatch?: OnlineChargeMismatchType }> {
   const asaasPaymentId = payload.payment?.id;
   if (!asaasPaymentId) {
     return { processed: false, reason: "Payload sem payment.id" };
@@ -869,10 +910,31 @@ export async function handlePaymentWebhook(payload: {
     // ressuscita/conclui uma venda cancelada; isso exige decisão administrativa explícita (F1).
     let saleConcludedNow = false;
     let saleStatusAfter: string | null = null;
+    let amountMismatch: OnlineChargeMismatch | null = null;
     if (isReceivedNow && local.sale) {
-      const res = await concludeSaleCore(tx, local.sale.id, {});
-      saleConcludedNow = res.concluded;
-      saleStatusAfter = res.closed.status;
+      // PAY-13 (doc 149) — SAFE AUTO-SETTLEMENT: depois da claim da OnlinePayment, trava a Sale (FOR UPDATE, ordem
+      // OnlinePayment → Sale) e relê `currentPayable` na MESMA tx. Só conclui se localChargeAmount == currentPayable
+      // (e providerEventAmount == localChargeAmount quando o evento validado traz valor). Divergência → fato do
+      // provedor já preservado acima; Sale intocada (0 estoque/fidelidade/SalePayment); exceção administrativa pós-tx.
+      // PAY-10 tem precedência: venda NÃO ABERTA nunca entra na comparação — `concludeSaleCore` devolve `concluded=false`
+      // e o caminho PAY-10 segue idêntico.
+      const cur = await readCurrentPayableLocked(tx, local.sale.id);
+      const ev = payload.payment?.value;
+      amountMismatch =
+        cur.status === SaleStatus.ABERTA
+          ? classifyOnlineChargeAmounts({
+              localChargeAmount: local.value,
+              currentPayable: cur.currentPayable,
+              providerEventAmount: typeof ev === "number" && Number.isFinite(ev) ? ev : null,
+            })
+          : null;
+      if (amountMismatch) {
+        saleStatusAfter = cur.status;
+      } else {
+        const res = await concludeSaleCore(tx, local.sale.id, {});
+        saleConcludedNow = res.concluded;
+        saleStatusAfter = res.closed.status;
+      }
     } else if (isReceivedNow && local.orderRequest) {
       await tx.orderRequest.update({
         where: { id: local.orderRequest.id },
@@ -887,15 +949,30 @@ export async function handlePaymentWebhook(payload: {
       local,
       saleConcludedNow,
       saleStatusAfter,
+      amountMismatch,
     };
   });
 
   if (!outcome.processed) return outcome;
 
   // ---- I/O externo e efeitos não-transacionais, FORA da transação ----
-  const { local, isReceivedNow, isExpiredNow, saleConcludedNow, saleStatusAfter } = outcome;
+  const { local, isReceivedNow, isExpiredNow, saleConcludedNow, saleStatusAfter, amountMismatch } = outcome;
   if (isReceivedNow) {
-    if (local.sale && !saleConcludedNow) {
+    if (local.sale && amountMismatch) {
+      // PAY-13 (doc 149): valor divergente — fato preservado (RECEIVED/paidAt/lastEventRaw), Sale ABERTA intocada,
+      // ZERO sucesso ao cliente. Exceção derivável = OnlinePayment ∈ {RECEIVED, CONFIRMED} ∧ Sale.status = ABERTA ∧
+      // value ≠ basePayable (banner em /vendas/<id>; público "em conferência"). Notificação 1× por OnlinePayment:
+      // só o vencedor da claim (DATA-006) chega aqui — replay e CONFIRMED-após-RECEIVED dão count 0.
+      const m = amountMismatch;
+      console.warn(
+        `[PAY-13] pagamento ${local.asaasPaymentId} ${local.status} para venda #${local.sale.number} com valor divergente (${m.type}): cobrança ${brl(m.localChargeAmount)} · valor atual ${brl(m.currentPayable)} · provedor ${m.providerEventAmount ? brl(m.providerEventAmount) : "—"} — venda NÃO concluída; requer reconciliação administrativa.`,
+      );
+      sendPushToAllUsers({
+        title: "Pagamento online com valor divergente",
+        body: `Venda #${local.sale.number}: cobrança ${brl(m.localChargeAmount)}, valor atual ${brl(m.currentPayable)}, provedor ${m.providerEventAmount ? brl(m.providerEventAmount) : "—"} (${m.type}). Venda NÃO concluída — requer conferência.`,
+        url: `/vendas/${local.sale.id}`,
+      }).catch((e) => console.error("[payment-webhook] push admin PAY-13:", e));
+    } else if (local.sale && !saleConcludedNow) {
       // PAY-10: pagamento chegou para uma venda que NÃO estava ABERTA (cancelada antes, ou já concluída por outra via).
       // Fato financeiro preservado (RECEIVED/paidAt/lastEventRaw); Sale intocada; ZERO sucesso ao cliente; exceção
       // derivável = OnlinePayment ∈ {RECEIVED, CONFIRMED} ∧ Sale.status ≠ CONCLUIDA-por-este-evento. Sem refund automático.
@@ -950,5 +1027,5 @@ export async function handlePaymentWebhook(payload: {
     await releasePendingRaffleEntries(local.id);
   }
 
-  return { processed: true };
+  return amountMismatch ? { processed: true, amountMismatch: amountMismatch.type } : { processed: true };
 }

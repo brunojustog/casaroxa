@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import {
   initiateOnlinePayment,
   NeedCpfError,
+  StaleChargeError,
+  PaymentUnderReviewError,
 } from "@/server/services/payment.service";
 import { BusinessError } from "@/server/auth-helpers";
 import { getAuthedCustomer } from "@/server/services/customer-session.service";
@@ -72,6 +74,13 @@ export async function POST(req: Request) {
       return NextResponse.json(
         { ok: false, code: "NEED_CPF", error: e.message },
         { status: 400 },
+      );
+    }
+    // PAY-13 (doc 149): estados deriváveis para a UI — cobrança obsoleta (não reutilizável) e pagamento em conferência.
+    if (e instanceof StaleChargeError || e instanceof PaymentUnderReviewError) {
+      return NextResponse.json(
+        { ok: false, code: e.code, error: e.message },
+        { status: 409 },
       );
     }
     if (e instanceof BusinessError) {

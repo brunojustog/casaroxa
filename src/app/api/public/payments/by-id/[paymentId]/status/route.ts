@@ -49,9 +49,14 @@ export async function GET(
   const raffleConfirmed =
     payment.raffleEntries.length > 0 &&
     payment.raffleEntries.every((e) => e.confirmed);
+  // PAY-13 (doc 149): pagamento recebido mas a Sale segue ABERTA = valor divergente (webhook não concluiu) →
+  // "em conferência". Derivado do estado (OnlinePayment recebido ∧ Sale não terminal), sem coluna nova.
+  const received = payment.status === "RECEIVED" || payment.status === "CONFIRMED";
+  const underReview = received && payment.sale?.status === "ABERTA";
   return NextResponse.json({
     ok: true,
     status: payment.status,
+    underReview,
     saleStatus: payment.sale?.status ?? null,
     saleNumber: payment.sale?.number ?? null,
     raffleConfirmed: payment.raffleEntries.length > 0 ? raffleConfirmed : null,

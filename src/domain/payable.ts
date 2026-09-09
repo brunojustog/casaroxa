@@ -55,3 +55,37 @@ export function computeChange(i: { amount: DecimalLike; receivedAmount: DecimalL
 }
 
 export const formatPayableBRL = brl;
+
+// ---------------------------------------------------------------------------
+// PAY-13 (doc 148/149) — contrato de AUTO-QUITAÇÃO SEGURA de cobrança online.
+// Três valores, nunca misturados:
+//   currentPayable      = computeBasePayable(Sale ATUAL)            (o que a venda vale agora)
+//   localChargeAmount   = OnlinePayment.value                        (o que foi prometido ao provedor)
+//   providerEventAmount = payment.value do evento validado (opcional) (o que o provedor diz ter recebido)
+// O webhook só pode concluir a Sale automaticamente se localChargeAmount == currentPayable e, quando o evento
+// traz valor, providerEventAmount == localChargeAmount. Comparação Decimal exata — sem Number, sem tolerância.
+// Precedência: PROVIDER_AMOUNT_MISMATCH > STALE_HIGH/LOW (se o provedor discorda do local, nada é confiável).
+// ---------------------------------------------------------------------------
+export type OnlineChargeMismatchType = "STALE_HIGH" | "STALE_LOW" | "PROVIDER_AMOUNT_MISMATCH";
+
+export interface OnlineChargeMismatch {
+  type: OnlineChargeMismatchType;
+  localChargeAmount: Decimal;
+  currentPayable: Decimal;
+  providerEventAmount: Decimal | null;
+}
+
+export function classifyOnlineChargeAmounts(i: {
+  localChargeAmount: DecimalLike;
+  currentPayable: DecimalLike;
+  providerEventAmount?: DecimalLike | null;
+}): OnlineChargeMismatch | null {
+  const localChargeAmount = toDecimal(i.localChargeAmount);
+  const currentPayable = toDecimal(i.currentPayable);
+  const providerEventAmount = i.providerEventAmount == null ? null : toDecimal(i.providerEventAmount);
+  const out = { localChargeAmount, currentPayable, providerEventAmount };
+  if (providerEventAmount && !providerEventAmount.eq(localChargeAmount)) return { type: "PROVIDER_AMOUNT_MISMATCH", ...out };
+  if (localChargeAmount.gt(currentPayable)) return { type: "STALE_HIGH", ...out };
+  if (localChargeAmount.lt(currentPayable)) return { type: "STALE_LOW", ...out };
+  return null;
+}

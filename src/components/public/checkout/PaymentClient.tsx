@@ -43,7 +43,7 @@ type InitiateResponse =
       dueDate: string;
       raffleEntryId?: string;
     }
-  | { ok: false; error: string; code?: "NEED_CPF"; needsAuth?: boolean };
+  | { ok: false; error: string; code?: "NEED_CPF" | "STALE_CHARGE" | "UNDER_REVIEW"; needsAuth?: boolean };
 
 type StatusResponse =
   | {
@@ -56,6 +56,7 @@ type StatusResponse =
         | "REFUNDED"
         | "FAILED"
         | "CANCELLED";
+      underReview?: boolean;
       saleStatus: string | null;
       saleNumber: number | null;
       raffleConfirmed: boolean | null;
@@ -79,6 +80,10 @@ export function PaymentClient({ subject }: { subject: Subject }) {
   const [paid, setPaid] = useState(false);
   // PAY-10 (doc 114): pagamento recebido para pedido já cancelado — NUNCA renderizar "pagamento confirmado / preparando".
   const [lateAfterCancel, setLateAfterCancel] = useState(false);
+  // PAY-13 (doc 149): pagamento recebido com valor divergente → pedido em conferência; NUNCA "pagamento confirmado".
+  const [underReview, setUnderReview] = useState(false);
+  // PAY-13: cobrança obsoleta (gerada antes da última alteração do pedido) — não reutilizável; sem "tentar de novo".
+  const [staleCharge, setStaleCharge] = useState<string | null>(null);
   const [confirmedPaymentId, setConfirmedPaymentId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -114,6 +119,14 @@ export function PaymentClient({ subject }: { subject: Subject }) {
         }
         const json = (await res.json()) as InitiateResponse;
         if (!json.ok) {
+          if (json.code === "UNDER_REVIEW") {
+            setUnderReview(true);
+            return;
+          }
+          if (json.code === "STALE_CHARGE") {
+            setStaleCharge(json.error);
+            return;
+          }
           if (json.needsAuth) {
             setNeedsAuth(true);
             setNeedCpf(false);
@@ -150,7 +163,7 @@ export function PaymentClient({ subject }: { subject: Subject }) {
   }, [method, initiate]);
 
   useEffect(() => {
-    if (paid || lateAfterCancel || !data) return;
+    if (paid || lateAfterCancel || underReview || !data) return;
     pollTimer.current = setInterval(async () => {
       try {
         const res = await fetch(
@@ -165,6 +178,11 @@ export function PaymentClient({ subject }: { subject: Subject }) {
           setLateAfterCancel(true);
           return;
         }
+        if (json.underReview === true || (received && json.saleStatus === "ABERTA")) {
+          // PAY-13: dinheiro chegou com valor divergente — a venda NÃO foi concluída; "em conferência", nunca "confirmado".
+          setUnderReview(true);
+          return;
+        }
         if (received || json.saleStatus === "CONCLUIDA" || json.raffleConfirmed === true) {
           setPaid(true);
           if (data?.paymentId) setConfirmedPaymentId(data.paymentId);
@@ -176,7 +194,7 @@ export function PaymentClient({ subject }: { subject: Subject }) {
     return () => {
       if (pollTimer.current) clearInterval(pollTimer.current);
     };
-  }, [data, paid, lateAfterCancel]);
+  }, [data, paid, lateAfterCancel, underReview]);
 
   const copyPix = useCallback(async () => {
     if (!data?.pixPayload) return;
@@ -198,6 +216,37 @@ export function PaymentClient({ subject }: { subject: Subject }) {
             O pagamento chegou depois do cancelamento, então o pedido <strong>não</strong> está em preparo. Nossa equipe vai entrar em
             contato pelo WhatsApp para resolver (estorno ou novo pedido).
           </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (underReview) {
+    return (
+      <div className="space-y-5" data-testid="payment-under-review">
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-center">
+          <h2 className="font-serif text-2xl font-bold text-amber-900">Pagamento recebido. Seu pedido está em conferência.</h2>
+          <p className="mt-2 text-sm text-amber-800">
+            Recebemos seu pagamento, mas o valor não corresponde ao pedido atual. Nossa equipe vai conferir e falar com você pelo
+            WhatsApp. <strong>Não realize outro pagamento.</strong>
+          </p>
+        </div>
+        {subject.kind === "sale" && (
+          <Link href={`/pedido/${subject.saleId}`} className="block text-center text-sm text-slate-600 hover:underline">
+            Acompanhar pedido
+          </Link>
+        )}
+      </div>
+    );
+  }
+
+  if (staleCharge) {
+    return (
+      <div className="space-y-5" data-testid="payment-stale-charge">
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-center">
+          <AlertCircle className="mx-auto h-10 w-10 text-amber-600" />
+          <h2 className="mt-3 font-serif text-xl font-bold text-amber-900">Cobrança desatualizada</h2>
+          <p className="mt-2 text-sm text-amber-800">{staleCharge}</p>
         </div>
       </div>
     );

@@ -400,9 +400,32 @@ async function ensureEditable(tx: Tx, saleId: string) {
  * serializa, por venda, todo writer que altera Σ pagos ou o valor devido (addSalePayment, removeSaleItem, updateSaleItem,
  * conclusão manual com desconto explícito, F1.1/F1.2). Depois do lock o estado é RELIDO (nunca validar antes do lock).
  */
-async function lockSaleForUpdate(tx: Tx, saleId: string): Promise<void> {
+export async function lockSaleForUpdate(tx: Tx, saleId: string): Promise<void> {
   const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Sale" WHERE "id" = ${saleId} FOR UPDATE`;
   if (rows.length === 0) throw new BusinessError("Venda não encontrada.");
+}
+
+/**
+ * PAY-13 (doc 149) — `currentPayable` lido SOB o lock da Sale, na MESMA transação do webhook (depois da claim da
+ * OnlinePayment; ordem OnlinePayment → Sale preservada). Nenhuma leitura fora do lock decide conclusão.
+ * Estado impossível (cupom > itens) não lança aqui — devolve a subtração crua, que nunca casa com uma cobrança válida
+ * e portanto cai em exceção administrativa em vez de derrubar a transação que já registrou o fato do provedor.
+ */
+export async function readCurrentPayableLocked(tx: Tx, saleId: string): Promise<{ status: SaleStatus; currentPayable: Decimal }> {
+  await lockSaleForUpdate(tx, saleId);
+  const [sale, items] = await Promise.all([
+    tx.sale.findUnique({ where: { id: saleId }, select: { status: true, couponDiscount: true } }),
+    tx.saleItem.findMany({ where: { saleId }, select: { totalPrice: true } }),
+  ]);
+  if (!sale) throw new BusinessError("Venda não encontrada.");
+  const revenue = sumDecimal(items.map((i) => i.totalPrice));
+  let currentPayable: Decimal;
+  try {
+    currentPayable = computeBasePayable({ totalRevenue: revenue, couponDiscount: sale.couponDiscount });
+  } catch {
+    currentPayable = revenue.minus(toDecimal(sale.couponDiscount));
+  }
+  return { status: sale.status, currentPayable };
 }
 
 /**
