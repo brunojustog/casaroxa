@@ -81,10 +81,22 @@ export const PAY13A_CHARGE_CREATING_MESSAGE =
   "Sua cobrança está sendo gerada. Aguarde alguns segundos e tente novamente.";
 export const PAY13A_CHARGE_RECONCILE_MESSAGE =
   "Não conseguimos confirmar a cobrança com o banco. Nossa equipe vai verificar — não realize outro pagamento.";
-/** Janela em que uma claim CLAIMED é considerada "em voo" (HTTP do provedor tem timeout de 20 s + TX2). */
+/**
+ * Janela em que uma claim CLAIMED é considerada "em voo" (HTTP do provedor tem timeout de 20 s + TX2). Depois dela a
+ * claim entra em reconciliação (consulta por externalReference). É apenas o MOMENTO de iniciar a consulta — nunca uma
+ * autorização para criar cobrança (doc 156: nenhuma quantidade de tempo prova inexistência no provedor).
+ */
 export const CLAIM_IN_FLIGHT_GRACE_MS = 45_000;
-/** Janela mínima desde a claim para aceitar "0 cobranças com esta referência" como ausência conclusiva. */
-export const ABSENT_CONFIRM_MS = 5 * 60_000;
+/** Kill switch server-side (doc 156): `Settings.asaasEnabled=false` bloqueia NOVAS iniciações (POST ao provedor); reuso de
+ *  cobrança ACTIVE, recovery/reconciliação, status e webhook continuam. Linha de Settings ausente ⇒ fail-closed (negado). */
+export class InitiationDisabledError extends BusinessError {
+  readonly code = "INITIATION_DISABLED" as const;
+}
+export const PAY13A_INITIATION_DISABLED_MESSAGE =
+  "Pagamento online temporariamente indisponível. Fale com a Casa Roxa pelo WhatsApp para combinar o pagamento.";
+function assertInitiationEnabled(settings: { asaasEnabled: boolean } | null): void {
+  if (settings?.asaasEnabled !== true) throw new InitiationDisabledError(PAY13A_INITIATION_DISABLED_MESSAGE);
+}
 import { isValidCpfOrCnpj } from "@/lib/cpf-cnpj";
 
 /** Erro vindo do Asaas significa que o CPF/CNPJ é ruim de verdade. */
@@ -384,14 +396,16 @@ async function initiateSalePayment(input: {
     throw new BusinessError("Valor mínimo de cobrança é R$ 5,00 (regra do banco).");
   }
 
+  // Kill switch (doc 156): novas iniciações negadas com `asaasEnabled=false` — ANTES de tocar cliente/provedor.
+  const settings = await prisma.settings.findUnique({
+    where: { id: 1 },
+    select: { asaasPaymentTtlHours: true, asaasEnabled: true },
+  });
+  assertInitiationEnabled(settings);
   const { asaasCustomerId } = await getOrCreateAsaasCustomer(
     sale.customerId,
     input.cpfCnpj,
   );
-  const settings = await prisma.settings.findUnique({
-    where: { id: 1 },
-    select: { asaasPaymentTtlHours: true },
-  });
   const ttlHours = settings?.asaasPaymentTtlHours ?? DEFAULT_TTL_HOURS;
   const dueDate = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
   const billingType = input.billingType;
@@ -517,18 +531,20 @@ async function createProviderChargeForClaim(
     externalReference: claim.externalReference ?? claim.id,
   });
   if (!asaasResult.ok) {
-    if (asaasResult.kind === "DEFINITE") {
-      // Provedor recusou explicitamente: nada foi criado. Retry permitido (mesma linha volta a CLAIMED na próxima).
+    if (asaasResult.kind === "DEFINITE_NO_CREATE") {
+      // Evidência positiva de recusa ANTES de criar (400/401 com `errors[]` estruturado do Asaas, ou request não enviado):
+      // retry permitido (mesma linha volta a CLAIMED na próxima iniciação).
       await prisma.onlinePayment.updateMany({
         where: { id: claim.id, initiationState: "CLAIMED" },
-        data: { initiationState: "FAILED_BEFORE_CREATE", initiationError: `DEFINITE ${asaasResult.status}: ${asaasResult.error}`.slice(0, 500) },
+        data: { initiationState: "FAILED_BEFORE_CREATE", initiationError: `DEFINITE_NO_CREATE ${asaasResult.status} ${asaasResult.code ?? "-"}: ${asaasResult.error}`.slice(0, 500) },
       });
       throw new BusinessError(`Falha no Asaas: ${asaasResult.error}`);
     }
-    // Ambíguo (timeout/rede/5xx): a cobrança PODE existir. Bloqueia novo POST até reconciliar por externalReference.
+    // FAIL-CLOSED (doc 156): tudo o mais (timeout/rede/5xx/403/404/409/422/429/corpo desconhecido) — a cobrança PODE existir.
+    // Bloqueia qualquer novo POST até a reconciliação por externalReference decidir (1 → bind); 0 NÃO libera.
     await prisma.onlinePayment.updateMany({
       where: { id: claim.id, initiationState: "CLAIMED" },
-      data: { initiationState: "RECONCILE_REQUIRED", initiationError: `AMBIGUOUS ${asaasResult.status}: ${asaasResult.error}`.slice(0, 500) },
+      data: { initiationState: "RECONCILE_REQUIRED", initiationError: `AMBIGUOUS ${asaasResult.status} ${asaasResult.code ?? "-"}: ${asaasResult.error}`.slice(0, 500) },
     });
     notifyInitiationException(claim, `desfecho ambíguo no provedor (${asaasResult.error})`);
     throw new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
@@ -583,9 +599,9 @@ async function bindProviderPayment(
  *   CLAIMED recente (< CLAIM_IN_FLIGHT_GRACE_MS)        → CHARGE_CREATING (409), providerCalls 0.
  *   CLAIMED antigo / RECONCILE_REQUIRED                 → GET por externalReference:
  *       1 resultado → bind tardio (ACTIVE) · >1 → RECONCILE_REQUIRED + exceção (STOP) ·
- *       0 resultados → só é "ausente" depois de ABSENT_CONFIRM_MS desde a claim (latência/consistência do provedor);
- *                      antes disso → CHARGE_CREATING/CHARGE_RECONCILE (aguardar), depois → FAILED_BEFORE_CREATE.
- *   FAILED_BEFORE_CREATE                                → re-claim (mesma linha).
+ *       0 resultados → RECONCILE_REQUIRED permanece/entra; POST bloqueado indefinidamente (doc 156: GET vazio não
+ *                      prova inexistência; só prova positiva — recusa documentada ou decisão administrativa — libera).
+ *   FAILED_BEFORE_CREATE (só por DEFINITE_NO_CREATE)    → re-claim (mesma linha).
  * `asaasPaymentId IS NULL` nunca autoriza um novo POST por si só.
  */
 async function recoverOrGateClaim(
@@ -617,18 +633,25 @@ async function recoverOrGateClaim(
     notifyInitiationException(row, `${found.payments.length} cobranças no provedor para a mesma tentativa`);
     throw new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
   }
-  // 0 resultados: ausência só é conclusiva depois da janela (o GET logo após um timeout não prova inexistência).
-  if (ageMs < ABSENT_CONFIRM_MS) {
-    throw row.initiationState === "CLAIMED"
-      ? new ChargeCreatingError(PAY13A_CHARGE_CREATING_MESSAGE)
-      : new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
+  // 0 resultados — FAIL-CLOSED (doc 156, R1): um GET vazio NÃO prova que a cobrança não existe (latência/consistência do
+  // provedor, request despachado sem resposta). Nenhuma quantidade de tempo autoriza novo POST. A tentativa fica/vira
+  // RECONCILE_REQUIRED até: (a) uma consulta futura devolver 1 (bind tardio) ou (b) decisão administrativa com prova
+  // positiva de inexistência (fora deste GO). Notifica 1× na transição CLAIMED → RECONCILE_REQUIRED.
+  const note = `RECOVERY: 0 cobranças com externalReference=${ref} após ${Math.round(ageMs / 1000)}s — inexistência NÃO provada; POST bloqueado`;
+  if (row.initiationState === "CLAIMED") {
+    const n = await prisma.onlinePayment.updateMany({
+      where: { id: row.id, initiationState: "CLAIMED" },
+      data: { initiationState: "RECONCILE_REQUIRED", initiationError: note.slice(0, 500) },
+    });
+    if (n.count === 1) notifyInitiationException(row, "claim sem confirmação do provedor e consulta por referência vazia");
+  } else {
+    await prisma.onlinePayment.updateMany({
+      where: { id: row.id, initiationState: "RECONCILE_REQUIRED" },
+      data: { initiationError: note.slice(0, 500) },
+    });
   }
-  await prisma.onlinePayment.updateMany({
-    where: { id: row.id, initiationState: { in: ["CLAIMED", "RECONCILE_REQUIRED"] } },
-    data: { initiationState: "FAILED_BEFORE_CREATE", initiationError: `RECOVERY: 0 cobranças com externalReference=${ref} após ${Math.round(ageMs / 1000)}s`.slice(0, 500) },
-  });
   void saleId;
-  return { kind: "reclaimable" };
+  throw new ChargeReconcileError(PAY13A_CHARGE_RECONCILE_MESSAGE);
 }
 
 function notifyInitiationException(row: { id: string; saleId: string | null; value: Prisma.Decimal }, reason: string) {
@@ -709,8 +732,9 @@ async function initiateRafflePayment(input: {
 
   const settings = await prisma.settings.findUnique({
     where: { id: 1 },
-    select: { asaasPaymentTtlHours: true },
+    select: { asaasPaymentTtlHours: true, asaasEnabled: true },
   });
+  assertInitiationEnabled(settings); // kill switch (doc 156) — nenhuma cobrança nova com asaasEnabled=false
   const ttlHours = settings?.asaasPaymentTtlHours ?? DEFAULT_TTL_HOURS;
   const dueDate = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
 
@@ -880,8 +904,9 @@ export async function initiateOrderRequestDepositPayment(input: {
 
   const settings = await prisma.settings.findUnique({
     where: { id: 1 },
-    select: { asaasPaymentTtlHours: true },
+    select: { asaasPaymentTtlHours: true, asaasEnabled: true },
   });
+  assertInitiationEnabled(settings); // kill switch (doc 156) — nenhuma cobrança nova com asaasEnabled=false
   const ttlHours = settings?.asaasPaymentTtlHours ?? DEFAULT_TTL_HOURS;
   const dueDate = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
 

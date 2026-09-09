@@ -32,23 +32,46 @@ export function isAsaasConfigured(): boolean {
 }
 
 /**
- * PAY-13a (doc 155) — classificação do desfecho de uma chamada mutativa ao provedor:
- *   DEFINITE  = o provedor RESPONDEU recusando (4xx com corpo JSON): nada foi criado no provedor.
- *   AMBIGUOUS = não há evidência do desfecho: timeout/abort, erro de rede/DNS/reset (o request pode ter sido
- *               despachado), 5xx, ou resposta não interpretável. Um retry cego pode duplicar a cobrança.
- * Config ausente também é DEFINITE (nenhum request foi enviado).
+ * PAY-13a (docs 155/156) — classificação FAIL-CLOSED do desfecho de uma chamada mutativa ao provedor.
+ *   DEFINITE_NO_CREATE = há EVIDÊNCIA POSITIVA de que o provedor recusou o request ANTES de criar qualquer objeto:
+ *       • nenhum request foi enviado (config ausente);
+ *       • HTTP 400 com o contrato de erro estruturado do Asaas (`errors: [{ code, description }]`, ex.: `invalid_*`) —
+ *         rejeição de validação síncrona documentada (a resposta descreve o campo inválido; nada é criado);
+ *       • HTTP 401 com `errors[]` (`invalid_access_token`): autenticação rejeitada antes de qualquer processamento
+ *         (observado ao vivo no sandbox: `{"errors":[{"code":"invalid_access_token",…}]}`).
+ *   AMBIGUOUS = TUDO o mais: timeout/abort, erro de rede/DNS/reset (o request pode ter sido despachado), 5xx, 403/404/
+ *       409/422/429 (o Asaas não documenta garantia de "não criado" para esses códigos — 429 pode ser aplicado depois
+ *       do processamento), corpo sem `errors[]`, JSON inválido, códigos futuros/desconhecidos. Um retry cego pode
+ *       duplicar a cobrança; o chamador trata como RECONCILE_REQUIRED.
+ * A lista de DEFINITE é uma allow-list; qualquer coisa não reconhecida explicitamente cai em AMBIGUOUS.
  */
-export type AsaasFailureKind = "DEFINITE" | "AMBIGUOUS";
-const DEFINITE_STATUSES = new Set([400, 401, 403, 404, 405, 409, 422, 429]);
+export type AsaasFailureKind = "DEFINITE_NO_CREATE" | "AMBIGUOUS";
+const DEFINITE_NO_CREATE_STATUSES = new Set([400, 401]);
+
+function structuredErrors(data: unknown): { code?: string; description?: string }[] | null {
+  const errs = (data as { errors?: unknown } | null)?.errors;
+  if (!Array.isArray(errs) || errs.length === 0) return null;
+  if (!errs.every((e) => e && typeof e === "object" && (typeof (e as { code?: unknown }).code === "string" || typeof (e as { description?: unknown }).description === "string"))) return null;
+  return errs as { code?: string; description?: string }[];
+}
+
+/** Exposto para teste unitário da matriz de classificação (sem I/O). */
+export function classifyAsaasHttpFailure(status: number, data: unknown): { kind: AsaasFailureKind; code?: string } {
+  const errs = structuredErrors(data);
+  if (errs && DEFINITE_NO_CREATE_STATUSES.has(status)) {
+    return { kind: "DEFINITE_NO_CREATE", code: errs[0]?.code };
+  }
+  return { kind: "AMBIGUOUS", code: errs?.[0]?.code };
+}
 
 async function asaasCall<T = Record<string, unknown>>(
   method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: unknown,
-): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string; kind: AsaasFailureKind }> {
+): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string; kind: AsaasFailureKind; code?: string }> {
   const config = getConfig();
   if (!config) {
-    return { ok: false, status: 0, error: "Asaas não configurado (env vars faltando).", kind: "DEFINITE" };
+    return { ok: false, status: 0, error: "Asaas não configurado (env vars faltando).", kind: "DEFINITE_NO_CREATE", code: "not_configured" };
   }
   try {
     const res = await fetch(`${config.url}${path}`, {
@@ -74,9 +97,8 @@ async function asaasCall<T = Record<string, unknown>>(
         (errors && errors[0]?.description) ??
         (data as { message?: string } | null)?.message ??
         `HTTP ${res.status}`;
-      // 4xx COM corpo JSON = recusa explícita do provedor (nada criado). 5xx ou corpo ilegível = ambíguo.
-      const kind: AsaasFailureKind = data !== null && DEFINITE_STATUSES.has(res.status) ? "DEFINITE" : "AMBIGUOUS";
-      return { ok: false, status: res.status, error: msg, kind };
+      const cls = classifyAsaasHttpFailure(res.status, data);
+      return { ok: false, status: res.status, error: msg, kind: cls.kind, code: cls.code };
     }
     return { ok: true, data: data as T };
   } catch (e) {
@@ -85,6 +107,7 @@ async function asaasCall<T = Record<string, unknown>>(
       status: 0,
       error: e instanceof Error ? e.message : "Erro de rede.",
       kind: "AMBIGUOUS",
+      code: "network",
     };
   }
 }
@@ -176,7 +199,7 @@ export async function createAsaasPayment(input: {
   dueDate: Date;
   description: string;
   externalReference?: string;
-}): Promise<{ ok: true; payment: AsaasPayment } | { ok: false; error: string; kind: AsaasFailureKind; status: number }> {
+}): Promise<{ ok: true; payment: AsaasPayment } | { ok: false; error: string; kind: AsaasFailureKind; status: number; code?: string }> {
   const r = await asaasCall<AsaasPayment>("POST", "/v3/payments", {
     customer: input.customerId,
     billingType: input.billingType,
@@ -185,7 +208,7 @@ export async function createAsaasPayment(input: {
     description: input.description.slice(0, 500),
     externalReference: input.externalReference,
   });
-  if (!r.ok) return { ok: false, error: r.error, kind: r.kind, status: r.status };
+  if (!r.ok) return { ok: false, error: r.error, kind: r.kind, status: r.status, code: r.code };
   return { ok: true, payment: r.data };
 }
 

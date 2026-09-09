@@ -46,7 +46,7 @@ type InitiateResponse =
   | {
       ok: false;
       error: string;
-      code?: "NEED_CPF" | "STALE_CHARGE" | "UNDER_REVIEW" | "CHARGE_CREATING" | "CHARGE_RECONCILE";
+      code?: "NEED_CPF" | "STALE_CHARGE" | "UNDER_REVIEW" | "CHARGE_CREATING" | "CHARGE_RECONCILE" | "INITIATION_DISABLED";
       needsAuth?: boolean;
     };
 

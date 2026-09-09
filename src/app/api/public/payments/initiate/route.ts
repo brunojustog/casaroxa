@@ -6,6 +6,7 @@ import {
   PaymentUnderReviewError,
   ChargeCreatingError,
   ChargeReconcileError,
+  InitiationDisabledError,
 } from "@/server/services/payment.service";
 import { BusinessError } from "@/server/auth-helpers";
 import { getAuthedCustomer } from "@/server/services/customer-session.service";
@@ -85,7 +86,8 @@ export async function POST(req: Request) {
       e instanceof StaleChargeError ||
       e instanceof PaymentUnderReviewError ||
       e instanceof ChargeCreatingError ||
-      e instanceof ChargeReconcileError
+      e instanceof ChargeReconcileError ||
+      e instanceof InitiationDisabledError
     ) {
       return NextResponse.json(
         { ok: false, code: e.code, error: e.message },
