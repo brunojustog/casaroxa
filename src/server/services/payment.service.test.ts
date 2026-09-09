@@ -9,12 +9,18 @@ const { prismaMock, asaasMock } = vi.hoisted(() => {
     onlinePayment: {
       create: vi.fn(),
       findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
+    // schema58 (PAY-13a): TX1 lê itens sob lock (readCurrentPayableLocked → $queryRaw FOR UPDATE + saleItem.findMany)
+    saleItem: { findMany: vi.fn() },
     settings: { findUnique: vi.fn() },
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
   };
   prismaMock.$transaction.mockImplementation(async (fn: any) => fn(prismaMock));
+  prismaMock.$queryRaw.mockImplementation(async () => [{ id: "sale1" }]);
 
   const asaasMock = {
     isAsaasConfigured: vi.fn(() => true),
@@ -176,15 +182,34 @@ describe("initiateOnlinePayment — Sale", () => {
       ok: true,
       qr: { payload: "abc", encodedImage: "base64..." },
     });
-    prismaMock.onlinePayment.create.mockResolvedValue({
+    // schema58 (PAY-13a): TX1 cria a claim (CLAIMED, sem id) e grava externalReference = id; TX2 faz o bind (ACTIVE).
+    prismaMock.saleItem.findMany.mockResolvedValue([{ totalPrice: 5 }]);
+    prismaMock.onlinePayment.findUnique.mockResolvedValue(null);
+    const claim = {
       id: "op_1",
+      saleId: "sale1",
       billingType: "PIX",
       status: "PENDING",
+      initiationState: "CLAIMED",
+      asaasPaymentId: null,
+      externalReference: "op_1",
+      pixPayload: null,
+      pixQrCodeBase64: null,
+      invoiceUrl: null,
+      value: 5,
+      dueDate: new Date(),
+      claimedAt: new Date(),
+    };
+    prismaMock.onlinePayment.create.mockResolvedValue({ ...claim, externalReference: null });
+    prismaMock.onlinePayment.update.mockResolvedValue(claim);
+    prismaMock.onlinePayment.updateMany.mockResolvedValue({ count: 1 });
+    prismaMock.onlinePayment.findUniqueOrThrow.mockResolvedValue({
+      ...claim,
+      initiationState: "ACTIVE",
+      asaasPaymentId: "pay_1",
       pixPayload: "abc",
       pixQrCodeBase64: "base64...",
       invoiceUrl: "https://asaas.com/i/pay_1",
-      value: 5,
-      dueDate: new Date(),
     });
 
     const result = await initiateOnlinePayment({
@@ -196,6 +221,10 @@ describe("initiateOnlinePayment — Sale", () => {
     expect(result.value).toBe(5);
     expect(result.billingType).toBe("PIX");
     expect(asaasMock.createAsaasPayment).toHaveBeenCalledOnce();
+    // correlação pré-HTTP: o POST leva externalReference = id da tentativa, gerado antes da chamada
+    expect(asaasMock.createAsaasPayment.mock.calls[0][0].externalReference).toBe("op_1");
+    expect(prismaMock.onlinePayment.create.mock.calls[0][0].data.initiationState).toBe("CLAIMED");
+    expect(prismaMock.onlinePayment.create.mock.calls[0][0].data.asaasPaymentId).toBeNull();
   });
 });
 

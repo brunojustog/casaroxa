@@ -376,6 +376,14 @@ async function initiateSalePayment(input: {
     // outcome.kind === "reclaimable": cai para a criação abaixo (mesma linha, FAILED_BEFORE_CREATE → CLAIMED)
   }
 
+  // Pré-validação do valor (leitura fora do lock, só para falhar cedo sem tocar o provedor/cliente);
+  // a TX1 revalida o valor autoritativo sob o lock da Sale.
+  const preValue = Number(currentPayable.toFixed(2));
+  if (preValue <= 0) throw new BusinessError("Valor do pedido inválido pra cobrança online.");
+  if (preValue * 100 < ASAAS_MIN_VALUE_CENTS) {
+    throw new BusinessError("Valor mínimo de cobrança é R$ 5,00 (regra do banco).");
+  }
+
   const { asaasCustomerId } = await getOrCreateAsaasCustomer(
     sale.customerId,
     input.cpfCnpj,
