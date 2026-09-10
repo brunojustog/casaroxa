@@ -339,14 +339,11 @@ export async function advanceOperation(operationId: string, opts: AdvanceOptions
     case "FAILED_DEFINITE":
       return op; // terminal
     case "FINALIZATION_PENDING":
-      return verifyQrAndFinalize(
-        operationId,
-        asaasPaymentId,
-        op.providerStatusVerified ?? "PENDING",
-        Number(toDecimal(op.providerValueVerified ?? op.targetValue).toFixed(2)),
-      );
     case "PROVIDER_CALL_AUTHORIZED":
     case "RECONCILE_REQUIRED":
+      // doc 173 §1–§4: recovery NUNCA confia no status verificado ANTES (o cliente pode ter pago no intervalo, ou o
+      // provedor ter ido a RECEIVED/REFUNDED, ou o valor divergido). SEMPRE re-GET, reconcilia o fato atual
+      // (monotônico) e só busca QR/finaliza se o provedor ainda estiver PAGÁVEL (PENDING/OVERDUE) no alvo. Nunca PUT.
       return verifyViaGet(operationId, asaasPaymentId, targetValue);
     case "CLAIMED": {
       // GET-first (nenhuma mutação).
@@ -393,6 +390,13 @@ export async function advanceOperation(operationId: string, opts: AdvanceOptions
       if (authorized.count !== 1) {
         // Outro processo já avançou; recarrega e segue como AUTHORIZED (GET-only).
         return advanceOperation(operationId, { allowMutation: false });
+      }
+      // doc 173 §5: janela authorize→PUT. Se o gate (flag OU global) desligou DEPOIS do commit de AUTHORIZED, NÃO
+      // despacha o PUT (PUT=0). O estado permanece PROVIDER_CALL_AUTHORIZED (autorização durável já ocorreu) — nunca
+      // volta a CLAIMED/FAILED_DEFINITE; o próximo passo é recovery GET-only (fail-closed/recuperável).
+      const gateBeforePut = await prisma.settings.findUnique({ where: { id: 1 }, select: { asaasEnabled: true } });
+      if (!isUpdateValueMutationAllowed(gateBeforePut)) {
+        return prisma.onlinePaymentOperation.findUniqueOrThrow({ where: { id: operationId } });
       }
       // ---- ÚNICO PUT desta operação. Fora de qualquer TX. ----
       const put = await updateAsaasPaymentValue(asaasPaymentId, Number(targetValue.toFixed(2)));

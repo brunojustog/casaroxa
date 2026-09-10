@@ -314,3 +314,143 @@ describe("PAY-13b1 §55/§56 — regressões de elegibilidade", () => {
     expect(op.state).toBe("COMPLETED"); expect(provider.putCalls).toBe(1);
   });
 });
+
+// ===================== PAY-13b1.1 HARDENING (doc 174): FINALIZATION recovery + kill-switch =====================
+
+async function mkFinalizationPending(localValue: number, saleValue: number) {
+  const f = await mkStale({ localValue, saleValue });
+  const op = await prisma.onlinePaymentOperation.create({
+    data: { onlinePaymentId: f.onlinePaymentId, type: "UPDATE_VALUE", state: "FINALIZATION_PENDING", targetValue: saleValue.toFixed(2), providerStatusVerified: "PENDING", providerValueVerified: saleValue.toFixed(2), verifiedAt: new Date(), createdById: userId },
+    select: { id: true },
+  });
+  return { ...f, operationId: op.id };
+}
+
+describe("PAY-13b1.1 §1/§2/§3/§4 — FINALIZATION_PENDING recovery re-consulta o provedor (nunca confia no status antigo)", () => {
+  it("provedor ainda PENDING no alvo -> COMPLETED com QR fresco (0 PUT)", async () => {
+    const f = await mkFinalizationPending(100, 70);
+    provider.state = { status: "PENDING", value: 70 };
+    const op = await verifyOperation(f.operationId);
+    expect(op.state).toBe("COMPLETED"); expect(provider.putCalls).toBe(0);
+    expect((await getPay(f.onlinePaymentId)).pixPayload).toBe("pix-fresh");
+  });
+  it("§2 SETTLED durante FINALIZATION_PENDING: provedor virou RECEIVED -> RECONCILE_REQUIRED, 0 PUT, 0 QR novo, RECEIVED preservado", async () => {
+    const f = await mkFinalizationPending(100, 70);
+    provider.state = { status: "RECEIVED", value: 70 };
+    asaas.qr.mockClear();
+    const op = await verifyOperation(f.operationId);
+    expect(op.state).toBe("RECONCILE_REQUIRED"); expect(provider.putCalls).toBe(0);
+    expect(asaas.qr).not.toHaveBeenCalled();
+    const p = await getPay(f.onlinePaymentId);
+    expect(p.status).toBe("RECEIVED"); expect(p.pixPayload).toBe("pix-OLD");
+  });
+  it("§3 REFUNDED durante recovery -> RECONCILE_REQUIRED, 0 PUT, fato preservado", async () => {
+    const f = await mkFinalizationPending(100, 70);
+    provider.state = { status: "REFUNDED", value: 70 };
+    const op = await verifyOperation(f.operationId);
+    expect(op.state).toBe("RECONCILE_REQUIRED"); expect(provider.putCalls).toBe(0);
+    expect((await getPay(f.onlinePaymentId)).status).toBe("REFUNDED");
+  });
+  it("§4 alvo divergiu no provedor (value=100 != target 70) -> RECONCILE_REQUIRED, 0 PUT, 0 QR", async () => {
+    const f = await mkFinalizationPending(100, 70);
+    provider.state = { status: "PENDING", value: 100 };
+    asaas.qr.mockClear();
+    const op = await verifyOperation(f.operationId);
+    expect(op.state).toBe("RECONCILE_REQUIRED"); expect(provider.putCalls).toBe(0);
+    expect(asaas.qr).not.toHaveBeenCalled();
+  });
+});
+
+describe("PAY-13b1.1 §5 — flag desligada na janela authorize->PUT", () => {
+  it("gate cai DEPOIS de commitar AUTHORIZED, antes do dispatch -> PUT=0, estado permanece PROVIDER_CALL_AUTHORIZED", async () => {
+    const f = await mkStale({ localValue: 100, saleValue: 70 });
+    provider.state = { status: "PENDING", value: 100 };
+    const claim = await claimUpdateValueOperation(f.saleId, userId);
+    const spy = vi.spyOn(prisma.onlinePaymentOperation, "updateMany");
+    spy.mockImplementationOnce(((args: never) => {
+      process.env.PAYMENT_UPDATE_VALUE_ENABLED = "false";
+      spy.mockRestore();
+      return prisma.onlinePaymentOperation.updateMany(args);
+    }) as never);
+    const op = await advanceOperation(claim.operationId, { allowMutation: true });
+    expect(op.state).toBe("PROVIDER_CALL_AUTHORIZED");
+    expect(provider.putCalls).toBe(0);
+  });
+});
+
+describe("PAY-13b1.1 §6/§7/§8 — gate/global OFF nunca bloqueiam recovery GET-only", () => {
+  it("§6 PROVIDER_CALL_AUTHORIZED + flag OFF -> GET-only, provider no alvo -> COMPLETED, 0 PUT", async () => {
+    const f = await mkStale({ localValue: 100, saleValue: 70 });
+    const claim = await claimUpdateValueOperation(f.saleId, userId);
+    await prisma.onlinePaymentOperation.update({ where: { id: claim.operationId }, data: { state: "PROVIDER_CALL_AUTHORIZED", providerCallAuthorizedAt: new Date() } });
+    process.env.PAYMENT_UPDATE_VALUE_ENABLED = "false";
+    provider.state = { status: "PENDING", value: 70 };
+    const op = await advanceOperation(claim.operationId, { allowMutation: false });
+    expect(op.state).toBe("COMPLETED"); expect(provider.putCalls).toBe(0);
+  });
+  it("§6 FINALIZATION_PENDING + flag OFF -> fresh GET/finalize, 0 PUT", async () => {
+    const f = await mkFinalizationPending(100, 70);
+    process.env.PAYMENT_UPDATE_VALUE_ENABLED = "false";
+    provider.state = { status: "PENDING", value: 70 };
+    const op = await verifyOperation(f.operationId);
+    expect(op.state).toBe("COMPLETED"); expect(provider.putCalls).toBe(0);
+  });
+  it("§7 RECONCILE_REQUIRED + global asaasEnabled OFF -> GET reconciliation, 0 PUT", async () => {
+    const f = await mkStale({ localValue: 100, saleValue: 70 });
+    const claim = await claimUpdateValueOperation(f.saleId, userId);
+    await prisma.onlinePaymentOperation.update({ where: { id: claim.operationId }, data: { state: "RECONCILE_REQUIRED" } });
+    await prisma.settings.update({ where: { id: 1 }, data: { asaasEnabled: false } });
+    provider.state = { status: "PENDING", value: 70 };
+    const op = await advanceOperation(claim.operationId, { allowMutation: false });
+    expect(op.state).toBe("COMPLETED"); expect(provider.putCalls).toBe(0);
+    await prisma.settings.update({ where: { id: 1 }, data: { asaasEnabled: true } });
+  });
+  it("§7 FINALIZATION_PENDING + global OFF -> fresh GET, finaliza so se seguro, 0 PUT", async () => {
+    const f = await mkFinalizationPending(100, 70);
+    await prisma.settings.update({ where: { id: 1 }, data: { asaasEnabled: false } });
+    provider.state = { status: "RECEIVED", value: 70 };
+    const op = await verifyOperation(f.operationId);
+    expect(op.state).toBe("RECONCILE_REQUIRED"); expect(provider.putCalls).toBe(0);
+    expect((await getPay(f.onlinePaymentId)).status).toBe("RECEIVED");
+    await prisma.settings.update({ where: { id: 1 }, data: { asaasEnabled: true } });
+  });
+});
+
+describe("PAY-13b1.1 §9 — webhook x FINALIZATION_PENDING recovery (concorrencia)", () => {
+  it("recovery || RECEIVED webhook: sem deadlock, RECEIVED preservado, sem downgrade, 0 PUT", async () => {
+    const f = await mkFinalizationPending(100, 70);
+    provider.state = { status: "RECEIVED", value: 70 };
+    const [op] = await Promise.all([
+      verifyOperation(f.operationId),
+      handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: f.asaasPaymentId, status: "RECEIVED", value: 70 } } as never),
+    ]);
+    expect(provider.putCalls).toBe(0);
+    const p = await getPay(f.onlinePaymentId);
+    expect(p.status).toBe("RECEIVED");
+    expect(op.state).toBe("RECONCILE_REQUIRED");
+  });
+});
+
+describe("PAY-13b1.1 §10 — parity da normalizacao de fato (webhook x GET recovery)", () => {
+  it("PENDING->RECEIVED: recovery aplica RECEIVED (upgrade)", async () => {
+    const f = await mkStale({ localValue: 70, saleValue: 70, status: "PENDING" });
+    const op = await prisma.onlinePaymentOperation.create({ data: { onlinePaymentId: f.onlinePaymentId, type: "UPDATE_VALUE", state: "RECONCILE_REQUIRED", targetValue: "70.00", createdById: userId }, select: { id: true } });
+    provider.state = { status: "RECEIVED", value: 70 };
+    await verifyOperation(op.id);
+    expect((await getPay(f.onlinePaymentId)).status).toBe("RECEIVED");
+  });
+  it("RECEIVED + GET stale PENDING: recovery NAO rebaixa (fica RECEIVED)", async () => {
+    const f = await mkStale({ localValue: 70, saleValue: 70, status: "RECEIVED" });
+    const op = await prisma.onlinePaymentOperation.create({ data: { onlinePaymentId: f.onlinePaymentId, type: "UPDATE_VALUE", state: "RECONCILE_REQUIRED", targetValue: "70.00", createdById: userId }, select: { id: true } });
+    provider.state = { status: "PENDING", value: 70 };
+    await verifyOperation(op.id);
+    expect((await getPay(f.onlinePaymentId)).status).toBe("RECEIVED");
+  });
+  it("REFUNDED + GET stale OPEN: recovery NAO apaga REFUNDED", async () => {
+    const f = await mkStale({ localValue: 70, saleValue: 70, status: "REFUNDED" });
+    const op = await prisma.onlinePaymentOperation.create({ data: { onlinePaymentId: f.onlinePaymentId, type: "UPDATE_VALUE", state: "RECONCILE_REQUIRED", targetValue: "70.00", createdById: userId }, select: { id: true } });
+    provider.state = { status: "OVERDUE", value: 70 };
+    await verifyOperation(op.id);
+    expect((await getPay(f.onlinePaymentId)).status).toBe("REFUNDED");
+  });
+});
