@@ -7,6 +7,7 @@ import {
   GuestAccessDeniedError,
 } from "@/server/services/guest-access.service";
 import { isStalePayableCharge, computeBasePayable } from "@/domain/payable";
+import { NON_TERMINAL_OPERATION_STATES } from "@/domain/payment-operation";
 
 /**
  * Polling de status — versão polimórfica (paymentId direto).
@@ -39,6 +40,8 @@ export async function GET(
     include: {
       sale: { select: { status: true, number: true, totalRevenue: true, couponDiscount: true } },
       raffleEntries: { select: { confirmed: true } },
+      // PAY-13b1 (doc 172 §36): só a existência de operação não-terminal (booleano). Nunca id/erro/detalhe do provedor.
+      operations: { where: { state: { in: [...NON_TERMINAL_OPERATION_STATES] } }, select: { id: true } },
     },
   });
   if (!payment) {
@@ -68,11 +71,14 @@ export async function GET(
         }),
       })
     : false;
+  // PAY-13b1 (doc 172 §11/§37): operação externa não-terminal ⇒ cobrança em atualização; o poller retira o QR em tela.
+  const updating = payment.operations.length > 0;
   return NextResponse.json({
     ok: true,
     status: payment.status,
     underReview,
     stale,
+    updating,
     saleStatus: payment.sale?.status ?? null,
     saleNumber: payment.sale?.number ?? null,
     raffleConfirmed: payment.raffleEntries.length > 0 ? raffleConfirmed : null,

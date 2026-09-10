@@ -53,6 +53,13 @@ import {
   type OnlineChargeMismatchType,
 } from "@/domain/payable";
 import { toDecimal } from "@/lib/decimal";
+import { NON_TERMINAL_OPERATION_STATES } from "@/domain/payment-operation";
+import {
+  ChargeUpdatingError,
+  ChargeReconciliationRequiredError,
+  CHARGE_UPDATING_MESSAGE,
+  CHARGE_RECONCILIATION_MESSAGE,
+} from "./payment-operation.service";
 
 // PAY-13 (doc 149) — erros humanos da iniciação. Subclasses de BusinessError: a rota pública devolve `code`
 // para a UI derivar o estado sem depender do texto.
@@ -276,7 +283,12 @@ async function initiateSalePayment(input: {
       couponDiscount: true,
       customerId: true,
       salesEventId: true,
-      onlinePayment: true,
+      onlinePayment: {
+        include: {
+          // PAY-13b1 (doc 172 §11): operações NÃO-terminais bloqueiam exposição, mesmo com value == currentPayable.
+          operations: { where: { state: { in: [...NON_TERMINAL_OPERATION_STATES] } }, select: { state: true } },
+        },
+      },
     },
   });
   if (!sale) throw new BusinessError("Pedido não encontrado.");
@@ -301,7 +313,8 @@ async function initiateSalePayment(input: {
   // DATA-034 (doc 145) / PAY-13 (doc 149): `currentPayable` = basePayable canônico (Σ itens − cupom) da venda AGORA.
   const currentPayable = computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount });
   if (sale.onlinePayment && sale.onlinePayment.initiationState === "ACTIVE") {
-    let p = sale.onlinePayment;
+    const { operations: openOps, ...pBase } = sale.onlinePayment;
+    let p = pBase;
     const asaasPaymentId = requireProviderId(p);
 
     // PAY-13 §15: pagamento já recebido mas a venda continua ABERTA (valor divergente detectado pelo webhook) →
@@ -325,6 +338,16 @@ async function initiateSalePayment(input: {
       })
     ) {
       throw new StaleChargeError(PAY13_STALE_CHARGE_MESSAGE);
+    }
+
+    // PAY-13b1 (doc 172 §11/§19): operação externa NÃO-terminal aberta ⇒ cobrança indisponível, INDEPENDENTE de
+    // value == currentPayable (o provedor pode ter divergido do local durante um sync incompleto). Nunca QR/link/create.
+    const openOp = openOps[0];
+    if (openOp) {
+      if (openOp.state === "RECONCILE_REQUIRED" || openOp.state === "FINALIZATION_PENDING") {
+        throw new ChargeReconciliationRequiredError(CHARGE_RECONCILIATION_MESSAGE);
+      }
+      throw new ChargeUpdatingError(CHARGE_UPDATING_MESSAGE);
     }
 
     // Cobrança PENDENTE mas o cliente trocou de método (ex.: clicou em

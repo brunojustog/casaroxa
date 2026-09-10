@@ -150,3 +150,10 @@ export function isStalePayableCharge(i: {
   if (!PAYABLE_PROVIDER_STATUSES.has(i.providerStatus)) return false;
   return !toDecimal(i.value).eq(toDecimal(i.currentPayable));
 }
+
+// PAY-13b1 (schema59, docs 171/172 §11/§19) — HARD INVARIANT de exposição: a cobrança só é exponível se
+// (não stale-by-value) E (nenhuma operação externa não-terminal aberta). Não basta o value bater — uma operação
+// em progresso pode ter divergido o provedor do local. Fonte única usada por initiate/status/PaymentClient/admin.
+export function isChargeExposable(i: { stale: boolean; hasOpenOperation: boolean }): boolean {
+  return !i.stale && !i.hasOpenOperation;
+}

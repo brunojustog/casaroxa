@@ -243,6 +243,23 @@ export async function updateAsaasPaymentBillingType(
   return { ok: true, payment: r.data };
 }
 
+/**
+ * PAY-13b1 (schema59, docs 171/172) — PUT do VALOR de uma cobrança PENDENTE/vencida (sync in-place).
+ * O provedor só aceita alterar `value` em cobrança não paga (PENDING/OVERDUE). Devolve o `kind` de falha para o
+ * chamador decidir (conservador: após envio, qualquer falha é AMBÍGUA → o chamador cai em RECONCILE_REQUIRED).
+ * NÃO altera dueDate/description/billingType/customer (só `value`).
+ */
+export async function updateAsaasPaymentValue(
+  paymentId: string,
+  value: number,
+): Promise<{ ok: true; payment: AsaasPayment } | { ok: false; error: string; kind: AsaasFailureKind; status: number; code?: string }> {
+  const r = await asaasCall<AsaasPayment>("PUT", `/v3/payments/${paymentId}`, {
+    value: Number(value.toFixed(2)),
+  });
+  if (!r.ok) return { ok: false, error: r.error, kind: r.kind, status: r.status, code: r.code };
+  return { ok: true, payment: r.data };
+}
+
 // ---------- Cartão (checkout transparente) ----------
 
 /** Dados do cartão — trafegam pelo servidor mas NUNCA são salvos nem logados. */

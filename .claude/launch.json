@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
       "port": 3000
+    },
+    {
+      "name": "casa-roxa-staging",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/dev-staging.mjs"],
+      "port": 3100
     }
   ]
 }

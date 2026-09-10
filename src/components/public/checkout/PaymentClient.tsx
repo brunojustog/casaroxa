@@ -67,6 +67,7 @@ type StatusResponse =
         | "CANCELLED";
       underReview?: boolean;
       stale?: boolean;
+      updating?: boolean;
       saleStatus: string | null;
       saleNumber: number | null;
       raffleConfirmed: boolean | null;
@@ -78,6 +79,9 @@ const POLL_INTERVAL_MS = 4000;
 // PAY-13b1a (doc 168): cobrança em tela ficou obsoleta durante o polling (pedido editado).
 const PAYMENT_STALE_POLL_MESSAGE =
   "Esta cobrança ficou desatualizada porque o pedido foi alterado. Não pague por ela — fale com a Casa Roxa para receber uma cobrança atualizada.";
+// PAY-13b1 (doc 172 §37): há uma operação de atualização em andamento — o QR em tela não deve ser usado.
+const PAYMENT_UPDATING_POLL_MESSAGE =
+  "Estamos atualizando esta cobrança. Aguarde alguns instantes — o QR Code será renovado automaticamente.";
 
 export function PaymentClient({ subject }: { subject: Subject }) {
   const isSale = subject.kind === "sale";
@@ -97,6 +101,7 @@ export function PaymentClient({ subject }: { subject: Subject }) {
   const [underReview, setUnderReview] = useState(false);
   // PAY-13: cobrança obsoleta (gerada antes da última alteração do pedido) — não reutilizável; sem "tentar de novo".
   const [staleCharge, setStaleCharge] = useState<string | null>(null);
+  const [updatingCharge, setUpdatingCharge] = useState<boolean>(false);
   // PAY-13a: criação em andamento (repete sozinho) / resultado incerto (não repete, não paga de novo).
   const [chargeCreating, setChargeCreating] = useState(false);
   const [chargeReconcile, setChargeReconcile] = useState<string | null>(null);
@@ -208,9 +213,21 @@ export function PaymentClient({ subject }: { subject: Subject }) {
         const json = (await res.json()) as StatusResponse;
         if (!json.ok) return;
         const received = json.status === "RECEIVED" || json.status === "CONFIRMED";
+        if (json.updating === true && !received) {
+          // PAY-13b1 (doc 172 §37): operação de atualização em andamento — retira o QR e mostra "atualizando".
+          // NÃO para o polling: quando a operação terminar (updating=false), recarrega para pegar o QR renovado.
+          setUpdatingCharge(true);
+          return;
+        }
+        if (updatingCharge && json.updating !== true && !received) {
+          // A operação terminou: recarrega uma vez para hidratar o QR fresco persistido no finalize.
+          setUpdatingCharge(false);
+          window.location.reload();
+          return;
+        }
         if (json.stale === true && !received) {
           // PAY-13b1a (doc 168): a cobrança em tela ficou obsoleta (o pedido foi editado) — retira o QR/link e
-          // instrui o cliente a NÃO pagar por ela. Não há sincronização automática ainda (PAY-13b1/schema59).
+          // instrui o cliente a NÃO pagar por ela (quando não há operação de sync em andamento).
           setStaleCharge(PAYMENT_STALE_POLL_MESSAGE);
           return;
         }
@@ -235,7 +252,7 @@ export function PaymentClient({ subject }: { subject: Subject }) {
     return () => {
       if (pollTimer.current) clearInterval(pollTimer.current);
     };
-  }, [data, paid, lateAfterCancel, underReview, staleCharge]);
+  }, [data, paid, lateAfterCancel, underReview, staleCharge, updatingCharge]);
 
   const copyPix = useCallback(async () => {
     if (!data?.pixPayload) return;
@@ -288,6 +305,18 @@ export function PaymentClient({ subject }: { subject: Subject }) {
           <AlertCircle className="mx-auto h-10 w-10 text-amber-600" />
           <h2 className="mt-3 font-serif text-xl font-bold text-amber-900">Criação da cobrança com resultado incerto</h2>
           <p className="mt-2 text-sm text-amber-800">{chargeReconcile}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (updatingCharge) {
+    return (
+      <div className="space-y-5" data-testid="payment-updating-charge">
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-center">
+          <AlertCircle className="mx-auto h-10 w-10 text-amber-600" />
+          <h2 className="mt-3 font-serif text-xl font-bold text-amber-900">Atualizando cobrança…</h2>
+          <p className="mt-2 text-sm text-amber-800">{PAYMENT_UPDATING_POLL_MESSAGE}</p>
         </div>
       </div>
     );

@@ -20,10 +20,14 @@ import {
 } from "@/server/services/sales.service";
 import { getSettings } from "@/server/services/settings.service";
 import { getOnlinePaymentBySaleId } from "@/server/services/payment.service";
+import { getNonTerminalOperation } from "@/server/services/payment-operation.service";
 import { SALE_STATUS_LABEL } from "@/lib/enums";
 import { formatBRL, formatDateTime } from "@/lib/format";
 import { toDecimal } from "@/lib/decimal";
-import { classifyCancelledReceipt } from "@/domain/payable";
+import { classifyCancelledReceipt, isStalePayableCharge } from "@/domain/payable";
+import { auth } from "@/server/auth";
+import { prisma } from "@/lib/prisma";
+import { ChargeSyncPanel } from "@/components/sales/ChargeSyncPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -44,14 +48,18 @@ export default async function VendaPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [sale, products, combos, settings, onlinePayment] = await Promise.all([
+  const [sale, products, combos, settings, onlinePayment, session] = await Promise.all([
     getSaleById(id),
     listActiveProductsForSale(),
     listActiveCombosForSale(),
     getSettings(),
     getOnlinePaymentBySaleId(id),
+    auth(),
   ]);
   if (!sale) notFound();
+  const isAdmin = session?.user?.role === "ADMIN";
+  // PAY-13b1 (schema59, docs 171/172): operação externa não-terminal aberta + elegibilidade de sync in-place.
+  const openOperation = onlinePayment ? await getNonTerminalOperation(prisma, onlinePayment.id) : null;
   // PAY-10 (doc 114): exceção de reconciliação derivada — pagamento online recebido em venda cancelada (nunca só no banco).
   const paymentReceived = onlinePayment != null && (onlinePayment.status === "RECEIVED" || onlinePayment.status === "CONFIRMED");
   const lateAfterCancel = paymentReceived && sale.status === SaleStatus.CANCELADA;
@@ -61,6 +69,17 @@ export default async function VendaPage({
   const chargeMismatch = onlinePayment != null && !toDecimal(onlinePayment.value).eq(currentPayable);
   const stalePendingCharge = onlinePayment?.status === "PENDING" && chargeMismatch;
   const receivedUnderReview = paymentReceived && sale.status === SaleStatus.ABERTA;
+  // PAY-13b1 (docs 171/172): elegível a sync in-place = ACTIVE ∧ PIX ∧ status∈{PENDING,OVERDUE} ∧ value≠payable ∧ Sale ABERTA.
+  const staleEligible =
+    onlinePayment != null &&
+    onlinePayment.billingType === "PIX" &&
+    sale.status === SaleStatus.ABERTA &&
+    isStalePayableCharge({
+      initiationState: onlinePayment.initiationState,
+      providerStatus: onlinePayment.status,
+      value: onlinePayment.value,
+      currentPayable,
+    });
 
   // PAY-12 (doc 163): venda CANCELADA com recebimento registrado e sem devolução
   // representada no sistema. Deriva de Σ SalePayment (Sale.totalPaid) e do status
@@ -216,13 +235,22 @@ export default async function VendaPage({
           </p>
         </div>
       )}
-      {stalePendingCharge && onlinePayment && (
+      {onlinePayment && (staleEligible || openOperation) && (
+        <ChargeSyncPanel
+          saleId={sale.id}
+          operationId={openOperation?.id ?? null}
+          operationState={openOperation?.state ?? null}
+          staleEligible={staleEligible}
+          isAdmin={isAdmin}
+        />
+      )}
+      {stalePendingCharge && onlinePayment && !staleEligible && !openOperation && (
         <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900" data-testid="pay13-stale-pending">
           <p className="font-semibold">⚠ Cobrança online desatualizada (PAY-13).</p>
           <p className="mt-1">
             Cobrança pendente de {formatBRL(Number(onlinePayment.value))} via {onlinePayment.billingType}, mas a venda vale{" "}
             {formatBRL(Number(currentPayable))} agora. Esta cobrança <strong>não é mais reutilizável</strong>: o site recusa o QR/link
-            antigo e um pagamento dela não conclui a venda. O cliente precisa de uma nova cobrança (fora do sistema até PAY-13b).
+            antigo e um pagamento dela não conclui a venda.
           </p>
         </div>
       )}

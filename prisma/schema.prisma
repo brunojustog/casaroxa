@@ -287,6 +287,7 @@ model User {
   cashSessionsOpened     CashSession[]            @relation("CashOpenedBy")
   cashSessionsClosed     CashSession[]            @relation("CashClosedBy")
   cashMovements          CashMovement[]           @relation("CashMovementBy")
+  paymentOperations      OnlinePaymentOperation[] @relation("OnlinePaymentOperationCreatedBy")
 }
 
 // ============================================================
@@ -1423,27 +1424,27 @@ enum LoyaltyTransactionType {
 }
 
 model LoyaltyTransaction {
-  id           String                 @id @default(cuid())
-  customerId   String
-  type         LoyaltyTransactionType
+  id                    String                 @id @default(cuid())
+  customerId            String
+  type                  LoyaltyTransactionType
   /// Sempre positivo. EARN soma; REDEEM e ADJUST negativo subtraem (regra no service).
-  points       Int
+  points                Int
   /// Saldo do cliente APÓS aplicar essa transação (snapshot pra histórico).
-  balanceAfter Int
+  balanceAfter          Int
   /// Venda que originou o EARN (opcional — null em ADJUST/REDEEM).
-  saleId       String?
+  saleId                String?
   /// Cupom que originou o REDEEM (opcional).
-  couponId     String?
+  couponId              String?
   /// DATA-019: quando type=REVERSAL, aponta a LoyaltyTransaction original (EARN ou REDEEM)
   /// que este lançamento estorna. @unique (Postgres NULLS DISTINCT) → no máximo 1 REVERSAL
   /// por transação original; retry de cancelamento não cria 2ª reversão.
-  reversesTransactionId String? @unique
-  notes        String?
-  createdAt    DateTime               @default(now())
+  reversesTransactionId String?                @unique
+  notes                 String?
+  createdAt             DateTime               @default(now())
 
-  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  reverses   LoyaltyTransaction?  @relation("LoyaltyReversal", fields: [reversesTransactionId], references: [id], onDelete: SetNull)
-  reversedBy LoyaltyTransaction?  @relation("LoyaltyReversal")
+  customer   Customer            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  reverses   LoyaltyTransaction? @relation("LoyaltyReversal", fields: [reversesTransactionId], references: [id], onDelete: SetNull)
+  reversedBy LoyaltyTransaction? @relation("LoyaltyReversal")
 
   @@index([customerId, createdAt])
   @@index([saleId])
@@ -1791,54 +1792,56 @@ enum OnlinePaymentStatus {
 }
 
 model OnlinePayment {
-  id              String                   @id @default(cuid())
+  id                String                       @id @default(cuid())
   /// Polimórfico: paga uma Sale (saleId), N RaffleEntries (raffleId +
   /// entries vinculadas) ou o sinal de uma OrderRequest (orderRequestId).
   /// Exatamente um dos três é preenchido.
-  saleId          String?                  @unique
+  saleId            String?                      @unique
   /// FK pra Raffle quando o pagamento é de números de rifa. Os números
   /// específicos comprados nesse PIX ficam em RaffleEntry.onlinePaymentId.
-  raffleId        String?
+  raffleId          String?
   /// FK pra OrderRequest quando o pagamento é sinal de encomenda.
-  orderRequestId  String?                  @unique
+  orderRequestId    String?                      @unique
   /// ID do payment no Asaas (formato pay_xxxxx). schema58 (PAY-13a, doc 155): NULO enquanto a tentativa é uma
   /// claim local (initiationState CLAIMED/FAILED_BEFORE_CREATE/RECONCILE_REQUIRED); único entre os não nulos.
-  asaasPaymentId  String?                  @unique
+  asaasPaymentId    String?                      @unique
   /// ID do customer no Asaas que originou esse payment.
-  asaasCustomerId String
+  asaasCustomerId   String
   /// PAY-13a — máquina de estado LOCAL da iniciação (separada de `status`, que é o status do PROVEDOR).
   /// Default ACTIVE + CHECK (ACTIVE ⇒ asaasPaymentId NOT NULL) fazem qualquer create sem id do provedor exigir
   /// CLAIMED explícito; linhas históricas (todas com cobrança real) são ACTIVE.
-  initiationState OnlinePaymentInitiationState @default(ACTIVE)
+  initiationState   OnlinePaymentInitiationState @default(ACTIVE)
   /// Momento da claim local (TX1). Backfill: createdAt.
-  claimedAt       DateTime                 @default(now())
+  claimedAt         DateTime                     @default(now())
   /// Momento em que a identidade devolvida pelo provedor foi persistida (TX2). NÃO é confirmação de pagamento.
   /// Backfill: createdAt (identidade gravada na criação).
-  providerBoundAt DateTime?
+  providerBoundAt   DateTime?
   /// Valor enviado como `externalReference` ao provedor. Novas tentativas: o próprio `id` (correlação pré-HTTP);
   /// histórico: saleId / raffle:<id> / orderRequest:<id>.
   externalReference String?
   /// Último erro do provedor/rede na iniciação (sem PII), para reconciliação administrativa.
-  initiationError String?
+  initiationError   String?
   /// ID do customer da Casa Roxa (sempre preenchido).
-  customerId      String
-  billingType     OnlinePaymentBillingType
-  value           Decimal                  @db.Decimal(14, 2)
-  status          OnlinePaymentStatus      @default(PENDING)
-  invoiceUrl      String?
-  pixPayload      String?
-  pixQrCodeBase64 String?                  @db.Text
-  dueDate         DateTime
-  paidAt          DateTime?
-  lastEventRaw    Json?
-  createdAt       DateTime                 @default(now())
-  updatedAt       DateTime                 @updatedAt
+  customerId        String
+  billingType       OnlinePaymentBillingType
+  value             Decimal                      @db.Decimal(14, 2)
+  status            OnlinePaymentStatus          @default(PENDING)
+  invoiceUrl        String?
+  pixPayload        String?
+  pixQrCodeBase64   String?                      @db.Text
+  dueDate           DateTime
+  paidAt            DateTime?
+  lastEventRaw      Json?
+  createdAt         DateTime                     @default(now())
+  updatedAt         DateTime                     @updatedAt
 
-  sale          Sale?         @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  raffle        Raffle?       @relation(fields: [raffleId], references: [id], onDelete: Cascade)
-  orderRequest  OrderRequest? @relation(fields: [orderRequestId], references: [id], onDelete: Cascade)
-  customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  sale          Sale?                    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  raffle        Raffle?                  @relation(fields: [raffleId], references: [id], onDelete: Cascade)
+  orderRequest  OrderRequest?            @relation(fields: [orderRequestId], references: [id], onDelete: Cascade)
+  customer      Customer                 @relation(fields: [customerId], references: [id], onDelete: Restrict)
   raffleEntries RaffleEntry[]
+  /// PAY-13b1 (schema59, doc 171/172) — journal durável de operações externas mutativas (hoje só UPDATE_VALUE).
+  operations    OnlinePaymentOperation[]
 
   @@index([status, createdAt])
   @@index([raffleId])
@@ -1856,6 +1859,64 @@ enum OnlinePaymentInitiationState {
   ACTIVE
   FAILED_BEFORE_CREATE
   RECONCILE_REQUIRED
+}
+
+/// PAY-13b1 (schema59, docs 171/172) — journal durável de UMA operação externa mutativa sobre uma cobrança já ACTIVE.
+/// Aditivo: NÃO substitui o ciclo de CRIAÇÃO (OnlinePayment.initiationState). Hoje só `UPDATE_VALUE` (PUT value).
+/// Máquina de estado (doc 172 §10): CLAIMED → PROVIDER_CALL_AUTHORIZED → FINALIZATION_PENDING → COMPLETED,
+/// com RECONCILE_REQUIRED (desfecho do provedor ambíguo) e FAILED_DEFINITE (prova positiva de não-mutação).
+/// PROVIDER_CALL_AUTHORIZED é commitado ANTES do PUT (crash depois = GET-only). Máx 1 PUT por operação.
+/// 1 operação não-terminal por OnlinePayment: índice único parcial em SQL cru (Prisma não modela parcial) —
+/// ver a migration schema59 (WHERE state IN CLAIMED/PROVIDER_CALL_AUTHORIZED/FINALIZATION_PENDING/RECONCILE_REQUIRED).
+model OnlinePaymentOperation {
+  id                       String                      @id @default(cuid())
+  onlinePaymentId          String
+  type                     OnlinePaymentOperationType  @default(UPDATE_VALUE)
+  state                    OnlinePaymentOperationState @default(CLAIMED)
+  /// Valor devido (currentPayable) lido sob lock no claim = alvo do PUT. Decimal exato.
+  targetValue              Decimal                     @db.Decimal(14, 2)
+  /// GET-first, antes do PUT (só diagnóstico/auditoria).
+  providerValueBefore      Decimal?                    @db.Decimal(14, 2)
+  providerStatusBefore     String?
+  /// GET pós-PUT que provou value == targetValue.
+  providerValueVerified    Decimal?                    @db.Decimal(14, 2)
+  providerStatusVerified   String?
+  claimedAt                DateTime                    @default(now())
+  /// Commit ANTES do PUT (doc 172 §22). NULL = nenhum PUT foi autorizado ainda.
+  providerCallAuthorizedAt DateTime?
+  providerResponseAt       DateTime?
+  verifiedAt               DateTime?
+  completedAt              DateTime?
+  /// Ator ADMIN que iniciou a operação.
+  createdById              String?
+  /// Código de erro classificado (sem corpo cru: nada de PII/secret/token).
+  errorCode                String?
+  /// Detalhe curto e redigido do erro.
+  errorDetail              String?
+  createdAt                DateTime                    @default(now())
+  updatedAt                DateTime                    @updatedAt
+
+  /// RESTRICT: o journal financeiro NUNCA é apagado em cascata (interage com DATA-016 — ver doc 173).
+  onlinePayment OnlinePayment @relation(fields: [onlinePaymentId], references: [id], onDelete: Restrict)
+  /// SetNull: preserva a operação se o usuário sumir.
+  createdBy     User?         @relation("OnlinePaymentOperationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([onlinePaymentId, state])
+  @@index([state])
+  @@index([createdAt])
+}
+
+enum OnlinePaymentOperationType {
+  UPDATE_VALUE
+}
+
+enum OnlinePaymentOperationState {
+  CLAIMED
+  PROVIDER_CALL_AUTHORIZED
+  FINALIZATION_PENDING
+  RECONCILE_REQUIRED
+  COMPLETED
+  FAILED_DEFINITE
 }
 
 // ============================================================
@@ -2299,12 +2360,12 @@ model AiActionApproval {
 
   /// AI-02/AI-04 — protocolo de aprovação em duas etapas para tools do chat.
   /// Nome da tool destrutiva (kind=CHAT_TOOL). Null para os kinds legados.
-  toolName String?
+  toolName      String?
   /// SHA-256 do JSON canônico (chaves ordenadas) dos argumentos normalizados.
   /// Revalidado na execução: adulterar o payload depois da proposta → nega.
-  argsHash String?
+  argsHash      String?
   /// Nonce de uso único (anti-replay). Consumido ao executar.
-  nonce String?
+  nonce         String?
   /// Quem originou a proposta (usuário do chat). Distinto de decidedBy.
   requestedById String?
   requestedBy   User?   @relation("AiActionRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
@@ -2325,10 +2386,10 @@ model AiActionApproval {
   approvedById String?
   approvedBy   User?     @relation("AiActionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
   /// Momento do claim atômico PENDING→EXECUTING.
-  executingAt DateTime?
-  executedAt  DateTime?
+  executingAt  DateTime?
+  executedAt   DateTime?
   /// Momento em que virou FAILED ou NEEDS_REVIEW.
-  failedAt    DateTime?
+  failedAt     DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2423,9 +2484,9 @@ enum GuestCapabilityResourceType {
 /// server-side. Evita crescimento indefinido de cookies quando o cliente tem
 /// vários pedidos. Token opaco (256 bits), hash-only.
 model GuestSession {
-  id        String   @id @default(cuid())
-  tokenHash String   @unique
-  createdAt DateTime @default(now())
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  createdAt DateTime  @default(now())
   expiresAt DateTime
   revokedAt DateTime?
 
