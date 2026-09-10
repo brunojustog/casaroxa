@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeBasePayable, computeSettlementTarget, computeRemaining, computeChange, PayableError } from "./payable";
+import { computeBasePayable, computeSettlementTarget, computeRemaining, computeChange, PayableError, classifyCancelledReceipt } from "./payable";
 
 // DATA-034 (doc 145) — helpers puros do valor devido. Decimal exato; cupom contado exatamente uma vez.
 describe("computeBasePayable", () => {
@@ -61,5 +61,59 @@ describe("classifyOnlineChargeAmounts", () => {
     const m = classifyOnlineChargeAmounts({ localChargeAmount: 100, currentPayable: 70, providerEventAmount: 90 });
     expect(m?.type).toBe("PROVIDER_AMOUNT_MISMATCH");
     expect(m?.providerEventAmount?.toFixed(2)).toBe("90.00"); expect(m?.currentPayable.toFixed(2)).toBe("70.00");
+  });
+});
+
+// PAY-12 (doc 163) — exceção derivada "venda cancelada com recebimento não reconciliado".
+describe("classifyCancelledReceipt", () => {
+  it("venda viva (ABERTA/CONCLUIDA) nunca é exceção, mesmo paga", () => {
+    for (const st of ["ABERTA", "CONCLUIDA", "NOVO"]) {
+      const r = classifyCancelledReceipt({ saleStatus: st, totalPaid: 100, onlinePaymentStatus: "RECEIVED" });
+      expect(r.flagged).toBe(false);
+      expect(r.reasons).toEqual([]);
+    }
+  });
+  it("CANCELADA + SalePayment local (cartão/dinheiro/PIX manual) → exceção LOCAL_PAYMENT", () => {
+    const r = classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 79.9, onlinePaymentStatus: null });
+    expect(r.flagged).toBe(true);
+    expect(r.reasons).toEqual(["LOCAL_PAYMENT"]);
+    expect(r.localPaid.toFixed(2)).toBe("79.90");
+    expect(r.onlineReceived).toBe(false);
+  });
+  it("CANCELADA + OnlinePayment RECEIVED (sem SalePayment) → exceção ONLINE_RECEIVED", () => {
+    const r = classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: "RECEIVED" });
+    expect(r.flagged).toBe(true);
+    expect(r.reasons).toEqual(["ONLINE_RECEIVED"]);
+  });
+  it("CANCELADA + OnlinePayment CONFIRMED → exceção", () => {
+    expect(classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: "CONFIRMED" }).flagged).toBe(true);
+  });
+  it("CANCELADA + ambos (local + online) → duas razões", () => {
+    const r = classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 10, onlinePaymentStatus: "RECEIVED" });
+    expect(r.reasons).toEqual(["LOCAL_PAYMENT", "ONLINE_RECEIVED"]);
+  });
+  it("CANCELADA + PENDING → NÃO é recebimento (PAY-13b/PAY-10)", () => {
+    const r = classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: "PENDING" });
+    expect(r.flagged).toBe(false);
+  });
+  it("CANCELADA + OVERDUE → NÃO é recebimento", () => {
+    expect(classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: "OVERDUE" }).flagged).toBe(false);
+  });
+  it("CANCELADA + REFUNDED (sem SalePayment) → NÃO marca como recebimento não reconciliado", () => {
+    const r = classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: "REFUNDED" });
+    expect(r.flagged).toBe(false);
+    expect(r.onlineReceived).toBe(false);
+  });
+  it("CANCELADA + CANCELLED/FAILED no provedor (sem local) → não é exceção", () => {
+    expect(classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: "CANCELLED" }).flagged).toBe(false);
+    expect(classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: "FAILED" }).flagged).toBe(false);
+  });
+  it("CANCELADA + REFUNDED mas com SalePayment local > 0 → ainda exceção pelo recebimento local", () => {
+    const r = classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 10, onlinePaymentStatus: "REFUNDED" });
+    expect(r.flagged).toBe(true);
+    expect(r.reasons).toEqual(["LOCAL_PAYMENT"]);
+  });
+  it("CANCELADA sem qualquer recebimento → não é exceção", () => {
+    expect(classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: null }).flagged).toBe(false);
   });
 });

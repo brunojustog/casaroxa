@@ -21,6 +21,8 @@ export type SalesTableRow = {
   status: string;
   statusLabel: string;
   tone: "success" | "info" | "neutral";
+  /** PAY-12 (doc 163): venda cancelada com pagamento registrado sem devolução. */
+  reconcilePending?: boolean;
   items: {
     id: string;
     qtyLabel: string;
@@ -107,7 +109,14 @@ export function SalesTable({ rows }: { rows: SalesTableRow[] }) {
                 )}
               </TD>
               <TD>
-                <Badge tone={s.tone}>{s.statusLabel}</Badge>
+                <span className="inline-flex flex-wrap items-center gap-1">
+                  <Badge tone={s.tone}>{s.statusLabel}</Badge>
+                  {s.reconcilePending && (
+                    <Badge tone="danger" data-testid="pay12-reconcile-badge">
+                      Pagamento a reconciliar
+                    </Badge>
+                  )}
+                </span>
               </TD>
               <TD onClick={(e) => e.stopPropagation()}>
                 {s.status !== "CANCELADA" && (

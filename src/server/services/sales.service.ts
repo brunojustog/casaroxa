@@ -88,6 +88,10 @@ export async function listSales(filters: SaleListFilters, limit = 100) {
         },
       },
       payments: { select: { method: true, amount: true } },
+      // PAY-12 (doc 163): status do provedor por linha — a exceção derivada
+      // "pagamento a reconciliar" numa venda CANCELADA inclui OnlinePayment
+      // RECEIVED/CONFIRMED (além de Σ SalePayment via totalPaid).
+      onlinePayment: { select: { status: true } },
     },
   });
 }
@@ -980,16 +984,27 @@ export async function reopenSale(saleId: string) {
   });
 }
 
-export async function cancelSale(
+/**
+ * PAY-12a (doc 163) — CORE transacional canônico de cancelamento de Sale. Único
+ * lugar que aplica os efeitos: claim atômico (DATA-010A), reversão de estoque
+ * (AJUSTE), estorno de fidelidade (DATA-019 · mesma tx) e liberação de reserva —
+ * tudo na transação do chamador. NÃO toca em pagamentos: SalePayment,
+ * OnlinePayment, status do provedor, paidAt e receivedAmount são PRESERVADOS
+ * (nenhum refund/void — PAY-12 permanece aberto). Idempotente: Sale já CANCELADA
+ * → no-op (retorna a venda atual, sem re-reverter). Reutilizado por `cancelSale`
+ * (admin direto / tool de IA) e pelo cancelamento de OrderRequest vinculada
+ * (`setOrderRequestStatus`), eliminando o bypass W3 de estoque/fidelidade/ator.
+ */
+export async function cancelSaleCore(
+  tx: Tx,
   saleId: string,
   userId: string,
   reason: string | null,
 ) {
-  return prisma.$transaction(async (tx) => {
     const sale = await tx.sale.findUnique({ where: { id: saleId } });
     if (!sale) throw new BusinessError("Venda não encontrada.");
     if (sale.status === SaleStatus.CANCELADA) {
-      throw new BusinessError("Venda já está cancelada.");
+      return sale; // idempotente: já cancelada — nada a reverter de novo
     }
 
     // DATA-010A: claim atômico da transição a partir do status lido. Só o vencedor
@@ -1079,6 +1094,28 @@ export async function cancelSale(
     }
 
     return tx.sale.findUniqueOrThrow({ where: { id: saleId } });
+}
+
+/**
+ * W1/W2 — cancelamento direto por ADMIN (e tool de IA, que delega aqui). Abre a
+ * transação e delega ao core canônico. Preserva o contrato público: cancelar uma
+ * venda já CANCELADA é erro explícito (não no-op silencioso).
+ */
+export async function cancelSale(
+  saleId: string,
+  userId: string,
+  reason: string | null,
+) {
+  return prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findUnique({
+      where: { id: saleId },
+      select: { status: true },
+    });
+    if (!sale) throw new BusinessError("Venda não encontrada.");
+    if (sale.status === SaleStatus.CANCELADA) {
+      throw new BusinessError("Venda já está cancelada.");
+    }
+    return cancelSaleCore(tx, saleId, userId, reason);
   });
 }
 

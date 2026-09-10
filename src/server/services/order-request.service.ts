@@ -27,7 +27,7 @@ import {
 } from "@/lib/kitchen-schedule";
 import { BusinessError } from "@/server/auth-helpers";
 import { sendText } from "./whatsapp.service";
-import { concludeSaleCore } from "./sales.service";
+import { concludeSaleCore, cancelSaleCore } from "./sales.service";
 import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.service";
 import { upsertCustomerFromCheckout } from "./customer.service";
 import { issueCapability } from "./capability.service";
@@ -936,16 +936,22 @@ export async function setOrderRequestStatus(
     }
 
     // ---- efeitos do VENCEDOR (mesma tx) ----
-    // Se cancelando após ter Sale vinculada, cancela a Sale também.
+    // PAY-12a (doc 163): cancelar a encomenda cancela a Sale vinculada pelo CORE
+    // canônico (`cancelSaleCore`) — NÃO mais um `sale.update` plano. Isso garante,
+    // na MESMA transação do claim da encomenda, os mesmos efeitos do cancelamento
+    // direto: reversão de estoque (se CONCLUIDA), estorno de fidelidade (DATA-019),
+    // liberação de reserva e `cancelledById` do ator. Idempotente se a Sale já
+    // estiver CANCELADA. Pagamentos preservados (sem refund). Ordem de locks
+    // mantida: OrderRequest (claim acima) → Sale (dentro do core).
     if (next === "CANCELADA" && req.saleId) {
-      await tx.sale.update({
-        where: { id: req.saleId },
-        data: {
-          status: SaleStatus.CANCELADA,
-          cancelledAt: new Date(),
-          cancelReason: "Encomenda cancelada",
-        },
-      });
+      if (!userId) {
+        // Invariante: cancelar uma venda exige ator (cancelledById). O action de
+        // CANCELADA exige ADMIN e sempre passa o userId; ausência = violação.
+        throw new BusinessError(
+          "Cancelamento de encomenda com venda vinculada exige um operador autenticado.",
+        );
+      }
+      await cancelSaleCore(tx, req.saleId, userId, "Encomenda cancelada");
     }
 
     // DATA-018: a entrega CONCLUI a venda pela primitive canônica `concludeSaleCore`

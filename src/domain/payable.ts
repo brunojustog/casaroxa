@@ -89,3 +89,42 @@ export function classifyOnlineChargeAmounts(i: {
   if (localChargeAmount.lt(currentPayable)) return { type: "STALE_LOW", ...out };
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// PAY-12 (doc 163) — exceção financeira DERIVADA: venda CANCELADA que ainda tem
+// recebimento registrado e nenhuma devolução representada no sistema. É read-only
+// (zero schema): o cancelamento é operacional + de relatório, mas o fato do
+// dinheiro recebido é preservado (SalePayment.amount e/ou OnlinePayment RECEIVED/
+// CONFIRMED) — logo precisa de reconciliação/devolução externa que o sistema NÃO
+// registra. PENDING/OVERDUE NÃO são recebimento (pertencem a PAY-10/PAY-13b);
+// REFUNDED/CANCELLED/FAILED no provedor NÃO contam como recebimento online.
+// Base local = Σ SalePayment.amount (denormalizado em Sale.totalPaid).
+// ---------------------------------------------------------------------------
+export type CancelledReceiptReason = "LOCAL_PAYMENT" | "ONLINE_RECEIVED";
+
+export interface CancelledReceiptException {
+  flagged: boolean;
+  reasons: CancelledReceiptReason[];
+  localPaid: Decimal;
+  onlineReceived: boolean;
+}
+
+const ONLINE_RECEIPT_STATUSES = new Set(["RECEIVED", "CONFIRMED"]);
+
+export function classifyCancelledReceipt(i: {
+  saleStatus: string;
+  totalPaid: DecimalLike;
+  onlinePaymentStatus?: string | null;
+}): CancelledReceiptException {
+  const localPaid = toDecimal(i.totalPaid ?? 0);
+  const onlineReceived =
+    i.onlinePaymentStatus != null && ONLINE_RECEIPT_STATUSES.has(i.onlinePaymentStatus);
+  // Só é exceção numa venda CANCELADA. Numa venda viva o recebimento é esperado.
+  if (i.saleStatus !== "CANCELADA") {
+    return { flagged: false, reasons: [], localPaid, onlineReceived };
+  }
+  const reasons: CancelledReceiptReason[] = [];
+  if (localPaid.gt(0)) reasons.push("LOCAL_PAYMENT");
+  if (onlineReceived) reasons.push("ONLINE_RECEIVED");
+  return { flagged: reasons.length > 0, reasons, localPaid, onlineReceived };
+}

@@ -23,6 +23,7 @@ import { getOnlinePaymentBySaleId } from "@/server/services/payment.service";
 import { SALE_STATUS_LABEL } from "@/lib/enums";
 import { formatBRL, formatDateTime } from "@/lib/format";
 import { toDecimal } from "@/lib/decimal";
+import { classifyCancelledReceipt } from "@/domain/payable";
 
 export const dynamic = "force-dynamic";
 
@@ -60,6 +61,19 @@ export default async function VendaPage({
   const chargeMismatch = onlinePayment != null && !toDecimal(onlinePayment.value).eq(currentPayable);
   const stalePendingCharge = onlinePayment?.status === "PENDING" && chargeMismatch;
   const receivedUnderReview = paymentReceived && sale.status === SaleStatus.ABERTA;
+
+  // PAY-12 (doc 163): venda CANCELADA com recebimento registrado e sem devolução
+  // representada no sistema. Deriva de Σ SalePayment (Sale.totalPaid) e do status
+  // do provedor — read-only, sem schema. O caso online-recebido já tem o banner
+  // PAY-10 acima; aqui cobrimos o recebimento LOCAL (dinheiro/cartão/PIX manual),
+  // antes invisível na venda.
+  const cancelledReceipt = classifyCancelledReceipt({
+    saleStatus: sale.status,
+    totalPaid: sale.totalPaid,
+    onlinePaymentStatus: onlinePayment?.status ?? null,
+  });
+  const cancelledWithLocalReceipt =
+    cancelledReceipt.flagged && cancelledReceipt.reasons.includes("LOCAL_PAYMENT");
 
   const readOnly = sale.status !== SaleStatus.ABERTA;
   const tone = statusTone(sale.status);
@@ -151,6 +165,17 @@ export default async function VendaPage({
         }
       />
 
+      {cancelledWithLocalReceipt && (
+        <div className="rounded-xl border-2 border-red-400 bg-red-50 p-4 text-sm text-red-900" data-testid="pay12-cancelled-receipt">
+          <p className="font-semibold">⚠ Venda cancelada com pagamento registrado.</p>
+          <p className="mt-1">
+            Recebimento de {formatBRL(Number(sale.totalPaid))} continua registrado nesta venda e
+            não há devolução registrada no sistema. Confira a devolução/reconciliação financeira
+            (dinheiro na gaveta, estorno no cartão ou PIX de volta) — o sistema não registra a
+            devolução automaticamente.
+          </p>
+        </div>
+      )}
       {lateAfterCancel && onlinePayment && (
         <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900">
           <p className="font-semibold">⚠ Pagamento online recebido em venda cancelada — requer reconciliação (PAY-10).</p>

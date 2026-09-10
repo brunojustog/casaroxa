@@ -13,6 +13,7 @@ import {
   sumPaymentsByMethod,
 } from "@/server/services/sales.service";
 import { saleListFiltersSchema } from "@/schemas/sale.schema";
+import { classifyCancelledReceipt } from "@/domain/payable";
 import {
   PAYMENT_METHOD_LABEL,
   SALE_SOURCE_LABEL,
@@ -77,6 +78,13 @@ export default async function VendasPage({
     status: s.status,
     statusLabel: SALE_STATUS_LABEL[s.status as SaleStatus],
     tone: statusTone(s.status as SaleStatus),
+    // PAY-12 (doc 163): exceção derivada — venda cancelada com recebimento
+    // registrado e sem devolução representada. Read-only, sem schema.
+    reconcilePending: classifyCancelledReceipt({
+      saleStatus: s.status,
+      totalPaid: s.totalPaid,
+      onlinePaymentStatus: s.onlinePayment?.status ?? null,
+    }).flagged,
     items: s.items.map((it) => ({
       id: it.id,
       qtyLabel: qtyLabel(Number(it.quantity)),
