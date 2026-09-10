@@ -30,7 +30,7 @@ async function openSale(tag: string, withCustomer = true): Promise<string> {
   await prisma.saleItem.create({ data: { saleId: s.id, productId, quantity: "1.0000", unitPrice: "10.00", unitCost: "1.00", totalPrice: "10.00", totalCost: "1.00" } });
   return s.id;
 }
-async function linkedOR(saleId: string, status: "PRONTA" | "APROVADA" = "PRONTA"): Promise<string> {
+async function linkedOR(saleId: string, status: "PRONTA" | "APROVADA" | "EM_PRODUCAO" = "PRONTA"): Promise<string> {
   const or = await prisma.orderRequest.create({ data: { customerName: `${PFX}cli`, customerPhone: PHONE, customerId, requestedFor: new Date(Date.now() + 3600e3), status, source: "ADMIN", saleId, createdById: adminId, approvedAt: new Date(), approvedById: adminId }, select: { id: true } });
   await prisma.orderRequestItem.create({ data: { orderRequestId: or.id, productId, quantity: "1.0000", unitPriceSnapshot: "10.00" } });
   return or.id;
@@ -146,5 +146,85 @@ describe("PAY-12a · cancelamento canônico de encomenda vinculada", () => {
     const after = await prisma.salePayment.findMany({ where: { saleId }, select: { id: true, amount: true, method: true } });
     expect(after).toEqual(before);
     expect(String((await saleRow(saleId)).totalPaid)).toBe("10");
+  });
+});
+
+// PAY-12a.1 (doc 164) — autoridade da encomenda no cancelamento DIRETO (W1/W2).
+// cancelSale numa Sale vinculada a OrderRequest NÃO-terminal deve convergir ambas
+// (nunca Sale CANCELADA + OrderRequest ativa).
+import { WRITE_TOOLS } from "@/server/ai/tools.write";
+const orStatus = (id: string) => prisma.orderRequest.findUniqueOrThrow({ where: { id }, select: { status: true } }).then((o) => o.status);
+const anyDivergent = () => prisma.sale.count({ where: { status: "CANCELADA", orderRequest: { status: { in: ["PENDENTE", "APROVADA", "EM_PRODUCAO", "PRONTA"] } } } });
+
+describe("PAY-12a.1 · autoridade da encomenda no cancelamento direto", () => {
+  it("W1 linked: cancelSale direto numa Sale de encomenda PRONTA/CONCLUIDA converge OrderRequest→CANCELADA (estoque 1×, fidelidade 1×, ator)", async () => {
+    const saleId = await openSale("w1-linked");
+    await concludeSale(saleId, adminId);
+    const orId = await linkedOR(saleId, "PRONTA");
+    await cancelSale(saleId, adminId, "cancelado pela venda");
+    const sale = await saleRow(saleId);
+    expect(sale.status).toBe("CANCELADA");
+    expect(sale.cancelledById).toBe(adminId);
+    expect(await orStatus(orId)).toBe("CANCELADA"); // convergiu (antes: PRONTA — divergência)
+    expect(await ajustes(saleId)).toBe(1);
+    expect(await reversals(saleId)).toBe(1);
+    expect(await salePayments(saleId)).toBe(0); // sem pagamento neste caso
+    expect(await anyDivergent()).toBe(0);
+  });
+
+  it("W1 linked (Sale ABERTA + OrderRequest APROVADA): cancelSale converge ambas, sem reversões fabricadas", async () => {
+    const saleId = await openSale("w1-linked-open");
+    const orId = await linkedOR(saleId, "APROVADA");
+    await cancelSale(saleId, adminId, null);
+    expect(await saleRow(saleId).then((s) => s.status)).toBe("CANCELADA");
+    expect(await orStatus(orId)).toBe("CANCELADA");
+    expect(await ajustes(saleId)).toBe(0);
+    expect(await reversals(saleId)).toBe(0);
+    expect(await anyDivergent()).toBe(0);
+  });
+
+  it("W2 AI: tool cancel_sale numa Sale de encomenda ativa também converge (mesmo core/autoridade)", async () => {
+    const saleId = await openSale("w2-linked");
+    await concludeSale(saleId, adminId);
+    const orId = await linkedOR(saleId, "EM_PRODUCAO");
+    const tool = WRITE_TOOLS.find((t) => t.name === "cancel_sale")!;
+    const res = await tool.run({ saleId, reason: "IA" }, { userId: adminId } as never);
+    expect((res as { ok?: boolean }).ok).toBe(true);
+    expect(await saleRow(saleId).then((s) => s.status)).toBe("CANCELADA");
+    expect(await orStatus(orId)).toBe("CANCELADA");
+    expect(await ajustes(saleId)).toBe(1);
+    expect(await anyDivergent()).toBe(0);
+  });
+
+  it("encomenda TERMINAL (ENTREGUE): cancelSale direto é permitido (sem autoridade ativa) e NÃO diverge o invariante (OR terminal)", async () => {
+    const saleId = await openSale("w1-entregue");
+    await concludeSale(saleId, adminId);
+    const orId = await linkedOR(saleId, "PRONTA");
+    // leva a encomenda ao terminal ENTREGUE (Sale já CONCLUIDA)
+    await setOrderRequestStatus(orId, "ENTREGUE", adminId);
+    await cancelSale(saleId, adminId, "reversão pós-entrega");
+    expect(await saleRow(saleId).then((s) => s.status)).toBe("CANCELADA");
+    expect(await orStatus(orId)).toBe("ENTREGUE"); // terminal, não é estado ativo
+    expect(await ajustes(saleId)).toBe(1);
+    expect(await anyDivergent()).toBe(0); // ENTREGUE não conta como ativo
+  });
+
+  it("concorrência ×10: cancelSale direto ‖ setOrderRequestStatus(CANCELADA) no mesmo par → estados convergentes, efeitos 1×, 0 deadlock", async () => {
+    for (let i = 0; i < 10; i++) {
+      const saleId = await openSale(`conc-${i}`);
+      await concludeSale(saleId, adminId);
+      const orId = await linkedOR(saleId, "PRONTA");
+      const results = await Promise.allSettled([
+        cancelSale(saleId, adminId, "via venda"),
+        setOrderRequestStatus(orId, "CANCELADA", adminId),
+      ]);
+      const errs = results.filter((r) => r.status === "rejected").map((r) => String((r as PromiseRejectedResult).reason));
+      expect(errs.filter((e) => /deadlock|P2034|could not serialize/i.test(e))).toEqual([]);
+      expect(await saleRow(saleId).then((s) => s.status)).toBe("CANCELADA");
+      expect(await orStatus(orId)).toBe("CANCELADA");
+      expect(await ajustes(saleId)).toBe(1);
+      expect(await reversals(saleId)).toBe(1);
+    }
+    expect(await anyDivergent()).toBe(0);
   });
 });

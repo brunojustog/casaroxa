@@ -1096,16 +1096,55 @@ export async function cancelSaleCore(
     return tx.sale.findUniqueOrThrow({ where: { id: saleId } });
 }
 
+/** OrderRequest em estado operacional NÃO-terminal — a encomenda ainda é a
+ *  autoridade do ciclo de vida (a Sale não pode ser cancelada por fora sem
+ *  divergir). Terminais (ENTREGUE/CANCELADA/RECUSADA) não têm autoridade ativa. */
+const ORDER_REQUEST_ACTIVE = new Set<string>([
+  "PENDENTE",
+  "APROVADA",
+  "EM_PRODUCAO",
+  "PRONTA",
+]);
+
 /**
- * W1/W2 — cancelamento direto por ADMIN (e tool de IA, que delega aqui). Abre a
- * transação e delega ao core canônico. Preserva o contrato público: cancelar uma
- * venda já CANCELADA é erro explícito (não no-op silencioso).
+ * W1/W2 — cancelamento direto por ADMIN (`/vendas/[id]`) e tool de IA (`cancel_sale`,
+ * que delega aqui). Preserva o contrato público: cancelar venda já CANCELADA é erro
+ * explícito.
+ *
+ * PAY-12a.1 (doc 164) — AUTORIDADE DA ENCOMENDA: se a Sale está vinculada a uma
+ * OrderRequest em estado NÃO-terminal, o cancelamento direto NÃO pode ocorrer por
+ * fora (produziria Sale CANCELADA + OrderRequest ativa — divergência proibida).
+ * Delegamos ao orchestrator já existente (`setOrderRequestStatus(..,"CANCELADA")`),
+ * que cancela OrderRequest → Sale (via `cancelSaleCore`) na ordem de locks
+ * estabelecida, com estoque/fidelidade/ator corretos. Sem terceiro fluxo, sem
+ * inversão de locks. Encomenda terminal (ou sem vínculo) → cancelamento direto
+ * canônico. Idempotente/atômico como o core.
  */
 export async function cancelSale(
   saleId: string,
   userId: string,
   reason: string | null,
 ) {
+  const link = await prisma.sale.findUnique({
+    where: { id: saleId },
+    select: {
+      status: true,
+      orderRequest: { select: { id: true, status: true } },
+    },
+  });
+  if (!link) throw new BusinessError("Venda não encontrada.");
+  if (link.status === SaleStatus.CANCELADA) {
+    throw new BusinessError("Venda já está cancelada.");
+  }
+
+  // Vínculo ativo → delega para a autoridade da encomenda (convergência atômica).
+  if (link.orderRequest && ORDER_REQUEST_ACTIVE.has(link.orderRequest.status)) {
+    const { setOrderRequestStatus } = await import("./order-request.service");
+    await setOrderRequestStatus(link.orderRequest.id, "CANCELADA", userId);
+    return prisma.sale.findUniqueOrThrow({ where: { id: saleId } });
+  }
+
+  // Sem vínculo (ou encomenda já terminal) → cancelamento direto canônico.
   return prisma.$transaction(async (tx) => {
     const sale = await tx.sale.findUnique({
       where: { id: saleId },
