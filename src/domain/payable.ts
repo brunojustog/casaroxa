@@ -128,3 +128,25 @@ export function classifyCancelledReceipt(i: {
   if (onlineReceived) reasons.push("ONLINE_RECEIVED");
   return { flagged: reasons.length > 0, reasons, localPaid, onlineReceived };
 }
+
+// ---------------------------------------------------------------------------
+// PAY-13b1a (doc 168) — cobrança obsoleta AINDA PAGÁVEL: uma cobrança do provedor
+// que continua exposível/pagável (PENDING ou OVERDUE) mas cujo valor não bate mais
+// com o valor devido ATUAL da venda (o pedido foi editado depois de gerada). Não é
+// reutilizável nem sincronizável neste slice: o QR/link antigo NÃO pode ser exposto
+// (PAY-13b1a bloqueia; a sincronização in-place fica para PAY-13b1/schema59).
+// RECEIVED/CONFIRMED NÃO entram aqui (recebimento → PAY-13/PAY-12/DATA-030);
+// REFUNDED/CANCELLED/FAILED não são pagáveis. Decimal exato, sem tolerância.
+// ---------------------------------------------------------------------------
+const PAYABLE_PROVIDER_STATUSES = new Set(["PENDING", "OVERDUE"]);
+
+export function isStalePayableCharge(i: {
+  initiationState: string;
+  providerStatus: string;
+  value: DecimalLike;
+  currentPayable: DecimalLike;
+}): boolean {
+  if (i.initiationState !== "ACTIVE") return false;
+  if (!PAYABLE_PROVIDER_STATUSES.has(i.providerStatus)) return false;
+  return !toDecimal(i.value).eq(toDecimal(i.currentPayable));
+}

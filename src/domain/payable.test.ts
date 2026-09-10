@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeBasePayable, computeSettlementTarget, computeRemaining, computeChange, PayableError, classifyCancelledReceipt } from "./payable";
+import { computeBasePayable, computeSettlementTarget, computeRemaining, computeChange, PayableError, classifyCancelledReceipt, isStalePayableCharge } from "./payable";
 
 // DATA-034 (doc 145) — helpers puros do valor devido. Decimal exato; cupom contado exatamente uma vez.
 describe("computeBasePayable", () => {
@@ -115,5 +115,36 @@ describe("classifyCancelledReceipt", () => {
   });
   it("CANCELADA sem qualquer recebimento → não é exceção", () => {
     expect(classifyCancelledReceipt({ saleStatus: "CANCELADA", totalPaid: 0, onlinePaymentStatus: null }).flagged).toBe(false);
+  });
+});
+
+
+// PAY-13b1a (doc 168) — cobrança obsoleta ainda pagavel (PENDING/OVERDUE) bloqueada; recebido/terminal fora.
+describe("isStalePayableCharge", () => {
+  const base = { initiationState: "ACTIVE", value: 100, currentPayable: 70 };
+  it("PENDING stale (high/low) → true", () => {
+    expect(isStalePayableCharge({ ...base, providerStatus: "PENDING" })).toBe(true);
+    expect(isStalePayableCharge({ ...base, providerStatus: "PENDING", value: 100, currentPayable: 130 })).toBe(true);
+  });
+  it("OVERDUE stale (high/low) → true (mesmo cuidado da PENDING)", () => {
+    expect(isStalePayableCharge({ ...base, providerStatus: "OVERDUE" })).toBe(true);
+    expect(isStalePayableCharge({ ...base, providerStatus: "OVERDUE", value: 100, currentPayable: 130 })).toBe(true);
+  });
+  it("PENDING/OVERDUE com value == payable → false (não é stale)", () => {
+    expect(isStalePayableCharge({ initiationState: "ACTIVE", providerStatus: "PENDING", value: 70, currentPayable: 70 })).toBe(false);
+    expect(isStalePayableCharge({ initiationState: "ACTIVE", providerStatus: "OVERDUE", value: 70, currentPayable: 70 })).toBe(false);
+  });
+  it("RECEIVED/CONFIRMED nunca são stale-payable (vão para PAY-13/PAY-12)", () => {
+    expect(isStalePayableCharge({ ...base, providerStatus: "RECEIVED" })).toBe(false);
+    expect(isStalePayableCharge({ ...base, providerStatus: "CONFIRMED" })).toBe(false);
+  });
+  it("REFUNDED/CANCELLED/FAILED não são pagáveis → false", () => {
+    for (const st of ["REFUNDED", "CANCELLED", "FAILED"]) expect(isStalePayableCharge({ ...base, providerStatus: st })).toBe(false);
+  });
+  it("initiationState != ACTIVE → false (claim/reconcile não é cobrança corrente exposível)", () => {
+    for (const ist of ["CLAIMED", "RECONCILE_REQUIRED", "FAILED_BEFORE_CREATE"]) expect(isStalePayableCharge({ initiationState: ist, providerStatus: "PENDING", value: 100, currentPayable: 70 })).toBe(false);
+  });
+  it("Decimal exato: 99.99 vs 100.00 → stale (sem tolerância)", () => {
+    expect(isStalePayableCharge({ initiationState: "ACTIVE", providerStatus: "OVERDUE", value: "99.99", currentPayable: "100.00" })).toBe(true);
   });
 });

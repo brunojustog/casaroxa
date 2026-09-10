@@ -319,6 +319,45 @@ describe("PAY-13 §13/§14/§15 — initiate: matched PENDING reuso · stale PEN
   });
 });
 
+describe("PAY-13b1a (doc 168) — OVERDUE stale deixa de expor QR/valor antigo", () => {
+  it("stale OVERDUE alto (100 vs payable 70): initiate NEGA (StaleChargeError), providerCalls 0, QR nao exposto", async () => {
+    const s = await mkSale(["100.00"]);
+    await initiate(s.id); // ACTIVE PENDING 100 + QR
+    await prisma.onlinePayment.update({ where: { saleId: s.id }, data: { status: "OVERDUE" } });
+    const it = await firstItem(s.id); await updateSaleItem(it.id, { quantity: 1, unitPrice: 70 } as never); // payable -> 70 (stale)
+    const before = providerCalls();
+    await expect(initiate(s.id)).rejects.toBeInstanceOf(StaleChargeError);
+    await expect(initiate(s.id, "CREDIT_CARD")).rejects.toBeInstanceOf(StaleChargeError);
+    expect(providerCalls()).toBe(before); // 0 chamadas ao provedor
+    const p = await op(s.id);
+    expect(p.status).toBe("OVERDUE"); expect(D(p.value)).toBe("100"); // linha intacta
+  });
+  it("stale OVERDUE baixo (100 vs payable 130): initiate NEGA", async () => {
+    const s = await mkSale(["100.00"]);
+    await initiate(s.id);
+    await prisma.onlinePayment.update({ where: { saleId: s.id }, data: { status: "OVERDUE" } });
+    const it = await firstItem(s.id); await updateSaleItem(it.id, { quantity: 1, unitPrice: 130 } as never);
+    await expect(initiate(s.id)).rejects.toBeInstanceOf(StaleChargeError);
+  });
+  it("matched OVERDUE (70 vs payable 70): reuso legitimo — devolve a mesma cobranca (nao regride)", async () => {
+    const s = await mkSale(["70.00"]);
+    await initiate(s.id);
+    await prisma.onlinePayment.update({ where: { saleId: s.id }, data: { status: "OVERDUE" } });
+    const r = await initiate(s.id);
+    expect(r.status).toBe("OVERDUE"); expect(r.value).toBe(70);
+    expect(await prisma.onlinePayment.count({ where: { saleId: s.id } })).toBe(1);
+  });
+  it("segurança: initiate de stale OVERDUE nunca retorna pixPayload/invoiceUrl (lanca antes)", async () => {
+    const s = await mkSale(["100.00"]);
+    await initiate(s.id);
+    await prisma.onlinePayment.update({ where: { saleId: s.id }, data: { status: "OVERDUE" } });
+    const it = await firstItem(s.id); await updateSaleItem(it.id, { quantity: 1, unitPrice: 70 } as never);
+    let leaked: unknown = null;
+    try { leaked = await initiate(s.id); } catch { /* esperado */ }
+    expect(leaked).toBeNull(); // nenhum resultado com QR devolvido
+  });
+});
+
 describe("PAY-13b (OPEN, não corrigido) — terminal OVERDUE/FAILED/CANCELLED sem reemissão", () => {
   it("cobrança OVERDUE existente: initiate devolve a MESMA cobrança antiga (não cria nova, não reseta a linha) — documentado, sem mudança", async () => {
     const s = await mkSale(["100.00"]);

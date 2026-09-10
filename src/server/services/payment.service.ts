@@ -47,6 +47,7 @@ import { concludeSaleCore, readCurrentPayableLocked } from "./sales.service";
 import {
   computeBasePayable,
   classifyOnlineChargeAmounts,
+  isStalePayableCharge,
   formatPayableBRL as brl,
   type OnlineChargeMismatch,
   type OnlineChargeMismatchType,
@@ -311,10 +312,18 @@ async function initiateSalePayment(input: {
     ) {
       throw new PaymentUnderReviewError(PAY13_UNDER_REVIEW_MESSAGE);
     }
-    // PAY-13 §14: cobrança PENDING obsoleta (localChargeAmount ≠ currentPayable) NÃO é reutilizável — nega ANTES de
-    // qualquer chamada ao provedor (troca de billingType / refetch de QR). providerCalls = 0.
-    // PAY-13b (OPEN, doc 154/155): substituição/PUT ficam para o GO próprio — sem mudança aqui.
-    if (p.status === OnlinePaymentStatus.PENDING && !toDecimal(p.value).eq(currentPayable)) {
+    // PAY-13 §14 + PAY-13b1a (doc 168): cobrança obsoleta AINDA PAGÁVEL (PENDING **ou OVERDUE**, value ≠ currentPayable)
+    // NÃO é reutilizável — nega ANTES de qualquer chamada ao provedor (troca de billingType / refetch de QR) e NÃO
+    // expõe o QR/link antigo. OVERDUE permanece pagável (QR 12 meses; OVERDUE→RECEIVED já visto), logo tem o mesmo
+    // cuidado da PENDING. A sincronização in-place (PUT value + refresh de QR) fica para PAY-13b1/schema59.
+    if (
+      isStalePayableCharge({
+        initiationState: p.initiationState,
+        providerStatus: p.status,
+        value: p.value,
+        currentPayable,
+      })
+    ) {
       throw new StaleChargeError(PAY13_STALE_CHARGE_MESSAGE);
     }
 

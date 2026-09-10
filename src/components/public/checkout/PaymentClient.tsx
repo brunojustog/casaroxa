@@ -66,6 +66,7 @@ type StatusResponse =
         | "FAILED"
         | "CANCELLED";
       underReview?: boolean;
+      stale?: boolean;
       saleStatus: string | null;
       saleNumber: number | null;
       raffleConfirmed: boolean | null;
@@ -74,6 +75,9 @@ type StatusResponse =
   | { ok: false; error: string };
 
 const POLL_INTERVAL_MS = 4000;
+// PAY-13b1a (doc 168): cobrança em tela ficou obsoleta durante o polling (pedido editado).
+const PAYMENT_STALE_POLL_MESSAGE =
+  "Esta cobrança ficou desatualizada porque o pedido foi alterado. Não pague por ela — fale com a Casa Roxa para receber uma cobrança atualizada.";
 
 export function PaymentClient({ subject }: { subject: Subject }) {
   const isSale = subject.kind === "sale";
@@ -194,7 +198,7 @@ export function PaymentClient({ subject }: { subject: Subject }) {
   }, [method, initiate]);
 
   useEffect(() => {
-    if (paid || lateAfterCancel || underReview || !data) return;
+    if (paid || lateAfterCancel || underReview || staleCharge || !data) return;
     pollTimer.current = setInterval(async () => {
       try {
         const res = await fetch(
@@ -204,6 +208,12 @@ export function PaymentClient({ subject }: { subject: Subject }) {
         const json = (await res.json()) as StatusResponse;
         if (!json.ok) return;
         const received = json.status === "RECEIVED" || json.status === "CONFIRMED";
+        if (json.stale === true && !received) {
+          // PAY-13b1a (doc 168): a cobrança em tela ficou obsoleta (o pedido foi editado) — retira o QR/link e
+          // instrui o cliente a NÃO pagar por ela. Não há sincronização automática ainda (PAY-13b1/schema59).
+          setStaleCharge(PAYMENT_STALE_POLL_MESSAGE);
+          return;
+        }
         if (received && json.saleStatus === "CANCELADA") {
           // PAY-10: o dinheiro chegou, mas o pedido foi cancelado antes — a UI não pode derivar "pedido ativo" só do payment.
           setLateAfterCancel(true);
@@ -225,7 +235,7 @@ export function PaymentClient({ subject }: { subject: Subject }) {
     return () => {
       if (pollTimer.current) clearInterval(pollTimer.current);
     };
-  }, [data, paid, lateAfterCancel, underReview]);
+  }, [data, paid, lateAfterCancel, underReview, staleCharge]);
 
   const copyPix = useCallback(async () => {
     if (!data?.pixPayload) return;
