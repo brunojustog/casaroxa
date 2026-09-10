@@ -47,6 +47,7 @@ afterAll(async () => {
   if (settingsBak) await prisma.settings.update({ where: { id: 1 }, data: settingsBak }).catch(() => {});
   await prisma.outboundNotification.deleteMany({ where: { recipient: { startsWith: PHONE_PFX } } }).catch(() => {});
   // (produto de teste sem ficha → nenhum StockMovement gerado no COMPLETE)
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.salePayment.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } }).catch(() => {});
 
   await prisma.saleItem.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } }).catch(() => {});

@@ -95,6 +95,7 @@ afterAll(async () => {
   await prisma.outboundNotification.deleteMany({ where: { aggregateId: { in: [...saleIds, ...orIds, ...loyIds] } } }).catch(() => {});
   await prisma.loyaltyTransaction.deleteMany({ where: { OR: [{ saleId: { in: saleIds } }, { customerId }] } }).catch(() => {});
   await prisma.stockMovement.deleteMany({ where: { OR: [{ referenceType: "SALE", referenceId: { in: saleIds } }, { ingredientId }] } }).catch(() => {});
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.salePayment.deleteMany({ where: { saleId: { in: saleIds } } }).catch(() => {});
   await prisma.orderRequestItem.deleteMany({ where: { orderRequestId: { in: orIds } } }).catch(() => {});
   await prisma.orderRequest.deleteMany({ where: { id: { in: orIds } } }).catch(() => {});

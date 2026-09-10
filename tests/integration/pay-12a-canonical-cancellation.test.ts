@@ -44,6 +44,7 @@ async function cleanup() {
   await prisma.orderRequest.deleteMany({ where: { customerPhone: PHONE } });
   await prisma.stockMovement.deleteMany({ where: { OR: [{ referenceId: { in: ids } }, { ingredient: { name: { startsWith: PFX } } }] } });
   await prisma.loyaltyTransaction.deleteMany({ where: { customer: { phone: PHONE } } });
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.salePayment.deleteMany({ where: { saleId: { in: ids } } });
   await prisma.saleItem.deleteMany({ where: { saleId: { in: ids } } });
   await prisma.sale.deleteMany({ where: { id: { in: ids } } });

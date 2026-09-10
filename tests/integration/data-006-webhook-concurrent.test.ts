@@ -88,6 +88,7 @@ let productId: string;
 async function clearAll() {
   // DATA/CUSTOMER-DELETE-01: FK Restrict → apagar filhos ANTES do Customer.
   await prisma.loyaltyTransaction.deleteMany();
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.onlinePayment.deleteMany();
   await prisma.saleItem.deleteMany();
   await prisma.sale.deleteMany();

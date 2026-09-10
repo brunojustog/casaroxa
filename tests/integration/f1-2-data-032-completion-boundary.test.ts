@@ -54,6 +54,7 @@ async function cleanup() {
   const ids = (await prisma.sale.findMany({ where: { customerName: { startsWith: PFX } }, select: { id: true } })).map((s) => s.id);
   await prisma.outboundNotification.deleteMany({ where: { OR: [{ aggregateId: { in: ids } }, { recipient: { startsWith: PHONE_PFX } }] } }).catch(() => {});
   await prisma.loyaltyTransaction.deleteMany({ where: { customer: { name: { startsWith: PFX } } } }).catch(() => {});
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.salePayment.deleteMany({ where: { saleId: { in: ids } } }).catch(() => {});
   await prisma.onlinePayment.deleteMany({ where: { saleId: { in: ids } } }).catch(() => {});
   await prisma.orderRequestItem.deleteMany({ where: { orderRequest: { customerName: { startsWith: PFX } } } }).catch(() => {});

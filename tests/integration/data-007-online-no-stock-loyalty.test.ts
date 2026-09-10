@@ -39,6 +39,7 @@ let customerId: string;
 let saleId: string;
 
 async function clearAll() {
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.onlinePayment.deleteMany();
   await prisma.stockMovement.deleteMany();
   await prisma.saleItem.deleteMany();

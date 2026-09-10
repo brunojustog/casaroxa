@@ -669,6 +669,32 @@ export async function addSalePayment(saleId: string, input: SalePaymentFormData)
     });
 
     await recomputeSaleTotals(tx, saleId);
+
+    // PAY-12/DATA-030 (schema61, doc 182 §19/§28): detecção idempotente NA MESMA TX.
+    // MANUAL_RECEIPT_UNVERIFIED só para PIX manual E somente quando NÃO há ambiguidade de representação — se a Sale
+    // também tem OnlinePayment, o PIX manual pode espelhar a cobrança online (caso #37) → NÃO afirmar não-verificado.
+    // OVERPAYMENT: o cap DATA-034 impede Σ pagos > basePayable ao vivo (essencialmente inalcançável aqui); mantido
+    // por defesa/simetria — só dispara se, por algum estado, o agregado local cruzar o alvo.
+    {
+      const { isManualUnverifiableMethod, isOverpayment } = await import("@/domain/payment-reconciliation");
+      const { ensureManualUnverifiedCase, ensureOverpaymentCase } = await import("./payment-reconciliation.service");
+      if (isManualUnverifiableMethod(input.method)) {
+        const hasOnline = await tx.onlinePayment.count({ where: { saleId, status: { in: ["RECEIVED", "CONFIRMED"] } } });
+        if (hasOnline === 0) {
+          await ensureManualUnverifiedCase(tx, { saleId, salePaymentId: payment.id, observed: amount, occurredAt: new Date() });
+        }
+      }
+      const after = await readPayableState(tx, saleId);
+      if (isOverpayment(after.currentPaid, after.basePayable)) {
+        await ensureOverpaymentCase(tx, {
+          saleId,
+          triggerSalePaymentId: payment.id,
+          observedAggregate: after.currentPaid,
+          settlementTarget: after.basePayable,
+          occurredAt: new Date(),
+        });
+      }
+    }
     return payment;
   });
 }
@@ -682,6 +708,11 @@ export async function removeSalePayment(paymentId: string) {
     if (!payment) throw new BusinessError("Pagamento não encontrado.");
     await ensureEditable(tx, payment.saleId);
 
+    // PAY-12/DATA-030 (schema61): remover o recibo é uma CORREÇÃO — o fato de dinheiro deixa de existir, então
+    // um case de conciliação ancorado NESTE SalePayment (MANUAL_RECEIPT_UNVERIFIED / OVERPAYMENT) fica sem objeto.
+    // Removê-lo na mesma TX libera o FK RESTRICT (a proteção RESTRICT existe para não apagar o histórico por CASCADE
+    // de Sale/User; aqui a própria origem do case está sendo desfeita deliberadamente pelo operador).
+    await tx.paymentReconciliationCase.deleteMany({ where: { anchorSalePaymentId: paymentId } });
     await tx.salePayment.delete({ where: { id: paymentId } });
     await recomputeSaleTotals(tx, payment.saleId);
   });
@@ -1091,6 +1122,37 @@ export async function cancelSaleCore(
         "./sales-event.service"
       );
       await releaseSalesEventReservation(tx, saleId);
+    }
+
+    // PAY-12 (schema61, doc 182 §25): cancelamento autoritativo com recibo preservado → case de conciliação
+    // idempotente NA MESMA TX. Recibos locais (SalePayment) congelam aqui (venda deixa de ser ABERTA). Provider
+    // receipt (OnlinePayment RECEIVED/CONFIRMED) é âncora distinta (não deduplicar por pertencer à mesma Sale).
+    {
+      const { ensureCancelledLocalReceiptCase, ensureCancelledProviderReceiptCase } = await import(
+        "./payment-reconciliation.service"
+      );
+      const [localPays, op] = await Promise.all([
+        tx.salePayment.findMany({ where: { saleId }, select: { amount: true } }),
+        tx.onlinePayment.findUnique({ where: { saleId }, select: { id: true, status: true, value: true } }),
+      ]);
+      const localTotal = sumDecimal(localPays.map((p) => p.amount));
+      if (localTotal.gt(0)) {
+        const st = await readPayableState(tx, saleId);
+        await ensureCancelledLocalReceiptCase(tx, {
+          saleId,
+          observedLocalReceipts: localTotal,
+          settlementTarget: st.basePayable,
+          occurredAt: new Date(),
+        });
+      }
+      if (op && (op.status === "RECEIVED" || op.status === "CONFIRMED")) {
+        await ensureCancelledProviderReceiptCase(tx, {
+          saleId,
+          onlinePaymentId: op.id,
+          observed: op.value,
+          occurredAt: new Date(),
+        });
+      }
     }
 
     return tx.sale.findUniqueOrThrow({ where: { id: saleId } });

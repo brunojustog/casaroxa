@@ -288,6 +288,7 @@ model User {
   cashSessionsClosed     CashSession[]            @relation("CashClosedBy")
   cashMovements          CashMovement[]           @relation("CashMovementBy")
   paymentOperations      OnlinePaymentOperation[] @relation("OnlinePaymentOperationCreatedBy")
+  reconciliationCasesReviewed PaymentReconciliationCase[] @relation("ReconCaseReviewedBy")
 }
 
 // ============================================================
@@ -1717,6 +1718,7 @@ model Sale {
   payments            SalePayment[]
   fiscalDocument      FiscalDocument?
   onlinePayment       OnlinePayment?
+  reconciliationCases PaymentReconciliationCase[] @relation("ReconCaseSale")
   orderRequest        OrderRequest?
   campaignAttribution CampaignOrderAttribution?
   review              CustomerReview?
@@ -1767,6 +1769,7 @@ model SalePayment {
   createdAt      DateTime      @default(now())
 
   sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  reconciliationCases PaymentReconciliationCase[] @relation("ReconCaseSalePayment")
 
   @@index([saleId])
 }
@@ -1842,6 +1845,7 @@ model OnlinePayment {
   raffleEntries RaffleEntry[]
   /// PAY-13b1 (schema59, doc 171/172) — journal durável de operações externas mutativas (hoje só UPDATE_VALUE).
   operations    OnlinePaymentOperation[]
+  reconciliationCases PaymentReconciliationCase[] @relation("ReconCaseOnlinePayment")
 
   @@index([status, createdAt])
   @@index([raffleId])
@@ -1917,6 +1921,89 @@ enum OnlinePaymentOperationState {
   RECONCILE_REQUIRED
   COMPLETED
   FAILED_DEFINITE
+}
+
+/// PAY-12/DATA-030 (schema61, docs 179–182) — case durável de conciliação financeira. Slice v1 (case-only):
+/// detecta/persiste/expõe/revisa exceções onde "dinheiro recebido" ≠ "liquidação normal da venda". NÃO representa
+/// devolução/ajuste (isso é o futuro PaymentAdjustment — fronteira F2 preservada). Modelo A: um case = UMA ocorrência
+/// financeira imutável, deduplicada por índice único FULL na âncora (ver migration). subject (subjectSaleId) é a Sale
+/// reconciliada; occurrence anchor (anchorKind + FK) é o fato imutável que prova a ocorrência — conceitos distintos.
+model PaymentReconciliationCase {
+  id                       String                          @id @default(cuid())
+  type                     PaymentReconciliationType
+  /// v1: OPEN | UNDER_REVIEW (sem RESOLVED — schema61 não declara disposição financeira final, doc 182 §11).
+  status                   PaymentReconciliationStatus     @default(OPEN)
+  /// Ação de trabalho, não afirma movimentação de dinheiro (doc 182 §13).
+  requiredAction           PaymentReconciliationAction     @default(REVIEW)
+  /// Subject canônico: a Sale cujo problema é reconciliado (sempre presente).
+  subjectSaleId            String
+  /// Occurrence anchor (imutável): identifica ESTA ocorrência para idempotência (doc 182 §5/§6).
+  anchorKind               PaymentReconciliationAnchorKind
+  anchorOnlinePaymentId    String?
+  anchorSalePaymentId      String?
+  /// Snapshots do momento da detecção (Decimal exato) — por que a exceção existia (doc 182 §15/§16). difference derivada.
+  expectedAmountAtDetection Decimal?                       @db.Decimal(14, 2)
+  observedAmountAtDetection Decimal?                       @db.Decimal(14, 2)
+  /// Como foi detectada primeiro — imutável, NÃO é chave de dedupe (doc 182 §13/§14).
+  firstDetectionTrigger    PaymentReconciliationTrigger
+  origin                   PaymentReconciliationOrigin     @default(LIVE)
+  /// Melhor timestamp histórico do evento (cancelamento/pagamento). detectedAt = momento real da detecção/backfill.
+  occurredAt               DateTime
+  detectedAt               DateTime                        @default(now())
+  reviewedById             String?
+  reviewedAt               DateTime?
+  reviewNote               String?
+  createdAt                DateTime                        @default(now())
+  updatedAt                DateTime                        @updatedAt
+
+  sale                Sale           @relation("ReconCaseSale", fields: [subjectSaleId], references: [id], onDelete: Restrict)
+  anchorOnlinePayment OnlinePayment? @relation("ReconCaseOnlinePayment", fields: [anchorOnlinePaymentId], references: [id], onDelete: Restrict)
+  anchorSalePayment   SalePayment?   @relation("ReconCaseSalePayment", fields: [anchorSalePaymentId], references: [id], onDelete: Restrict)
+  reviewedBy          User?          @relation("ReconCaseReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([subjectSaleId])
+  @@index([status, detectedAt])
+  @@index([type, status])
+  @@index([anchorOnlinePaymentId])
+  @@index([anchorSalePaymentId])
+}
+
+enum PaymentReconciliationType {
+  CANCELLED_SALE_WITH_RECEIPT
+  PROVIDER_AMOUNT_MISMATCH
+  MANUAL_RECEIPT_UNVERIFIED
+  OVERPAYMENT
+}
+
+enum PaymentReconciliationStatus {
+  OPEN
+  UNDER_REVIEW
+}
+
+enum PaymentReconciliationAction {
+  REVIEW
+  VERIFY_EVIDENCE
+  DECIDE_DISPOSITION
+}
+
+enum PaymentReconciliationAnchorKind {
+  CANCELLATION_SNAPSHOT
+  ONLINE_PAYMENT
+  SALE_PAYMENT
+}
+
+enum PaymentReconciliationTrigger {
+  CANCELLATION_WITH_EXISTING_RECEIPT
+  PROVIDER_RECEIPT_AFTER_CANCELLATION
+  PROVIDER_AMOUNT_MISMATCH
+  MANUAL_RECEIPT_REGISTERED
+  OVERPAYMENT_DETECTED
+  BACKFILL
+}
+
+enum PaymentReconciliationOrigin {
+  LIVE
+  BACKFILL
 }
 
 // ============================================================

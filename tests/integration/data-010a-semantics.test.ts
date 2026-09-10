@@ -140,6 +140,7 @@ describe("DATA-010A semântica — loyalty é revertida no cancelSale (DATA-019 
     await prisma.loyaltyTransaction.deleteMany({ where: { customerId: cust.id } });
     // DATA/CUSTOMER-DELETE-01: FK Restrict → apagar Sale antes do Customer.
     await prisma.saleItem.deleteMany({ where: { sale: { customerId: cust.id } } }).catch(() => {});
+    await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
     await prisma.onlinePayment.deleteMany({ where: { customerId: cust.id } }).catch(() => {});
     await prisma.sale.deleteMany({ where: { customerId: cust.id } }).catch(() => {});
     await prisma.customer.deleteMany({ where: { id: cust.id } });

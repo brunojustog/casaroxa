@@ -71,6 +71,7 @@ async function paymentCount(saleId: string) { return prisma.onlinePayment.count(
 
 async function clearAll() {
   await prisma.stockMovement.deleteMany({ where: { ingredient: { name: { startsWith: PFX } } } });
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.onlinePayment.deleteMany({ where: { OR: [{ asaasPaymentId: { startsWith: PFX } }, { asaasPaymentId: { startsWith: "pay_" } }] } });
   await prisma.saleItem.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } });
   await prisma.sale.deleteMany({ where: { customerName: { startsWith: PFX } } });

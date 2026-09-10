@@ -60,6 +60,10 @@ import {
   CHARGE_UPDATING_MESSAGE,
   CHARGE_RECONCILIATION_MESSAGE,
 } from "./payment-operation.service";
+import {
+  ensureProviderMismatchCase,
+  ensureCancelledProviderReceiptCase,
+} from "./payment-reconciliation.service";
 
 // PAY-13 (doc 149) — erros humanos da iniciação. Subclasses de BusinessError: a rota pública devolve `code`
 // para a UI derivar o estado sem depender do texto.
@@ -1217,10 +1221,29 @@ export async function handlePaymentWebhook(payload: {
           : null;
       if (amountMismatch) {
         saleStatusAfter = cur.status;
+        // PAY-13 (schema61, doc 182 §27): valor divergente → case PROVIDER_AMOUNT_MISMATCH idempotente NA TX.
+        // Aditivo à barreira fail-closed (não conclui a venda). ev pode ser null → observed = local.value.
+        await ensureProviderMismatchCase(tx, {
+          saleId: local.sale.id,
+          onlinePaymentId: local.id,
+          observed: typeof ev === "number" && Number.isFinite(ev) ? ev : local.value,
+          expected: cur.currentPayable,
+          occurredAt: new Date(),
+        });
       } else {
         const res = await concludeSaleCore(tx, local.sale.id, {});
         saleConcludedNow = res.concluded;
         saleStatusAfter = res.closed.status;
+        // PAY-10 (schema61, doc 182 §26): recibo do provedor numa venda NÃO concluída por já estar CANCELADA →
+        // case CANCELLED_SALE_WITH_RECEIPT / ONLINE_PAYMENT idempotente. Fato do provedor preservado; venda intocada.
+        if (!res.concluded && res.closed.status === SaleStatus.CANCELADA) {
+          await ensureCancelledProviderReceiptCase(tx, {
+            saleId: local.sale.id,
+            onlinePaymentId: local.id,
+            observed: local.value,
+            occurredAt: new Date(),
+          });
+        }
       }
     } else if (isReceivedNow && local.orderRequest) {
       await tx.orderRequest.update({

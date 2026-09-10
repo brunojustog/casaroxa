@@ -34,6 +34,7 @@ async function cleanup() {
   await prisma.orderRequestItem.deleteMany({ where: { orderRequest: { customerName: { startsWith: PFX } } } }).catch(() => {});
   await prisma.orderRequest.deleteMany({ where: { customerName: { startsWith: PFX } } }).catch(() => {});
   await prisma.stockMovement.deleteMany({ where: { OR: [{ referenceId: { in: ids } }, { referenceType: `${PFX}seed` }] } }).catch(() => {});
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.salePayment.deleteMany({ where: { saleId: { in: ids } } }).catch(() => {});
   await prisma.saleItem.deleteMany({ where: { saleId: { in: ids } } }).catch(() => {});
   await prisma.sale.deleteMany({ where: { id: { in: ids } } }).catch(() => {});

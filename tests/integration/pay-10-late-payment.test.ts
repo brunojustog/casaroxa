@@ -80,6 +80,7 @@ async function cleanup() {
   const ids = sales.map((s) => s.id);
   await prisma.outboundNotification.deleteMany({ where: { aggregateId: { in: ids } } });
   await prisma.stockMovement.deleteMany({ where: { referenceId: { in: ids } } });
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.onlinePayment.deleteMany({ where: { asaasPaymentId: { startsWith: PFX } } });
   await prisma.loyaltyTransaction.deleteMany({ where: { customer: { phone: "+5514900000910" } } });
   await prisma.saleItem.deleteMany({ where: { saleId: { in: ids } } });

@@ -79,6 +79,7 @@ async function reservedQty(eventId: string, productId: string) { return (await p
 
 async function clearAll() {
   await prisma.stockMovement.deleteMany({ where: { ingredient: { name: { startsWith: PFX } } } });
+  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
   await prisma.onlinePayment.deleteMany({ where: { asaasPaymentId: { startsWith: PFX } } });
   await prisma.saleItem.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } });
   await prisma.sale.deleteMany({ where: { customerName: { startsWith: PFX } } });
