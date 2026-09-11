@@ -433,13 +433,15 @@ export async function readCurrentPayableLocked(tx: Tx, saleId: string): Promise<
   } catch {
     basePayable = revenue.minus(toDecimal(sale.couponDiscount));
   }
-  // PAY-13-REMAINING (doc 193): `currentPayable` = valor AINDA DEVIDO agora = basePayable − Σ SalePayment.amount já
-  // persistidos (mesma semântica de remaining de `readPayableState`/DATA-034, agora canônica também no fluxo online).
-  // Governa a ACEITAÇÃO do provedor ANTES do recibo (webhook/PAY-13), o valor de uma nova cobrança (initiate) e o alvo
-  // do UPDATE_VALUE (PAY-13b1). Impede que um recibo do provedor valide um double contra o valor cheio (integridade)
-  // e permite settlement do remanescente. Pode ficar ≤ 0 (já quitado) → callers negam/failam-closed.
+  // PAY-13-REMAINING (doc 193) / CANONICALIZATION (doc 194): `currentPayable` = valor AINDA DEVIDO agora =
+  // basePayable − Σ SalePayment.amount já persistidos, via o MESMO helper puro `computeRemaining` de `readPayableState`
+  // (fonte única da fórmula; ver doc 194 §7). NÃO inclui desconto explícito — este é input transitório da conclusão
+  // MANUAL (`assertSaleSettledForCompletion`/`computeSettlementTarget`), NUNCA persistido e nunca visível aos fluxos
+  // online (initiate/webhook/PAY-13b1); no contexto online settlementTarget ≡ basePayable (doc 194 §3/§4). Governa a
+  // ACEITAÇÃO do provedor ANTES do recibo (webhook/PAY-13), o valor de uma nova cobrança (initiate) e o alvo do
+  // UPDATE_VALUE (PAY-13b1). Pode ficar ≤ 0 (já quitado) → callers negam/failam-closed.
   const paid = sumDecimal(payments.map((p) => p.amount));
-  const currentPayable = basePayable.minus(paid);
+  const currentPayable = computeRemaining({ basePayable, currentPaid: paid });
   return { status: sale.status, currentPayable };
 }
 

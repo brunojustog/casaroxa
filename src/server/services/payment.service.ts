@@ -46,6 +46,7 @@ import {
 import { concludeSaleCore, readCurrentPayableLocked } from "./sales.service";
 import {
   computeBasePayable,
+  computeRemaining,
   classifyOnlineChargeAmounts,
   isStalePayableCharge,
   formatPayableBRL as brl,
@@ -315,13 +316,16 @@ async function initiateSalePayment(input: {
   if (sale.status === SaleStatus.CANCELADA) {
     throw new BusinessError("Pedido cancelado — não pode pagar.");
   }
-  // DATA-034 (doc 145) / PAY-13 (doc 149) / PAY-13-REMAINING (doc 193): `currentPayable` = valor AINDA DEVIDO agora =
-  // basePayable canônico (Σ itens − cupom) − Σ SalePayment.amount já recebidos (totalPaid). Uma nova cobrança nunca
-  // pode ser aberta pelo valor cheio quando já houve recebimento parcial (senão o provedor liquidaria um double contra
-  // o valor total). Mesma semântica de `readCurrentPayableLocked` (fonte canônica sob lock no fluxo transacional).
-  const currentPayable = computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount }).minus(
-    toDecimal(sale.totalPaid ?? 0),
-  );
+  // DATA-034 / PAY-13 / PAY-13-REMAINING (doc 193) / CANONICALIZATION (doc 194 §7): `currentPayable` = valor AINDA
+  // DEVIDO agora = basePayable (Σ itens − cupom) − Σ recebidos, pela MESMA fórmula canônica `computeRemaining`. Aqui a
+  // origem de "pago" é o CACHE `Sale.totalPaid` (leitura fora de lock, pré-checagem fail-early): é PROVADAMENTE igual a
+  // Σ SalePayment.amount em todo commit — `recomputeSaleTotals` é o único writer de `totalPaid` e roda na mesma tx de
+  // cada um dos 3 mutadores de SalePayment (doc 194 §8). O valor AUTORITATIVO da cobrança é relido sob lock a partir
+  // dos FACTS em `readCurrentPayableLocked` (TX1 :461). Desconto explícito NÃO entra (doc 194 §3/§4: manual-only).
+  const currentPayable = computeRemaining({
+    basePayable: computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount }),
+    currentPaid: sale.totalPaid ?? 0,
+  });
   if (sale.onlinePayment && sale.onlinePayment.initiationState === "ACTIVE") {
     const { operations: openOps, ...pBase } = sale.onlinePayment;
     let p = pBase;
