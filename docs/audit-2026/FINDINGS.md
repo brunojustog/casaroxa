@@ -121,6 +121,11 @@ Ver `03-SUPPLY-CHAIN-INCIDENT.md`. Estado: **build limpo (deps auditadas + lock 
 
 ---
 
+# PAY-13-REMAINING · Integridade · Aceitação do provedor validada contra o valor CHEIO, não o remanescente · FIXED IN STAGING (doc 193)
+`sales.service.ts::readCurrentPayableLocked`. Antes retornava `basePayable` (Σ itens − cupom) **cheio** — a fonte canônica do payable no fluxo online (webhook PAY-13, cobrança em `payment.service::initiateSalePayment`, alvo do UPDATE_VALUE em PAY-13b1). Consequência: um recibo do provedor liquidava a venda comparando contra o valor cheio, **ignorando SalePayments já recebidos**. Com um manual de R$100 já registrado numa venda de R$100, o webhook aceitava mais R$100 do provedor como settlement normal → `totalPaid` 200, **double-receipt** invisível à conciliação. Também rejeitava o split legítimo (manual parcial + online do restante). **Correção (STAGING, schema delta 0):** `readCurrentPayableLocked` agora retorna **remaining = basePayable − Σ SalePayment.amount** sob lock (mesma semântica de `readPayableState`/DATA-034), fonte única para os três call-sites; a cobrança inline em `initiateSalePayment` subtrai `Sale.totalPaid` do basePayable de forma consistente. Double-receipt agora vira **PROVIDER_AMOUNT_MISMATCH** (§17: `expectedAmountAtDetection` = remaining, não basePayable), 0 SalePayment PROVIDER; split do remanescente conclui corretamente. Resolve o "achado" registrado no doc 192 §6/§20 (split-online). **Cobertura:** `r1-online-receipt` §19/§20/§9 (RED→GREEN), `data-033` §? (double-receipt re-caracterizado). Gates: tsc/lint/audit 0; integração 514, unit 176, componentes 46, segurança 189. **NÃO deploy/RC/prod-mutation.**
+
+---
+
 # INTEGRIDADE DE DADOS / CONCORRÊNCIA / IDEMPOTÊNCIA
 
 **Causa raiz sistêmica:** o código **não usa** `isolationLevel`, `SELECT … FOR UPDATE` nem advisory locks (grep vazio). Tudo roda em READ COMMITTED com o padrão **"ler estado → checar em JS → escrever"**, que **não é atômico**: duas transações concorrentes leem o mesmo "antes", ambas passam na checagem e ambas escrevem. Só as invariantes com **constraint no banco (`@@unique`)** estão realmente protegidas. Gatilhos reais mesmo com 1 operador: **duplo-clique** em Concluir/Confirmar/Aprovar, **retry at-least-once do webhook Asaas**, duas abas, e as **write tools do chat IA** (mesmos services).
