@@ -371,7 +371,10 @@ async function recomputeSaleTotals(tx: Tx, saleId: string) {
   const totalRevenue = sumDecimal(items.map((i) => i.totalPrice));
   const totalCost = sumDecimal(items.map((i) => i.totalCost));
   const totalPaid = sumDecimal(payments.map((p) => p.amount));
-  const totalFees = sumDecimal(payments.map((p) => p.feeAmount));
+  // R1 (doc 191): feeAmount pode ser NULL (recibo do provedor com taxa desconhecida). No CACHE Sale.totalNet,
+  // taxa desconhecida conta como 0 (aproximação de cache; totalPaid=Σ amount continua exato). A visão AUTORITATIVA
+  // de taxa/líquido (relatório de formas de pagamento) trata NULL explicitamente como "não informado".
+  const totalFees = sumDecimal(payments.map((p) => p.feeAmount ?? 0));
   const totalNet = totalPaid.minus(totalFees);
   const diff = totalRevenue.minus(totalPaid);
   const totalDiscount = diff.gt(0) ? diff : toDecimal(0);
@@ -658,6 +661,7 @@ export async function addSalePayment(saleId: string, input: SalePaymentFormData)
     const payment = await tx.salePayment.create({
       data: {
         saleId,
+        source: "MANUAL", // R1 (doc 191): writer manual grava source explicitamente; NUNCA aceita source/onlinePaymentId do form.
         method: input.method,
         amount: amount.toFixed(2),
         feePercent: toDecimal(feePercent).toFixed(4),
@@ -686,9 +690,16 @@ export async function removeSalePayment(paymentId: string) {
   return prisma.$transaction(async (tx) => {
     const payment = await tx.salePayment.findUnique({
       where: { id: paymentId },
-      select: { saleId: true },
+      select: { saleId: true, source: true },
     });
     if (!payment) throw new BusinessError("Pagamento não encontrado.");
+    // R1 (doc 191 §26/§30): recibo do provedor é história financeira durável desde a criação — nunca removível
+    // por operador (mesmo com a venda reaberta e sem case ancorado). Estorno/ajuste é slice futuro (PaymentAdjustment).
+    if (payment.source === "PROVIDER") {
+      throw new BusinessError(
+        "Este é um recibo de pagamento online (provedor) e não pode ser removido. Para estornar, trate por conciliação/estorno.",
+      );
+    }
     await ensureEditable(tx, payment.saleId);
 
     // PAY-12/DATA-030 CASE-ONLY HARDENING (doc 184) — IMUTABILIDADE DE AUDITORIA (DATA-016):
@@ -779,6 +790,72 @@ async function computeIngredientConsumption(
   return consumption;
 }
 
+/** R1 (doc 191 §11): mapeia o billingType persistido do provedor → PaymentMethod. FAIL-CLOSED em tipo desconhecido
+ *  (BOLETO→OUTRO é mapeamento explícito, não fallback universal). */
+function mapProviderBillingTypeToMethod(billingType: string): PaymentMethod {
+  switch (billingType) {
+    case "PIX":
+      return PaymentMethod.PIX;
+    case "CREDIT_CARD":
+      return PaymentMethod.CARTAO_CREDITO;
+    case "BOLETO":
+      return PaymentMethod.OUTRO;
+    default:
+      throw new BusinessError(`Tipo de cobrança do provedor não suportado para recibo: ${billingType}.`);
+  }
+}
+
+/**
+ * R1 (doc 191 §12/§16/§22/§24) — cria o recibo contábil canônico do provedor (`source=PROVIDER`) de forma idempotente,
+ * a partir de FATOS PERSISTIDOS (não confia em input do caller). Chamado SÓ por `concludeSaleCore` quando o webhook/PAY-13
+ * passou o contexto interno. Deriva/verifica saleId (posse), estado (RECEIVED/CONFIRMED) e method (billingType) do próprio
+ * OnlinePayment locked. `amount` = valor do provedor já validado por PAY-13. fee/net = NULL (desconhecidos, doc 191 §9/§10).
+ * Idempotência: UNIQUE(onlinePaymentId). Em colisão → verifica identidade financeira; divergência → FAIL CLOSED.
+ */
+async function ensureProviderSalePayment(
+  tx: Tx,
+  saleId: string,
+  ctx: { onlinePaymentId: string; amount: Prisma.Decimal | number | string; billingType: string },
+): Promise<void> {
+  const op = await tx.onlinePayment.findUnique({
+    where: { id: ctx.onlinePaymentId },
+    select: { saleId: true, status: true },
+  });
+  if (!op || op.saleId !== saleId) throw new BusinessError("[R1] OnlinePayment não pertence à venda concluída.");
+  if (op.status !== "RECEIVED" && op.status !== "CONFIRMED") {
+    throw new BusinessError("[R1] recibo do provedor exige OnlinePayment RECEIVED/CONFIRMED.");
+  }
+  const method = mapProviderBillingTypeToMethod(ctx.billingType);
+  const amount = toDecimal(ctx.amount);
+  const existing = await tx.salePayment.findUnique({
+    where: { onlinePaymentId: ctx.onlinePaymentId },
+    select: { source: true, saleId: true, method: true, amount: true },
+  });
+  if (existing) {
+    // §24 verificação de conflito: identidade financeira = {source,saleId,amount,method,onlinePaymentId}. fee/net FORA.
+    const ok =
+      existing.source === "PROVIDER" &&
+      existing.saleId === saleId &&
+      existing.method === method &&
+      toDecimal(existing.amount ?? 0).eq(amount);
+    if (!ok) throw new BusinessError("[R1] recibo do provedor divergente para o mesmo OnlinePayment — fail-closed.");
+    return; // idempotente: já existe e casa
+  }
+  await tx.salePayment.create({
+    data: {
+      saleId,
+      source: "PROVIDER",
+      onlinePaymentId: ctx.onlinePaymentId,
+      method,
+      amount: amount.toFixed(2),
+      feePercent: null, // §9/§10: taxa/líquido do provedor desconhecidos (não tipados) → NULL, nunca fee=0/net=gross.
+      feeAmount: null,
+      netAmount: null,
+      notes: "Recibo do provedor (Asaas).",
+    },
+  });
+}
+
 /**
  * Abstração ÚNICA e IDEMPOTENTE de conclusão de venda (balcão e online).
  *
@@ -801,7 +878,16 @@ async function computeIngredientConsumption(
 export async function concludeSaleCore(
   tx: Prisma.TransactionClient,
   saleId: string,
-  opts: { byUserId?: string | null } = {},
+  opts: {
+    byUserId?: string | null;
+    /**
+     * R1 (doc 191 §12–§14): contexto INTERNO de recibo do provedor aceito. Construído SOMENTE pelo
+     * fluxo webhook/PAY-13 já validado+locked (payment.service), NUNCA por caller manual/UI/action.
+     * Presente ⇒ cria um SalePayment `source=PROVIDER` (após o claim, antes de recomputeSaleTotals).
+     * `amount` = valor do provedor JÁ validado por PAY-13 contra o payable pré-recibo (não se autovalida).
+     */
+    acceptedProviderSettlement?: { onlinePaymentId: string; amount: Prisma.Decimal | number | string; billingType: string };
+  } = {},
 ): Promise<{
   concluded: boolean;
   closed: Awaited<ReturnType<typeof tx.sale.findUniqueOrThrow>>;
@@ -852,6 +938,14 @@ export async function concludeSaleCore(
       },
     });
   }
+  // R1 (doc 191 §15/§16): recibo do provedor aceito é criado AQUI — depois do claim autoritativo (a decisão de
+  // conclusão já foi tomada por PAY-13 + claim, ANTES deste ponto), antes de recomputeSaleTotals (para totalPaid
+  // já refletir o recibo). O recibo NÃO participa da validação de si mesmo (§16). Só existe se o webhook passou
+  // o contexto interno acceptedProviderSettlement (callers manuais nunca passam).
+  if (opts.acceptedProviderSettlement) {
+    await ensureProviderSalePayment(tx, saleId, opts.acceptedProviderSettlement);
+  }
+
   await recomputeSaleTotals(tx, saleId);
 
   // PAY-12/DATA-030 CASE-ONLY HARDENING (doc 184, §28) — FRONTEIRA DE COMPROMISSO.
@@ -864,7 +958,8 @@ export async function concludeSaleCore(
     const { isManualUnverifiableMethod } = await import("@/domain/payment-reconciliation");
     const { ensureManualUnverifiedCase } = await import("./payment-reconciliation.service");
     const manualPix = await tx.salePayment.findMany({
-      where: { saleId, method: { in: [PaymentMethod.PIX] } },
+      // R1 (doc 191 §28): SÓ recibos MANUAL geram MANUAL_RECEIPT_UNVERIFIED; recibo do provedor (source=PROVIDER) é verificável.
+      where: { saleId, source: "MANUAL", method: { in: [PaymentMethod.PIX] } },
       select: { id: true, method: true, amount: true },
     });
     const eligible = manualPix.filter((p) => isManualUnverifiableMethod(p.method));

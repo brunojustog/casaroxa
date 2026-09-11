@@ -879,8 +879,11 @@ const vendasPorPagamento: ReportDefinition = {
     for (const pay of payments) {
       const cur = buckets.get(pay.method) ?? { amount: 0, fees: 0, net: 0, count: 0 };
       cur.amount += Number(pay.amount);
-      cur.fees += Number(pay.feeAmount);
-      cur.net += Number(pay.netAmount);
+      // R1 (doc 191 §10/§13): feeAmount/netAmount podem ser NULL (recibo do provedor, taxa/líquido desconhecidos).
+      // NULL = "não informado" — NUNCA reinterpretar como taxa 0 / líquido = bruto. O bruto (amount) conta sempre;
+      // taxa/líquido só somam quando conhecidos (bucket pode ficar com bruto > líquido+taxa quando há provider).
+      if (pay.feeAmount != null) cur.fees += Number(pay.feeAmount);
+      if (pay.netAmount != null) cur.net += Number(pay.netAmount);
       cur.count += 1;
       buckets.set(pay.method, cur);
     }

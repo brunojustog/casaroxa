@@ -1754,21 +1754,33 @@ model SaleItem {
   @@index([comboId])
 }
 
-model SalePayment {
-  id             String        @id @default(cuid())
-  saleId         String
-  method         PaymentMethod
-  amount         Decimal       @db.Decimal(14, 2)
-  /// Snapshot da taxa aplicada no momento (fração 0..1).
-  feePercent     Decimal       @default(0) @db.Decimal(5, 4)
-  feeAmount      Decimal       @default(0) @db.Decimal(14, 2)
-  netAmount      Decimal       @db.Decimal(14, 2)
-  /// Valor entregue pelo cliente (dinheiro). Troco = receivedAmount - amount.
-  receivedAmount Decimal?      @db.Decimal(14, 2)
-  notes          String?
-  createdAt      DateTime      @default(now())
+/// R1 (doc 190/191): origem do recibo contábil. MANUAL = lançado por operador (PDV/Vendas);
+/// PROVIDER = recibo do provedor (Asaas) aceito como settlement normal, criado internamente na conclusão.
+enum SalePaymentSource {
+  MANUAL
+  PROVIDER
+}
 
-  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+model SalePayment {
+  id             String            @id @default(cuid())
+  saleId         String
+  /// R1: MANUAL (onlinePaymentId NULL) | PROVIDER (onlinePaymentId NOT NULL). CHECK sp_source_shape (SQL cru).
+  source         SalePaymentSource @default(MANUAL)
+  /// R1: recibo do provedor concreto que este SalePayment representa (1:1). NULL para recibos manuais.
+  onlinePaymentId String?          @unique
+  method         PaymentMethod
+  amount         Decimal           @db.Decimal(14, 2)
+  /// Snapshot da taxa aplicada (fração 0..1). NULL = desconhecida (recibo do provedor sem net/fee tipado — doc 191).
+  feePercent     Decimal?          @db.Decimal(5, 4)
+  feeAmount      Decimal?          @db.Decimal(14, 2)
+  netAmount      Decimal?          @db.Decimal(14, 2)
+  /// Valor entregue pelo cliente (dinheiro). Troco = receivedAmount - amount.
+  receivedAmount Decimal?          @db.Decimal(14, 2)
+  notes          String?
+  createdAt      DateTime          @default(now())
+
+  sale          Sale           @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  onlinePayment OnlinePayment? @relation("ProviderReceipt", fields: [onlinePaymentId], references: [id], onDelete: Restrict)
   reconciliationCases PaymentReconciliationCase[] @relation("ReconCaseSalePayment")
 
   @@index([saleId])
@@ -1845,6 +1857,7 @@ model OnlinePayment {
   raffleEntries RaffleEntry[]
   /// PAY-13b1 (schema59, doc 171/172) — journal durável de operações externas mutativas (hoje só UPDATE_VALUE).
   operations    OnlinePaymentOperation[]
+  providerReceipt SalePayment? @relation("ProviderReceipt")
   reconciliationCases PaymentReconciliationCase[] @relation("ReconCaseOnlinePayment")
 
   @@index([status, createdAt])

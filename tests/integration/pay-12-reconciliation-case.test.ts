@@ -57,8 +57,8 @@ beforeEach(() => { vi.clearAllMocks(); });
 afterAll(async () => {
   const ids = (await prisma.sale.findMany({ where: { customerName: { startsWith: PFX } }, select: { id: true } })).map((s) => s.id);
   await prisma.paymentReconciliationCase.deleteMany({ where: { subjectSaleId: { in: ids } } }).catch(()=>{});
+  await prisma.salePayment.deleteMany({ where: { saleId: { in: ids } } }).catch(()=>{}); // R1: SP provider antes de OnlinePayment (FK RESTRICT).
   await prisma.onlinePayment.deleteMany({ where: { OR: [{ saleId: { in: ids } }, { customerId }] } }).catch(()=>{});
-  await prisma.salePayment.deleteMany({ where: { saleId: { in: ids } } }).catch(()=>{});
   await prisma.stockMovement.deleteMany({ where: { OR: [{ referenceType: "SALE", referenceId: { in: ids } }, { ingredientId }] } }).catch(()=>{});
   await prisma.loyaltyTransaction.deleteMany({ where: { customerId } }).catch(()=>{});
   await prisma.saleItem.deleteMany({ where: { saleId: { in: ids } } }).catch(()=>{});

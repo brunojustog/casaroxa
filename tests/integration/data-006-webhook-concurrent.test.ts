@@ -89,6 +89,7 @@ async function clearAll() {
   // DATA/CUSTOMER-DELETE-01: FK Restrict → apagar filhos ANTES do Customer.
   await prisma.loyaltyTransaction.deleteMany();
   await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
+  await prisma.salePayment.deleteMany().catch(() => {}); // R1 (schema62): provider SP referencia OnlinePayment (FK RESTRICT) → antes.
   await prisma.onlinePayment.deleteMany();
   await prisma.saleItem.deleteMany();
   await prisma.sale.deleteMany();

@@ -1231,7 +1231,15 @@ export async function handlePaymentWebhook(payload: {
           occurredAt: new Date(),
         });
       } else {
-        const res = await concludeSaleCore(tx, local.sale.id, {});
+        // R1 (doc 191): PAY-13 passou (local.value == cur.currentPayable) → contexto INTERNO do recibo do provedor.
+        // amount = local.value (já validado, pré-recibo). concludeSaleCore cria o SalePayment source=PROVIDER após o claim.
+        const res = await concludeSaleCore(tx, local.sale.id, {
+          acceptedProviderSettlement: {
+            onlinePaymentId: local.id,
+            amount: local.value,
+            billingType: local.billingType,
+          },
+        });
         saleConcludedNow = res.concluded;
         saleStatusAfter = res.closed.status;
         // PAY-10 (schema61, doc 182 §26): recibo do provedor numa venda NÃO concluída por já estar CANCELADA →

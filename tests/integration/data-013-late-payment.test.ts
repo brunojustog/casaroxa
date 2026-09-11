@@ -80,6 +80,7 @@ async function reservedQty(eventId: string, productId: string) { return (await p
 async function clearAll() {
   await prisma.stockMovement.deleteMany({ where: { ingredient: { name: { startsWith: PFX } } } });
   await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
+  await prisma.salePayment.deleteMany({ where: { onlinePaymentId: { not: null } } }).catch(() => {}); // R1: SP provider antes de OnlinePayment (FK RESTRICT).
   await prisma.onlinePayment.deleteMany({ where: { asaasPaymentId: { startsWith: PFX } } });
   await prisma.saleItem.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } });
   await prisma.sale.deleteMany({ where: { customerName: { startsWith: PFX } } });
@@ -99,6 +100,7 @@ beforeAll(async () => {
   // DATA/CUSTOMER-DELETE-01: FK Restrict → apagar filhos antes do Customer (inclui resíduo de runs anteriores).
   const ph = { customer: { phone: "5514900000013" } };
   await prisma.loyaltyTransaction.deleteMany({ where: ph }).catch(() => {});
+  await prisma.salePayment.deleteMany({ where: { onlinePaymentId: { not: null } } }).catch(() => {}); // R1: SP provider antes de OnlinePayment (FK RESTRICT).
   await prisma.onlinePayment.deleteMany({ where: ph }).catch(() => {});
   await prisma.saleItem.deleteMany({ where: { sale: ph } }).catch(() => {});
   await prisma.sale.deleteMany({ where: ph }).catch(() => {});
@@ -111,6 +113,7 @@ afterAll(async () => {
   await clearAll(); await dropCatalog();
   // DATA/CUSTOMER-DELETE-01: FK Restrict → apagar filhos antes do Customer.
   await prisma.loyaltyTransaction.deleteMany({ where: { customerId } }).catch(() => {});
+  await prisma.salePayment.deleteMany({ where: { onlinePaymentId: { not: null } } }).catch(() => {}); // R1: SP provider antes de OnlinePayment (FK RESTRICT).
   await prisma.onlinePayment.deleteMany({ where: { customerId } }).catch(() => {});
   await prisma.saleItem.deleteMany({ where: { sale: { customerId } } }).catch(() => {});
   await prisma.sale.deleteMany({ where: { customerId } }).catch(() => {});

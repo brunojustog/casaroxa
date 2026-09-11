@@ -40,6 +40,7 @@ let saleId: string;
 
 async function clearAll() {
   await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
+  await prisma.salePayment.deleteMany().catch(() => {}); // R1 (schema62): provider SP referencia OnlinePayment (FK RESTRICT) → antes.
   await prisma.onlinePayment.deleteMany();
   await prisma.stockMovement.deleteMany();
   await prisma.saleItem.deleteMany();

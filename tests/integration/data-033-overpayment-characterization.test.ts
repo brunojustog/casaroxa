@@ -56,8 +56,9 @@ afterAll(async () => {
   await prisma.loyaltyTransaction.deleteMany({ where: { OR: [{ saleId: { in: ids } }, { customerId }] } }).catch(() => {});
   await prisma.stockMovement.deleteMany({ where: { referenceType: "SALE", referenceId: { in: ids } } }).catch(() => {});
   await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
-  await prisma.onlinePayment.deleteMany({ where: { saleId: { in: ids } } }).catch(() => {});
+  // R1 (schema62): SalePayment provider referencia OnlinePayment (FK RESTRICT) → apagar SalePayment ANTES.
   await prisma.salePayment.deleteMany({ where: { saleId: { in: ids } } }).catch(() => {});
+  await prisma.onlinePayment.deleteMany({ where: { saleId: { in: ids } } }).catch(() => {});
   await prisma.saleItem.deleteMany({ where: { saleId: { in: ids } } }).catch(() => {});
   await prisma.sale.deleteMany({ where: { id: { in: ids } } }).catch(() => {});
   await prisma.product.deleteMany({ where: { id: productId } }).catch(() => {});
@@ -188,7 +189,8 @@ describe("DATA-033 §11 — provider (webhook Asaas): fronteira INALTERADA neste
     await handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: asaasPaymentId, status: "RECEIVED", value: 9.9 } });
     const r2 = await handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: asaasPaymentId, status: "RECEIVED", value: 9.9 } });
     expect(r2.processed).toBe(true);
-    expect((await payments(s.id)).length).toBe(0); expect(D((await totals(s.id)).totalPaid)).toBe("0");
+    // R1 (schema62): sucesso online cria 1 SalePayment PROVIDER; o 2º webhook (DATA-006) NÃO soma (idempotente).
+    expect((await payments(s.id)).length).toBe(1); expect(D((await totals(s.id)).totalPaid)).toBe("9.9");
   });
   it("manual após webhook → negado (CONCLUIDA); manual antes do webhook (ABERTA, dentro do cap) aceito e depois o webhook conclui (dupla representação possível — DATA-030)", async () => {
     const s = await mkSale([{ unitPrice: "9.90" }], { source: "SITE", customerId });
@@ -197,8 +199,10 @@ describe("DATA-033 §11 — provider (webhook Asaas): fronteira INALTERADA neste
     await addSalePayment(s.id, { method: "PIX", amount: 9.9 } as never);
     await handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: asaasPaymentId, status: "RECEIVED", value: 9.9 } });
     const t = await totals(s.id);
-    expect(t.status).toBe("CONCLUIDA"); expect(D(t.totalPaid)).toBe("9.9");
-    await expect(addSalePayment(s.id, { method: "PIX", amount: 1 } as never)).rejects.toThrow(/não pode ser editada/);
+    // R1 (schema62): manual 9.90 (MANUAL) + recibo do provedor 9.90 (PROVIDER) = dupla representação MATERIALIZADA
+    // (totalPaid 19.80 — overpayment visível p/ conciliação; antes o online era invisível e totalPaid ficava 9.90).
+    expect(t.status).toBe("CONCLUIDA"); expect(D(t.totalPaid)).toBe("19.8");
+    await expect(addSalePayment(s.id, { method: "PIX", amount: 1 } as never)).rejects.toThrow(/não pode ser editada|quitada|maior que o saldo/);
   });
 });
 
