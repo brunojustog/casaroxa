@@ -670,31 +670,14 @@ export async function addSalePayment(saleId: string, input: SalePaymentFormData)
 
     await recomputeSaleTotals(tx, saleId);
 
-    // PAY-12/DATA-030 (schema61, doc 182 §19/§28): detecção idempotente NA MESMA TX.
-    // MANUAL_RECEIPT_UNVERIFIED só para PIX manual E somente quando NÃO há ambiguidade de representação — se a Sale
-    // também tem OnlinePayment, o PIX manual pode espelhar a cobrança online (caso #37) → NÃO afirmar não-verificado.
-    // OVERPAYMENT: o cap DATA-034 impede Σ pagos > basePayable ao vivo (essencialmente inalcançável aqui); mantido
-    // por defesa/simetria — só dispara se, por algum estado, o agregado local cruzar o alvo.
-    {
-      const { isManualUnverifiableMethod, isOverpayment } = await import("@/domain/payment-reconciliation");
-      const { ensureManualUnverifiedCase, ensureOverpaymentCase } = await import("./payment-reconciliation.service");
-      if (isManualUnverifiableMethod(input.method)) {
-        const hasOnline = await tx.onlinePayment.count({ where: { saleId, status: { in: ["RECEIVED", "CONFIRMED"] } } });
-        if (hasOnline === 0) {
-          await ensureManualUnverifiedCase(tx, { saleId, salePaymentId: payment.id, observed: amount, occurredAt: new Date() });
-        }
-      }
-      const after = await readPayableState(tx, saleId);
-      if (isOverpayment(after.currentPaid, after.basePayable)) {
-        await ensureOverpaymentCase(tx, {
-          saleId,
-          triggerSalePaymentId: payment.id,
-          observedAggregate: after.currentPaid,
-          settlementTarget: after.basePayable,
-          occurredAt: new Date(),
-        });
-      }
-    }
+    // PAY-12/DATA-030 CASE-ONLY HARDENING (doc 184): NENHUM case de conciliação é criado aqui.
+    // Um SalePayment numa venda ABERTA é RASCUNHO corrigível — `addSalePayment` e `removeSalePayment`
+    // são ambos gateados por `ensureEditable` (só ABERTA), então o operador ainda pode adicionar/remover
+    // livremente enquanto fecha a venda. A ocorrência financeira só vira FATO DURÁVEL na fronteira de
+    // COMPROMISSO (a venda deixar de ser ABERTA): MANUAL_RECEIPT_UNVERIFIED é detectado ao CONCLUIR
+    // (`concludeSaleCore`), quando o recibo manual é aceito como liquidação e o SalePayment congela.
+    // OVERPAYMENT é inalcançável ao vivo (o cap acima impede amount > remaining; `assertSaleSettledForCompletion`
+    // recusa concluir com pago > alvo) → permanece BACKFILL-only (rows históricas), sem detecção em runtime.
     return payment;
   });
 }
@@ -708,11 +691,19 @@ export async function removeSalePayment(paymentId: string) {
     if (!payment) throw new BusinessError("Pagamento não encontrado.");
     await ensureEditable(tx, payment.saleId);
 
-    // PAY-12/DATA-030 (schema61): remover o recibo é uma CORREÇÃO — o fato de dinheiro deixa de existir, então
-    // um case de conciliação ancorado NESTE SalePayment (MANUAL_RECEIPT_UNVERIFIED / OVERPAYMENT) fica sem objeto.
-    // Removê-lo na mesma TX libera o FK RESTRICT (a proteção RESTRICT existe para não apagar o histórico por CASCADE
-    // de Sale/User; aqui a própria origem do case está sendo desfeita deliberadamente pelo operador).
-    await tx.paymentReconciliationCase.deleteMany({ where: { anchorSalePaymentId: paymentId } });
+    // PAY-12/DATA-030 CASE-ONLY HARDENING (doc 184) — IMUTABILIDADE DE AUDITORIA (DATA-016):
+    // NÃO apagamos cases de conciliação para "liberar" a remoção do recibo. O caminho normal — remover um
+    // pagamento rascunho enquanto a venda está ABERTA — não gera case algum (detecção movida para a conclusão),
+    // então nada precisa ser apagado. Se, ainda assim, existir um case DURÁVEL ancorado neste SalePayment
+    // (ex.: venda concluída → case criado → reaberta; ou case de BACKFILL), o RESTRICT do FK é intencional:
+    // falhamos com erro de negócio explícito em vez de destruir o histórico financeiro.
+    const anchored = await tx.paymentReconciliationCase.count({ where: { anchorSalePaymentId: paymentId } });
+    if (anchored > 0) {
+      throw new BusinessError(
+        "Este pagamento tem uma pendência de conciliação financeira registrada e não pode ser removido. " +
+          "Trate a pendência em Financeiro › Conciliação antes de alterar o recibo.",
+      );
+    }
     await tx.salePayment.delete({ where: { id: paymentId } });
     await recomputeSaleTotals(tx, payment.saleId);
   });
@@ -862,6 +853,32 @@ export async function concludeSaleCore(
     });
   }
   await recomputeSaleTotals(tx, saleId);
+
+  // PAY-12/DATA-030 CASE-ONLY HARDENING (doc 184, §28) — FRONTEIRA DE COMPROMISSO.
+  // Ao concluir, os recibos locais (SalePayment) deixam de ser rascunho e viram liquidação aceita: o SalePayment
+  // congela (ensureEditable bloqueia add/remove fora de ABERTA). É AQUI, não em `addSalePayment`, que um recibo PIX
+  // manual sem prova externa vira o fato durável MANUAL_RECEIPT_UNVERIFIED (âncora = o próprio SalePayment). Idempotente
+  // (índice único FULL por âncora + createMany skipDuplicates) → reabrir/reconcluir não duplica. #37: se a Sale tem
+  // OnlinePayment RECEIVED/CONFIRMED, o PIX manual pode espelhar a cobrança online → ambíguo, NÃO afirmar não-verificado.
+  {
+    const { isManualUnverifiableMethod } = await import("@/domain/payment-reconciliation");
+    const { ensureManualUnverifiedCase } = await import("./payment-reconciliation.service");
+    const manualPix = await tx.salePayment.findMany({
+      where: { saleId, method: { in: [PaymentMethod.PIX] } },
+      select: { id: true, method: true, amount: true },
+    });
+    const eligible = manualPix.filter((p) => isManualUnverifiableMethod(p.method));
+    if (eligible.length > 0) {
+      const hasOnline = await tx.onlinePayment.count({ where: { saleId, status: { in: ["RECEIVED", "CONFIRMED"] } } });
+      if (hasOnline === 0) {
+        const now = new Date();
+        for (const p of eligible) {
+          await ensureManualUnverifiedCase(tx, { saleId, salePaymentId: p.id, observed: p.amount, occurredAt: now });
+        }
+      }
+    }
+  }
+
   const loyaltyResult = await applyEarnForSale(tx, saleId);
   const closed = await tx.sale.findUniqueOrThrow({ where: { id: saleId } });
 

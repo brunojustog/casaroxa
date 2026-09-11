@@ -17,7 +17,7 @@ vi.mock("@/server/services/whatsapp.service", () => ({ sendText: vi.fn().mockRes
 vi.mock("@/server/services/raffle.service", () => ({ confirmRaffleEntriesFromPayment: vi.fn(), releasePendingRaffleEntries: vi.fn() }));
 
 import { prisma } from "@/lib/prisma";
-import { cancelSaleCore, addSalePayment } from "@/server/services/sales.service";
+import { cancelSaleCore, addSalePayment, concludeSaleCore, removeSalePayment, reopenSale } from "@/server/services/sales.service";
 import { handlePaymentWebhook } from "@/server/services/payment.service";
 import {
   ensureManualUnverifiedCase,
@@ -119,22 +119,68 @@ describe("PAY-10 §26 — webhook RECEIVED em venda CANCELADA cria CANCELLED/ONL
   });
 });
 
-describe("DATA-030 §19/§28 — MANUAL_RECEIPT_UNVERIFIED + ambiguidade #37", () => {
-  it("PIX manual SEM online → MANUAL_RECEIPT_UNVERIFIED", async () => {
+describe("DATA-030 §28 (doc 184) — MANUAL_RECEIPT_UNVERIFIED na FRONTEIRA DE COMPROMISSO (conclusão)", () => {
+  it("PIX manual em venda ABERTA → NENHUM case (rascunho); só ao CONCLUIR → MANUAL_RECEIPT_UNVERIFIED", async () => {
     const s = await mkSale({ revenue: 30 });
-    await addSalePayment(s.id, { method: "PIX", amount: 30 } as never);
+    const sp = await addSalePayment(s.id, { method: "PIX", amount: 30 } as never) as { id: string };
+    // ABERTA = rascunho corrigível → nenhum fato durável ainda
+    expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(0);
+    await prisma.$transaction((tx) => concludeSaleCore(tx, s.id, { byUserId: userId }));
+    // fronteira de compromisso: recibo aceito como liquidação → case durável ancorado no SalePayment
     expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(1);
+    expect((await cases(s.id))[0].anchorSalePaymentId).toBe(sp.id);
   });
-  it("#37-like: PIX manual COM OnlinePayment RECEIVED → NÃO cria MANUAL (ambiguidade)", async () => {
+  it("#37-like: PIX manual COM OnlinePayment RECEIVED, concluída → NÃO cria MANUAL (ambiguidade)", async () => {
     const s = await mkSale({ revenue: 98.50 });
     await mkOnlinePayment(s.id, "RECEIVED", 98.50);
     await addSalePayment(s.id, { method: "PIX", amount: 98.50 } as never);
+    await prisma.$transaction((tx) => concludeSaleCore(tx, s.id, { byUserId: userId }));
     expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(0);
   });
-  it("cartão manual → NÃO cria MANUAL (só PIX é não-verificável)", async () => {
+  it("cartão manual, concluída → NÃO cria MANUAL (só PIX é não-verificável)", async () => {
     const s = await mkSale({ revenue: 20 });
     await addSalePayment(s.id, { method: "CARTAO_CREDITO", amount: 20 } as never);
+    await prisma.$transaction((tx) => concludeSaleCore(tx, s.id, { byUserId: userId }));
     expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(0);
+  });
+  it("idempotente: concluir → reabrir → reconcluir NÃO duplica o MANUAL (1 case)", async () => {
+    const s = await mkSale({ revenue: 25 });
+    await addSalePayment(s.id, { method: "PIX", amount: 25 } as never);
+    await prisma.$transaction((tx) => concludeSaleCore(tx, s.id, { byUserId: userId }));
+    await reopenSale(s.id);
+    await prisma.$transaction((tx) => concludeSaleCore(tx, s.id, { byUserId: userId }));
+    expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(1);
+  });
+});
+
+describe("DATA-016/DATA-030 (doc 184) — IMUTABILIDADE: removeSalePayment não apaga case durável", () => {
+  it("remover pagamento rascunho (ABERTA, sem case) → some sem erro, 0 cases", async () => {
+    const s = await mkSale({ revenue: 30 });
+    const sp = await addSalePayment(s.id, { method: "PIX", amount: 30 } as never) as { id: string };
+    expect(await caseCount(s.id)).toBe(0);
+    await removeSalePayment(sp.id); // correção normal de rascunho — nada a apagar
+    expect(await prisma.salePayment.count({ where: { id: sp.id } })).toBe(0);
+    expect(await caseCount(s.id)).toBe(0);
+  });
+  it("case durável ancorado → reabrir → remover FALHA com erro de negócio; case preservado", async () => {
+    const s = await mkSale({ revenue: 40 });
+    const sp = await addSalePayment(s.id, { method: "PIX", amount: 40 } as never) as { id: string };
+    await prisma.$transaction((tx) => concludeSaleCore(tx, s.id, { byUserId: userId })); // cria MANUAL ancorado
+    expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(1);
+    await reopenSale(s.id); // volta a ABERTA (ensureEditable passaria)
+    await expect(removeSalePayment(sp.id)).rejects.toThrow(/conciliação/i);
+    // audit imutável: o SalePayment e o case continuam lá (nada destruído)
+    expect(await prisma.salePayment.count({ where: { id: sp.id } })).toBe(1);
+    expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(1);
+  });
+  it("FK RESTRICT no nível do banco: delete cru de SalePayment com case ancorado é rejeitado", async () => {
+    const s = await mkSale({ revenue: 40 });
+    const sp = await addSalePayment(s.id, { method: "PIX", amount: 40 } as never) as { id: string };
+    await prisma.$transaction((tx) => concludeSaleCore(tx, s.id, { byUserId: userId }));
+    expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(1);
+    // RESTRICT: o banco proíbe apagar a origem enquanto o case existe (DATA-016)
+    await expect(prisma.salePayment.delete({ where: { id: sp.id } })).rejects.toThrow();
+    expect(await prisma.salePayment.count({ where: { id: sp.id } })).toBe(1);
   });
 });
 
@@ -145,11 +191,12 @@ describe("§9/§24 — idempotência de ocorrência + multi-condição + concorr
     for (let i = 0; i < 10; i++) await ensureManualUnverifiedCase(prisma, { saleId: s.id, salePaymentId: sp.id, observed: 30, occurredAt: new Date() });
     expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(1);
   });
-  it("multi-condição: MANUAL + OVERPAYMENT no mesmo SalePayment → 2 cases distintos (v1, sem reasons[])", async () => {
+  it("multi-condição: MANUAL (conclusão) + OVERPAYMENT (backfill-only) no mesmo SalePayment → 2 cases distintos (v1, sem reasons[])", async () => {
     const s = await mkSale({ revenue: 100 });
     const sp = await addSalePayment(s.id, { method: "PIX", amount: 100 } as never) as { id: string };
-    // força overpayment (o cap impede ao vivo; simulamos a detecção diretamente com agregado > alvo)
-    await ensureOverpaymentCase(prisma, { saleId: s.id, triggerSalePaymentId: sp.id, observedAggregate: "100.01", settlementTarget: "100.00", occurredAt: new Date() });
+    await prisma.$transaction((tx) => concludeSaleCore(tx, s.id, { byUserId: userId })); // MANUAL na fronteira de compromisso
+    // OVERPAYMENT é inalcançável ao vivo (cap DATA-034 + assert de conclusão) → só via backfill; simulamos a detecção direta
+    await ensureOverpaymentCase(prisma, { saleId: s.id, triggerSalePaymentId: sp.id, observedAggregate: "100.01", settlementTarget: "100.00", occurredAt: new Date(), origin: "BACKFILL" });
     expect(await caseCount(s.id, "MANUAL_RECEIPT_UNVERIFIED")).toBe(1);
     expect(await caseCount(s.id, "OVERPAYMENT")).toBe(1);
     expect(await caseCount(s.id)).toBe(2);
