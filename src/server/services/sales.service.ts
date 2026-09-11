@@ -420,18 +420,26 @@ export async function lockSaleForUpdate(tx: Tx, saleId: string): Promise<void> {
  */
 export async function readCurrentPayableLocked(tx: Tx, saleId: string): Promise<{ status: SaleStatus; currentPayable: Decimal }> {
   await lockSaleForUpdate(tx, saleId);
-  const [sale, items] = await Promise.all([
+  const [sale, items, payments] = await Promise.all([
     tx.sale.findUnique({ where: { id: saleId }, select: { status: true, couponDiscount: true } }),
     tx.saleItem.findMany({ where: { saleId }, select: { totalPrice: true } }),
+    tx.salePayment.findMany({ where: { saleId }, select: { amount: true } }),
   ]);
   if (!sale) throw new BusinessError("Venda não encontrada.");
   const revenue = sumDecimal(items.map((i) => i.totalPrice));
-  let currentPayable: Decimal;
+  let basePayable: Decimal;
   try {
-    currentPayable = computeBasePayable({ totalRevenue: revenue, couponDiscount: sale.couponDiscount });
+    basePayable = computeBasePayable({ totalRevenue: revenue, couponDiscount: sale.couponDiscount });
   } catch {
-    currentPayable = revenue.minus(toDecimal(sale.couponDiscount));
+    basePayable = revenue.minus(toDecimal(sale.couponDiscount));
   }
+  // PAY-13-REMAINING (doc 193): `currentPayable` = valor AINDA DEVIDO agora = basePayable − Σ SalePayment.amount já
+  // persistidos (mesma semântica de remaining de `readPayableState`/DATA-034, agora canônica também no fluxo online).
+  // Governa a ACEITAÇÃO do provedor ANTES do recibo (webhook/PAY-13), o valor de uma nova cobrança (initiate) e o alvo
+  // do UPDATE_VALUE (PAY-13b1). Impede que um recibo do provedor valide um double contra o valor cheio (integridade)
+  // e permite settlement do remanescente. Pode ficar ≤ 0 (já quitado) → callers negam/failam-closed.
+  const paid = sumDecimal(payments.map((p) => p.amount));
+  const currentPayable = basePayable.minus(paid);
   return { status: sale.status, currentPayable };
 }
 

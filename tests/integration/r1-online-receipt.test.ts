@@ -92,17 +92,45 @@ describe("R1 §19 — pagamento online normal cria SalePayment PROVIDER", () => 
   });
 });
 
-describe("R1 §18/§20 — split-online NÃO suportado hoje (PAY-13 compara value × basePayable cheio)", () => {
-  it("manual 40 + provider 60 (remanescente) → PAY-13 mismatch (60≠100), 0 provider SP, Sale ABERTA", async () => {
-    // Verificado no código (readCurrentPayableLocked = basePayable, NÃO remanescente): o online precisa cobrir o
-    // valor CHEIO. Split (parcial manual + online do resto) NÃO conclui hoje — R1 não altera o PAY-13 (doc 192).
+// PAY-13-REMAINING (doc 193): a antiga suíte "R1 §18/§20 split-online NÃO suportado hoje" foi REMOVIDA —
+// aquela asserção codificava o bug (readCurrentPayableLocked = basePayable cheio). O split do remanescente
+// agora é aceito e coberto por "PAY-13-REMAINING §19" abaixo.
+
+describe("PAY-13-REMAINING §20 — double-receipt NÃO aceito como settlement normal (integridade)", () => {
+  it("manual 100 + provider 100 (target 100) → provider 0, sem conclusão pelo recibo, totalPaid NÃO vira 200", async () => {
+    const s = await mkSale(100);
+    await addSalePayment(s.id, { method: "DINHEIRO", amount: 100 } as never);
+    // manual já quitou → a Sale continua ABERTA (addSalePayment não conclui); remaining = 0
+    const op = await mkOnlinePayment(s.id, 100);
+    await webhookReceived(op.asaasPaymentId, 100);
+    expect(await providerSPs(s.id)).toBe(0);
+    const sale = await prisma.sale.findUniqueOrThrow({ where: { id: s.id }, select: { totalPaid: true } });
+    expect(Number(sale.totalPaid)).toBe(100); // NÃO 200
+    expect(await prisma.paymentReconciliationCase.count({ where: { subjectSaleId: s.id, type: "PROVIDER_AMOUNT_MISMATCH" } })).toBe(1);
+  });
+});
+
+describe("PAY-13-REMAINING §19 — split remainder aceito contra o remanescente", () => {
+  it("manual 40 + provider 60 (target 100) → provider SP 60, totalPaid 100, CONCLUIDA", async () => {
     const s = await mkSale(100);
     await addSalePayment(s.id, { method: "DINHEIRO", amount: 40 } as never);
     const op = await mkOnlinePayment(s.id, 60);
     await webhookReceived(op.asaasPaymentId, 60);
+    expect(await saleStatus(s.id)).toBe("CONCLUIDA");
+    expect(await providerSPs(s.id)).toBe(1);
+    const sale = await prisma.sale.findUniqueOrThrow({ where: { id: s.id }, select: { totalPaid: true } });
+    expect(Number(sale.totalPaid)).toBe(100);
+  });
+});
+
+describe("PAY-13-REMAINING §9 — stale full charge após manual parcial → fail-closed", () => {
+  it("manual 40 + provider recebe 100 (remaining 60) → mismatch, 0 provider SP, ABERTA", async () => {
+    const s = await mkSale(100);
+    await addSalePayment(s.id, { method: "DINHEIRO", amount: 40 } as never);
+    const op = await mkOnlinePayment(s.id, 100);
+    await webhookReceived(op.asaasPaymentId, 100);
     expect(await saleStatus(s.id)).toBe("ABERTA");
     expect(await providerSPs(s.id)).toBe(0);
-    expect(await prisma.paymentReconciliationCase.count({ where: { subjectSaleId: s.id, type: "PROVIDER_AMOUNT_MISMATCH" } })).toBe(1);
   });
 });
 

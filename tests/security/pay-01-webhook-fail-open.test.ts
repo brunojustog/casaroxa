@@ -144,6 +144,10 @@ async function makePayableSale() {
 }
 
 async function clearFixtures() {
+  // R1 (schema62): SalePayment PROVIDER referencia OnlinePayment (FK RESTRICT) → apagar SalePayment ANTES do OnlinePayment.
+  await prisma.salePayment.deleteMany({
+    where: { sale: { customerName: `${PREFIX}fulano` } },
+  }).catch(() => {});
   await prisma.onlinePayment.deleteMany({
     where: { asaasPaymentId: { startsWith: PREFIX } },
   });

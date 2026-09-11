@@ -192,16 +192,22 @@ describe("DATA-033 §11 — provider (webhook Asaas): fronteira INALTERADA neste
     // R1 (schema62): sucesso online cria 1 SalePayment PROVIDER; o 2º webhook (DATA-006) NÃO soma (idempotente).
     expect((await payments(s.id)).length).toBe(1); expect(D((await totals(s.id)).totalPaid)).toBe("9.9");
   });
-  it("manual após webhook → negado (CONCLUIDA); manual antes do webhook (ABERTA, dentro do cap) aceito e depois o webhook conclui (dupla representação possível — DATA-030)", async () => {
+  it("manual 9.90 antes do webhook (quita o remanescente) → recibo do provedor NÃO é aceito como settlement normal: 0 provider SP, totalPaid fica 9.90, 1 PROVIDER_AMOUNT_MISMATCH (expected = remaining 0), Sale ABERTA (PAY-13-REMAINING, doc 193)", async () => {
     const s = await mkSale([{ unitPrice: "9.90" }], { source: "SITE", customerId });
     const asaasPaymentId = `${PFX}pay-${s.id}`;
-    await prisma.onlinePayment.create({ data: { saleId: s.id, customerId, asaasPaymentId, asaasCustomerId: `${PFX}acust`, billingType: "PIX", value: "9.90", status: "PENDING", dueDate: new Date(Date.now() + 86400e3) } });
+    await prisma.onlinePayment.create({ data: { saleId: s.id, customerId, asaasCustomerId: `${PFX}acust`, asaasPaymentId, billingType: "PIX", value: "9.90", status: "PENDING", dueDate: new Date(Date.now() + 86400e3) } });
     await addSalePayment(s.id, { method: "PIX", amount: 9.9 } as never);
     await handlePaymentWebhook({ event: "PAYMENT_RECEIVED", payment: { id: asaasPaymentId, status: "RECEIVED", value: 9.9 } });
     const t = await totals(s.id);
-    // R1 (schema62): manual 9.90 (MANUAL) + recibo do provedor 9.90 (PROVIDER) = dupla representação MATERIALIZADA
-    // (totalPaid 19.80 — overpayment visível p/ conciliação; antes o online era invisível e totalPaid ficava 9.90).
-    expect(t.status).toBe("CONCLUIDA"); expect(D(t.totalPaid)).toBe("19.8");
+    // PAY-13-REMAINING (doc 193): o manual 9.90 já zerou o remanescente. O recibo do provedor de 9.90 seria um DOUBLE
+    // contra o valor cheio (bug antigo: readCurrentPayableLocked = basePayable → aceitava, totalPaid virava 19.80).
+    // Corrigido: PAY-13 valida contra o remaining (0) → 9.90 > 0 → mismatch → nenhum SalePayment PROVIDER, totalPaid 9.90.
+    expect(t.status).toBe("ABERTA"); expect(D(t.totalPaid)).toBe("9.9");
+    expect(await prisma.salePayment.count({ where: { saleId: s.id, source: "PROVIDER" } })).toBe(0);
+    const mismatch = await prisma.paymentReconciliationCase.findFirst({ where: { subjectSaleId: s.id, type: "PROVIDER_AMOUNT_MISMATCH" }, select: { expectedAmountAtDetection: true } });
+    expect(mismatch).not.toBeNull();
+    expect(D(mismatch!.expectedAmountAtDetection)).toBe("0"); // §17: expected = preReceiptCurrentPayable (remaining)
+    // remaining = 0 → novo pagamento manual estoura o cap.
     await expect(addSalePayment(s.id, { method: "PIX", amount: 1 } as never)).rejects.toThrow(/não pode ser editada|quitada|maior que o saldo/);
   });
 });

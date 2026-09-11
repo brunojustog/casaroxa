@@ -285,6 +285,7 @@ async function initiateSalePayment(input: {
       status: true,
       totalRevenue: true,
       couponDiscount: true,
+      totalPaid: true,
       customerId: true,
       salesEventId: true,
       onlinePayment: {
@@ -314,8 +315,13 @@ async function initiateSalePayment(input: {
   if (sale.status === SaleStatus.CANCELADA) {
     throw new BusinessError("Pedido cancelado — não pode pagar.");
   }
-  // DATA-034 (doc 145) / PAY-13 (doc 149): `currentPayable` = basePayable canônico (Σ itens − cupom) da venda AGORA.
-  const currentPayable = computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount });
+  // DATA-034 (doc 145) / PAY-13 (doc 149) / PAY-13-REMAINING (doc 193): `currentPayable` = valor AINDA DEVIDO agora =
+  // basePayable canônico (Σ itens − cupom) − Σ SalePayment.amount já recebidos (totalPaid). Uma nova cobrança nunca
+  // pode ser aberta pelo valor cheio quando já houve recebimento parcial (senão o provedor liquidaria um double contra
+  // o valor total). Mesma semântica de `readCurrentPayableLocked` (fonte canônica sob lock no fluxo transacional).
+  const currentPayable = computeBasePayable({ totalRevenue: sale.totalRevenue, couponDiscount: sale.couponDiscount }).minus(
+    toDecimal(sale.totalPaid ?? 0),
+  );
   if (sale.onlinePayment && sale.onlinePayment.initiationState === "ACTIVE") {
     const { operations: openOps, ...pBase } = sale.onlinePayment;
     let p = pBase;

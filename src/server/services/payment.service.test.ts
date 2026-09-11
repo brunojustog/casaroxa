@@ -14,7 +14,9 @@ const { prismaMock, asaasMock } = vi.hoisted(() => {
       updateMany: vi.fn(),
     },
     // schema58 (PAY-13a): TX1 lê itens sob lock (readCurrentPayableLocked → $queryRaw FOR UPDATE + saleItem.findMany)
+    // PAY-13-REMAINING (doc 193): readCurrentPayableLocked também lê os SalePayment já persistidos (remaining).
     saleItem: { findMany: vi.fn() },
+    salePayment: { findMany: vi.fn() },
     settings: { findUnique: vi.fn() },
     $transaction: vi.fn(),
     $queryRaw: vi.fn(),
@@ -66,6 +68,8 @@ import { BusinessError } from "@/server/auth-helpers";
 beforeEach(() => {
   vi.clearAllMocks();
   asaasMock.isAsaasConfigured.mockReturnValue(true);
+  // PAY-13-REMAINING (doc 193): sem SalePayment pré-existente por padrão → remaining == basePayable.
+  prismaMock.salePayment.findMany.mockResolvedValue([]);
 });
 
 describe("initiateOnlinePayment — Sale", () => {
