@@ -14,7 +14,7 @@
  *   - Sorteio (manual no admin): escolhe entre RaffleEntries confirmadas.
  *     Animação cliente-side; servidor já sabe o vencedor.
  */
-import { Prisma, RaffleStatus } from "@prisma/client";
+import { Prisma, RaffleStatus, RaffleCampaignStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { BusinessError } from "@/server/auth-helpers";
 import { sendText } from "./whatsapp.service";
@@ -22,6 +22,7 @@ import { drawWinningNumber, RaffleDrawError } from "@/domain/raffle-draw";
 import type {
   RaffleFormData,
   RaffleListFilters,
+  RaffleCampaignFormData,
 } from "@/schemas/raffle.schema";
 
 // ---------- Listagem / leitura ----------
@@ -269,11 +270,17 @@ export async function createRaffle(input: RaffleFormData) {
       totalNumbers: input.totalNumbers,
       maxTicketsPerCustomer: input.maxTicketsPerCustomer,
       appOnly: input.appOnly,
+      campaignId: input.campaignId,
+      drawMethod: input.drawMethod,
+      drawDigits: input.drawDigits,
+      acceptsCard: input.acceptsCard,
       status: input.status,
       prizes: {
         create: input.prizes.map((p) => ({
           position: p.position,
           description: p.description,
+          productId: p.productId,
+          imageUrl: p.imageUrl,
         })),
       },
     },
@@ -332,11 +339,17 @@ export async function updateRaffle(id: string, input: RaffleFormData) {
         totalNumbers: input.totalNumbers,
         maxTicketsPerCustomer: input.maxTicketsPerCustomer,
         appOnly: input.appOnly,
+        campaignId: input.campaignId,
+        drawMethod: input.drawMethod,
+        drawDigits: input.drawDigits,
+        acceptsCard: input.acceptsCard,
         status: input.status,
         prizes: {
           create: input.prizes.map((p) => ({
             position: p.position,
             description: p.description,
+            productId: p.productId,
+            imageUrl: p.imageUrl,
           })),
         },
       },
@@ -1067,4 +1080,121 @@ export async function drawNextPrizeAuditable(
   }).catch((e) => console.error("[drawNextPrizeAuditable] whatsapp:", e));
 
   return result;
+}
+
+// ---------- Campanhas (RIFA PAGA / feat/rifa-paga) ----------
+
+export async function listRaffleCampaigns() {
+  return prisma.raffleCampaign.findMany({
+    orderBy: { closesAt: "desc" },
+    include: { _count: { select: { raffles: true } } },
+  });
+}
+
+export async function getRaffleCampaign(id: string) {
+  return prisma.raffleCampaign.findUnique({
+    where: { id },
+    include: {
+      raffles: {
+        orderBy: { closesAt: "asc" },
+        include: {
+          _count: { select: { entries: { where: { confirmed: true } }, prizes: true } },
+        },
+      },
+    },
+  });
+}
+
+/** Página pública da campanha: só rifas expostas (OPEN/CLOSED/DRAWN). */
+export async function getRaffleCampaignBySlugPublic(slug: string) {
+  return prisma.raffleCampaign.findUnique({
+    where: { slug },
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      description: true,
+      imageUrl: true,
+      opensAt: true,
+      closesAt: true,
+      status: true,
+      raffles: {
+        where: { status: { in: [RaffleStatus.OPEN, RaffleStatus.CLOSED, RaffleStatus.DRAWN] } },
+        orderBy: { closesAt: "asc" },
+        select: {
+          id: true,
+          name: true,
+          imageUrl: true,
+          status: true,
+          closesAt: true,
+          drawAt: true,
+          ticketPriceCents: true,
+          totalNumbers: true,
+          _count: { select: { entries: { where: { confirmed: true } } } },
+          prizes: {
+            orderBy: { position: "asc" },
+            select: { position: true, description: true, imageUrl: true },
+          },
+        },
+      },
+    },
+  });
+}
+
+function isSlugConflict(e: unknown): boolean {
+  return e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
+}
+
+export async function createRaffleCampaign(input: RaffleCampaignFormData) {
+  try {
+    return await prisma.raffleCampaign.create({
+      data: {
+        name: input.name,
+        slug: input.slug,
+        description: input.description,
+        imageUrl: input.imageUrl,
+        opensAt: input.opensAt,
+        closesAt: input.closesAt,
+        status: input.status,
+      },
+    });
+  } catch (e) {
+    if (isSlugConflict(e)) throw new BusinessError("Já existe uma campanha com esse link (slug). Escolha outro.");
+    throw e;
+  }
+}
+
+export async function updateRaffleCampaign(id: string, input: RaffleCampaignFormData) {
+  const cur = await prisma.raffleCampaign.findUnique({ where: { id }, select: { id: true } });
+  if (!cur) throw new BusinessError("Campanha não encontrada.");
+  try {
+    return await prisma.raffleCampaign.update({
+      where: { id },
+      data: {
+        name: input.name,
+        slug: input.slug,
+        description: input.description,
+        imageUrl: input.imageUrl,
+        opensAt: input.opensAt,
+        closesAt: input.closesAt,
+        status: input.status,
+      },
+    });
+  } catch (e) {
+    if (isSlugConflict(e)) throw new BusinessError("Já existe uma campanha com esse link (slug). Escolha outro.");
+    throw e;
+  }
+}
+
+export async function setRaffleCampaignStatus(id: string, status: RaffleCampaignStatus) {
+  const cur = await prisma.raffleCampaign.findUnique({ where: { id }, select: { id: true } });
+  if (!cur) throw new BusinessError("Campanha não encontrada.");
+  return prisma.raffleCampaign.update({ where: { id }, data: { status } });
+}
+
+/** Excluir campanha: as rifas vinculadas ficam AVULSAS (FK SET NULL), não são apagadas. */
+export async function deleteRaffleCampaign(id: string) {
+  const cur = await prisma.raffleCampaign.findUnique({ where: { id }, select: { id: true } });
+  if (!cur) throw new BusinessError("Campanha não encontrada.");
+  await prisma.raffleCampaign.delete({ where: { id } });
 }

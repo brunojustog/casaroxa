@@ -33,7 +33,7 @@ export type RaffleFormDefaults = Partial<{
   totalNumbers: number;
   maxTicketsPerCustomer: number | null;
   appOnly: boolean;
-  prizes: Array<{ position: number; description: string }>;
+  prizes: Array<{ position: number; description: string; productId?: string | null; imageUrl?: string | null }>;
   status: RaffleStatus;
 }>;
 
@@ -72,7 +72,7 @@ export function RaffleForm({
         defaultValues?.maxTicketsPerCustomer ??
         // Default sensato: rifa grátis com limite=1, paga sem limite.
         ((defaultValues?.ticketPriceCents ?? 0) === 0 ? 1 : null),
-      prizes: defaultValues?.prizes ?? [{ position: 1, description: "" }],
+      prizes: defaultValues?.prizes ?? [{ position: 1, description: "", productId: null, imageUrl: null }],
       appOnly: defaultValues?.appOnly ?? false,
       status: defaultValues?.status ?? "DRAFT",
     } as unknown as RaffleFormData,
@@ -87,7 +87,7 @@ export function RaffleForm({
     const nextPos =
       Math.max(0, ...prizesArray.fields.map((_, i) => form.getValues(`prizes.${i}.position`) ?? 0)) +
       1;
-    prizesArray.append({ position: nextPos, description: "" });
+    prizesArray.append({ position: nextPos, description: "", productId: null, imageUrl: null });
   }
 
   const errors = form.formState.errors;

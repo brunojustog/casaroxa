@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { RaffleStatus } from "@prisma/client";
+import { RaffleStatus, RaffleDrawMethod, RaffleCampaignStatus } from "@prisma/client";
+
+const optionalId = () =>
+  z.string().trim().nullish().transform((v) => (v && v.length > 0 ? v : null));
 
 const optionalString = (max = 500) =>
   z
@@ -32,6 +35,10 @@ const optionalDate = () =>
 export const rafflePrizeSchema = z.object({
   position: z.number().int().min(1).max(99),
   description: z.string().trim().min(1, "Descrição é obrigatória").max(500),
+  /// RIFA PAGA: produto do catálogo que é o prêmio (foto/identidade). null = só textual.
+  productId: optionalId(),
+  /// Foto override do prêmio. null = usa a imageUrl do produto vinculado.
+  imageUrl: optionalString(500),
 });
 
 export type RafflePrizeInput = z.infer<typeof rafflePrizeSchema>;
@@ -68,6 +75,14 @@ export const raffleFormSchema = z
       .default(null),
     /// Exclusivo do app: só participa quem tem o PWA com push ativo.
     appOnly: z.boolean().default(false),
+    /// RIFA PAGA: campanha de data que agrupa esta rifa (null = avulsa).
+    campaignId: optionalId(),
+    /// Método de sorteio. MANUAL (legado) ou LOTERIA_FEDERAL (auditável).
+    drawMethod: z.nativeEnum(RaffleDrawMethod).default("MANUAL"),
+    /// Dígitos finais do 1º prêmio da Federal usados na apuração (100 números → 2).
+    drawDigits: z.number().int().min(1).max(6).default(2),
+    /// Aceita cartão além do PIX nesta rifa (PIX sempre aceito).
+    acceptsCard: z.boolean().default(false),
     status: z.nativeEnum(RaffleStatus).default("DRAFT"),
   })
   .superRefine((v, ctx) => {
@@ -123,6 +138,14 @@ export const raffleFormSchema = z
         message: "Data do sorteio precisa ser depois do encerramento",
       });
     }
+    // Sorteio pela Loteria Federal: os dígitos precisam cobrir o pool (10^dígitos ≥ totalNumbers).
+    if (v.drawMethod === "LOTERIA_FEDERAL" && 10 ** v.drawDigits < v.totalNumbers) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["drawDigits"],
+        message: `Com ${v.drawDigits} dígito(s) cobre só ${10 ** v.drawDigits} números. Aumente os dígitos para cobrir ${v.totalNumbers}.`,
+      });
+    }
   });
 
 export type RaffleFormInput = z.input<typeof raffleFormSchema>;
@@ -135,3 +158,31 @@ export const raffleListFiltersSchema = z.object({
     .default("all"),
 });
 export type RaffleListFilters = z.infer<typeof raffleListFiltersSchema>;
+
+/// RIFA PAGA (feat/rifa-paga) — campanha de data que agrupa rifas.
+export const raffleCampaignFormSchema = z
+  .object({
+    name: z.string().trim().min(1, "Nome é obrigatório").max(120),
+    slug: z
+      .string()
+      .trim()
+      .min(1, "Slug é obrigatório")
+      .max(80)
+      .regex(/^[a-z0-9-]+$/, "Use só minúsculas, números e hífen (ex.: natal-2026)"),
+    description: optionalString(500),
+    imageUrl: optionalString(500),
+    opensAt: requiredDate(),
+    closesAt: requiredDate(),
+    status: z.nativeEnum(RaffleCampaignStatus).default("DRAFT"),
+  })
+  .superRefine((v, ctx) => {
+    if (v.opensAt >= v.closesAt) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["closesAt"],
+        message: "Encerramento precisa ser depois da abertura",
+      });
+    }
+  });
+export type RaffleCampaignFormInput = z.input<typeof raffleCampaignFormSchema>;
+export type RaffleCampaignFormData = z.output<typeof raffleCampaignFormSchema>;
