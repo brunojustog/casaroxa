@@ -66,13 +66,21 @@ export default async function SorteiosPage({
         title="Sorteios"
         description="Crie campanhas com prêmio descritivo, cliente identificado pelo WhatsApp entra com 1 clique, você sorteia na data."
         actions={
-          <Link
-            href="/sorteios/novo"
-            className="inline-flex h-10 items-center gap-1.5 rounded-md bg-roxa-700 px-4 text-sm font-medium text-white hover:bg-roxa-800"
-          >
-            <Plus className="h-4 w-4" />
-            Novo sorteio
-          </Link>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/sorteios/campanhas"
+              className="inline-flex h-10 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Campanhas
+            </Link>
+            <Link
+              href="/sorteios/novo"
+              className="inline-flex h-10 items-center gap-1.5 rounded-md bg-roxa-700 px-4 text-sm font-medium text-white hover:bg-roxa-800"
+            >
+              <Plus className="h-4 w-4" />
+              Novo sorteio
+            </Link>
+          </div>
         }
       />
 
