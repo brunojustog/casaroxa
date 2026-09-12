@@ -559,6 +559,59 @@ export async function reserveRaffleNumbersForPurchase(
 }
 
 /**
+ * Award de indicação (compartilhado por rifa GRATUITA e PAGA): dá 1 número-bônus ao indicador.
+ * Idempotente por par (raffleId, referredCustomerId); ignora auto-indicação e indicador inativo;
+ * respeita o pool fechado (sem número livre → registra o par sem bônus, bloqueando refarm).
+ * DEVE rodar dentro de uma transação (recebe o tx).
+ */
+async function awardReferralBonus(
+  tx: Prisma.TransactionClient,
+  raffleId: string,
+  referrerCustomerId: string,
+  referredCustomerId: string,
+): Promise<{ referrerName: string; referrerPhone: string; number: number } | undefined> {
+  if (referrerCustomerId === referredCustomerId) return undefined;
+  const existing = await tx.raffleReferral.findUnique({
+    where: { raffleId_referredCustomerId: { raffleId, referredCustomerId } },
+  });
+  if (existing) return undefined;
+  const referrer = await tx.customer.findUnique({
+    where: { id: referrerCustomerId },
+    select: { id: true, name: true, phone: true, active: true },
+  });
+  if (!referrer || !referrer.active) return undefined;
+
+  const raffleFull = await tx.raffle.findUnique({
+    where: { id: raffleId },
+    select: { totalNumbers: true },
+  });
+  const takenNumbers = await tx.raffleEntry.findMany({ where: { raffleId }, select: { number: true } });
+  const taken = new Set(takenNumbers.map((t) => t.number));
+  let bonusNumber: number | null = null;
+  for (let n = 1; n <= (raffleFull?.totalNumbers ?? 0); n++) {
+    if (!taken.has(n)) {
+      bonusNumber = n;
+      break;
+    }
+  }
+
+  let bonusEntryId: string | null = null;
+  let awarded: { referrerName: string; referrerPhone: string; number: number } | undefined;
+  if (bonusNumber !== null) {
+    const bonusEntry = await tx.raffleEntry.create({
+      data: { raffleId, customerId: referrerCustomerId, number: bonusNumber, confirmed: true },
+    });
+    bonusEntryId = bonusEntry.id;
+    awarded = { referrerName: referrer.name, referrerPhone: referrer.phone, number: bonusNumber };
+  }
+  // Registra o par (com ou sem bônus) — se pool esgotou, awardedEntryId=null mas bloqueia refarm.
+  await tx.raffleReferral.create({
+    data: { raffleId, referrerCustomerId, referredCustomerId, awardedEntryId: bonusEntryId },
+  });
+  return awarded;
+}
+
+/**
  * Inscrição gratuita: cria N entries confirmadas direto (rifa gratuita).
  *
  * Quando `referrerCustomerId` é passado E é diferente do próprio cliente,
@@ -604,76 +657,10 @@ export async function enterRaffleFree(
       ),
     );
 
-    // Bônus de indicação (se aplicável)
-    let referralAwarded:
-      | { referrerName: string; referrerPhone: string; number: number }
-      | undefined;
-    if (referrerCustomerId && referrerCustomerId !== customerId) {
-      // Já existe referral pra esse par nesta rifa? Idempotente
-      const existing = await tx.raffleReferral.findUnique({
-        where: {
-          raffleId_referredCustomerId: {
-            raffleId,
-            referredCustomerId: customerId,
-          },
-        },
-      });
-      if (!existing) {
-        const referrer = await tx.customer.findUnique({
-          where: { id: referrerCustomerId },
-          select: { id: true, name: true, phone: true, active: true },
-        });
-        if (referrer && referrer.active) {
-          // Procura próximo número livre no pool
-          const raffleFull = await tx.raffle.findUnique({
-            where: { id: raffleId },
-            select: { totalNumbers: true },
-          });
-          const takenNumbers = await tx.raffleEntry.findMany({
-            where: { raffleId },
-            select: { number: true },
-          });
-          const taken = new Set(takenNumbers.map((t) => t.number));
-          let bonusNumber: number | null = null;
-          for (let n = 1; n <= (raffleFull?.totalNumbers ?? 0); n++) {
-            if (!taken.has(n)) {
-              bonusNumber = n;
-              break;
-            }
-          }
-
-          let bonusEntryId: string | null = null;
-          if (bonusNumber !== null) {
-            const bonusEntry = await tx.raffleEntry.create({
-              data: {
-                raffleId,
-                customerId: referrerCustomerId,
-                number: bonusNumber,
-                confirmed: true,
-              },
-            });
-            bonusEntryId = bonusEntry.id;
-            referralAwarded = {
-              referrerName: referrer.name,
-              referrerPhone: referrer.phone,
-              number: bonusNumber,
-            };
-          }
-
-          // Cria o registro do referral (com ou sem awardedEntryId — se
-          // pool esgotou, awardedEntryId fica null, mas o par fica
-          // bloqueado pra não tentar de novo).
-          await tx.raffleReferral.create({
-            data: {
-              raffleId,
-              referrerCustomerId,
-              referredCustomerId: customerId,
-              awardedEntryId: bonusEntryId,
-            },
-          });
-        }
-      }
-    }
+    // Bônus de indicação (se aplicável) — regra compartilhada com a rifa paga.
+    const referralAwarded = referrerCustomerId
+      ? await awardReferralBonus(tx, raffleId, referrerCustomerId, customerId)
+      : undefined;
 
     return {
       entries: created.map((e) => ({ id: e.id, number: e.number })),
@@ -713,9 +700,17 @@ export async function confirmRaffleEntriesFromPayment(paymentId: string) {
   const pending = payment.raffleEntries.filter((e) => !e.confirmed);
   if (pending.length === 0) return;
 
-  await prisma.raffleEntry.updateMany({
-    where: { onlinePaymentId: payment.id, confirmed: false },
-    data: { confirmed: true },
+  // Confirma os números E, se houve indicação (rifa paga), dá o bônus ao indicador —
+  // tudo na MESMA transação. Bônus só agora, quando o pagamento confirmou (regra do Bruno).
+  const referral = await prisma.$transaction(async (tx) => {
+    await tx.raffleEntry.updateMany({
+      where: { onlinePaymentId: payment.id, confirmed: false },
+      data: { confirmed: true },
+    });
+    if (payment.raffleReferrerCustomerId && payment.raffleId) {
+      return awardReferralBonus(tx, payment.raffleId, payment.raffleReferrerCustomerId, payment.customerId);
+    }
+    return undefined;
   });
 
   const first = pending[0];
@@ -738,6 +733,17 @@ export async function confirmRaffleEntriesFromPayment(paymentId: string) {
   }).catch((e) =>
     console.error("[confirmRaffleEntriesFromPayment] whatsapp:", e),
   );
+
+  // Avisa o indicador do número-bônus (best-effort).
+  if (referral) {
+    sendText({
+      phone: referral.referrerPhone,
+      message: `🎁 *Você ganhou um número na indicação!*\n\nUm amigo comprou número(s) no sorteio *${raffle.name}* pela sua indicação. Você ganhou o número da sorte *${referral.number}*! 🍀`,
+      event: "RAFFLE_WIN",
+      bypassToggles: true,
+      customerId: payment.raffleReferrerCustomerId ?? undefined,
+    }).catch((e) => console.error("[confirmRaffleEntriesFromPayment] referral whatsapp:", e));
+  }
 }
 
 /**

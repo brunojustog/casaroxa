@@ -1877,6 +1877,10 @@ model OnlinePayment {
   /// FK pra Raffle quando o pagamento é de números de rifa. Os números
   /// específicos comprados nesse PIX ficam em RaffleEntry.onlinePaymentId.
   raffleId          String?
+  /// RIFA PAGA (feat/rifa-paga): indicador (cookie ref) capturado na compra paga. Quando o
+  /// pagamento CONFIRMA, o indicador ganha 1 número-bônus (bônus só com compra). id de Customer
+  /// sem FK formal (marcador transitório; a premiação valida o cliente ativo). null = sem indicação.
+  raffleReferrerCustomerId String?
   /// FK pra OrderRequest quando o pagamento é sinal de encomenda.
   orderRequestId    String?                      @unique
   /// ID do payment no Asaas (formato pay_xxxxx). schema58 (PAY-13a, doc 155): NULO enquanto a tentativa é uma

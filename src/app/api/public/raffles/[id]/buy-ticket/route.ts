@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
 import { z } from "zod";
 import { getAuthedCustomer } from "@/server/services/customer-session.service";
 import {
@@ -24,6 +25,8 @@ const bodySchema = z.object({
   /// Endpoint da inscrição de push — exigido em rifa appOnly.
   pushEndpoint: z.string().max(1000).optional(),
 });
+
+const REF_COOKIE = "casaroxa_ref";
 
 export async function POST(
   req: Request,
@@ -63,6 +66,17 @@ export async function POST(
     cpfCnpj = digits;
   }
 
+  // RIFA PAGA: indicação — lê cookie "raffleId:referrerId" (mesmo formato do fluxo gratuito).
+  // O indicador é guardado no pagamento e só ganha o número-bônus quando ele CONFIRMA.
+  let referrerCustomerId: string | null = null;
+  const refCookie = (await cookies()).get(REF_COOKIE)?.value;
+  if (refCookie) {
+    const [cookieRaffleId, cookieRefId] = refCookie.split(":");
+    if (cookieRaffleId === raffleId && cookieRefId && cookieRefId !== customer.id) {
+      referrerCustomerId = cookieRefId;
+    }
+  }
+
   let reserved: Awaited<ReturnType<typeof reserveRaffleNumbersForPurchase>> | null = null;
   try {
     await checkAppOnlyGate(raffleId, customer.id, parsed.data.pushEndpoint ?? null);
@@ -79,6 +93,7 @@ export async function POST(
       valueCents: reserved.totalCents,
       description: `Casa Roxa — Rifa "${reserved.raffleName}" (nº ${reserved.numbers.join(", ")})`,
       cpfCnpj,
+      raffleReferrerCustomerId: referrerCustomerId,
     });
     return NextResponse.json({
       ok: true,

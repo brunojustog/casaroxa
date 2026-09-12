@@ -256,6 +256,8 @@ type InitiateInput =
       valueCents: number;
       description: string;
       cpfCnpj?: string;
+      /** RIFA PAGA: indicador (cookie ref) — ganha número-bônus quando este pagamento confirma. */
+      raffleReferrerCustomerId?: string | null;
     };
 
 export async function initiateOnlinePayment(
@@ -716,6 +718,7 @@ async function initiateRafflePayment(input: {
   valueCents: number;
   description: string;
   cpfCnpj?: string;
+  raffleReferrerCustomerId?: string | null;
 }): Promise<InitiateOnlinePaymentResult> {
   // Rifa = sempre PIX. Recupera a "cesta" pra confirmar consistência.
   const entries = await prisma.raffleEntry.findMany({
@@ -811,6 +814,11 @@ async function initiateRafflePayment(input: {
       data: {
         raffleId: input.raffleId,
         customerId: input.customerId,
+        // RIFA PAGA: indicador (se veio pelo link) — premiado quando este pagamento confirmar.
+        raffleReferrerCustomerId:
+          input.raffleReferrerCustomerId && input.raffleReferrerCustomerId !== input.customerId
+            ? input.raffleReferrerCustomerId
+            : null,
         asaasPaymentId: asaasPayment.id,
         asaasCustomerId,
         billingType: "PIX",
