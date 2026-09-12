@@ -18,6 +18,7 @@ import { Prisma, RaffleStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { BusinessError } from "@/server/auth-helpers";
 import { sendText } from "./whatsapp.service";
+import { drawWinningNumber, RaffleDrawError } from "@/domain/raffle-draw";
 import type {
   RaffleFormData,
   RaffleListFilters,
@@ -805,6 +806,11 @@ export type DrawPrizeResult = {
   customerPhone: string;
   /** true se este foi o último prêmio (raffle agora é DRAWN) */
   isFinalPrize: boolean;
+  /** Apuração auditável (LOTERIA_FEDERAL): dados públicos usados, pra exibir/registrar. */
+  federalContest?: string | null;
+  federalPrize?: string | null;
+  /** Candidato base (dígitos crus do prêmio) antes da regra do próximo vendido. */
+  baseCandidate?: number;
 };
 
 /**
@@ -925,4 +931,140 @@ export async function drawNextPrize(
     customerPhone: result.customerPhone,
     isFinalPrize: result.isFinalPrize,
   };
+}
+
+/**
+ * RIFA PAGA (feat/rifa-paga) — sorteia o próximo prêmio de forma AUDITÁVEL pela Loteria
+ * Federal (modelo A: 1º lugar ← 1º prêmio, 2º lugar ← 2º prêmio, …). O admin informa o
+ * concurso e o bilhete do prêmio da Federal correspondente ao lugar sendo sorteado; o
+ * vencedor é derivado por `drawWinningNumber` (função pura) — o servidor NÃO escolhe ninguém.
+ *
+ * Regra "1 cliente = 1 prêmio": entries de clientes que já ganharam ficam fora do pool
+ * elegível, então a regra circular (próximo número vendido acima) pula esses clientes.
+ * Só para rifas com `drawMethod = LOTERIA_FEDERAL`. Suspense: do maior position pro menor.
+ */
+export async function drawNextPrizeAuditable(
+  raffleId: string,
+  drawnByUserId: string,
+  input: { federalContest: string; federalPrize: string },
+): Promise<DrawPrizeResult & { raffleName?: string }> {
+  const federalContest = (input.federalContest ?? "").trim();
+  if (!federalContest) {
+    throw new BusinessError("Informe o concurso da Loteria Federal.");
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
+    const raffle = await tx.raffle.findUnique({
+      where: { id: raffleId },
+      include: {
+        _count: { select: { entries: { where: { confirmed: true } } } },
+        prizes: { orderBy: { position: "asc" } },
+      },
+    });
+    if (!raffle) throw new BusinessError("Sorteio não encontrado.");
+    if (raffle.drawMethod !== "LOTERIA_FEDERAL") {
+      throw new BusinessError("Este sorteio não está configurado para apuração pela Loteria Federal.");
+    }
+    if (raffle.status === "DRAWN") throw new BusinessError("Todos os prêmios já foram sorteados.");
+    if (raffle.status === "CANCELLED") throw new BusinessError("Sorteio cancelado — não pode sortear.");
+    if (raffle._count.entries === 0) {
+      throw new BusinessError("Nenhum inscrito confirmado ainda. Não dá pra sortear vazio.");
+    }
+
+    // Próximo prêmio: maior position ainda não sorteada (último a sair = 1º lugar).
+    const pendingPrizes = raffle.prizes
+      .filter((p) => !p.winnerEntryId)
+      .sort((a, b) => b.position - a.position);
+    if (pendingPrizes.length === 0) throw new BusinessError("Todos os prêmios já foram sorteados.");
+    const nextPrize = pendingPrizes[0];
+
+    // Clientes que já ganharam algum prêmio (1 cliente = 1 prêmio) ficam fora do pool.
+    const wonEntryIds = raffle.prizes
+      .filter((p) => p.winnerEntryId)
+      .map((p) => p.winnerEntryId as string);
+    const wonEntries = wonEntryIds.length
+      ? await tx.raffleEntry.findMany({ where: { id: { in: wonEntryIds } }, select: { customerId: true } })
+      : [];
+    const wonCustomerIds = Array.from(new Set(wonEntries.map((e) => e.customerId)));
+
+    const eligible = await tx.raffleEntry.findMany({
+      where: {
+        raffleId,
+        confirmed: true,
+        ...(wonCustomerIds.length ? { customerId: { notIn: wonCustomerIds } } : {}),
+      },
+      orderBy: { number: "asc" },
+      include: { customer: { select: { id: true, name: true, phone: true } } },
+    });
+    if (eligible.length === 0) {
+      throw new BusinessError("Não há mais inscritos elegíveis (todos já ganharam algum prêmio).");
+    }
+
+    // Apuração pura pela Loteria Federal sobre o pool elegível.
+    let draw: { baseCandidate: number; winningNumber: number };
+    try {
+      draw = drawWinningNumber({
+        firstPrize: input.federalPrize,
+        digits: raffle.drawDigits,
+        totalNumbers: raffle.totalNumbers,
+        soldNumbers: eligible.map((e) => e.number),
+      });
+    } catch (e) {
+      if (e instanceof RaffleDrawError) throw new BusinessError(e.message);
+      throw e;
+    }
+    const winnerEntry = eligible.find((e) => e.number === draw.winningNumber);
+    if (!winnerEntry) {
+      // Inalcançável (winningNumber vem do próprio pool elegível), mas fail-closed.
+      throw new BusinessError("Falha ao localizar a entry vencedora — confira o resultado da Federal.");
+    }
+
+    const now = new Date();
+    await tx.rafflePrize.update({
+      where: { id: nextPrize.id },
+      data: {
+        winnerEntryId: winnerEntry.id,
+        winningNumber: draw.winningNumber,
+        federalPrize: input.federalPrize.trim(),
+        drawnAt: now,
+      },
+    });
+
+    const isFinal = pendingPrizes.length === 1;
+    await tx.raffle.update({
+      where: { id: raffleId },
+      data: {
+        federalContest,
+        ...(nextPrize.position === 1 ? { federalFirstPrize: input.federalPrize.trim() } : {}),
+        ...(isFinal ? { status: "DRAWN" as RaffleStatus, drawnAt: now, drawnById: drawnByUserId } : {}),
+      },
+    });
+
+    return {
+      prizeId: nextPrize.id,
+      prizePosition: nextPrize.position,
+      prizeDescription: nextPrize.description,
+      winnerEntryId: winnerEntry.id,
+      winnerNumber: winnerEntry.number,
+      customerName: winnerEntry.customer.name,
+      customerPhone: winnerEntry.customer.phone,
+      raffleName: raffle.name,
+      isFinalPrize: isFinal,
+      federalContest,
+      federalPrize: input.federalPrize.trim(),
+      baseCandidate: draw.baseCandidate,
+    };
+  });
+
+  const positionLabel = result.prizePosition === 1 ? "1º lugar" : `${result.prizePosition}º lugar`;
+  const message = `🎉 *Parabéns, ${result.customerName}!*\n\nVocê ganhou o *${positionLabel}* do sorteio *${result.raffleName}* da Casa Roxa!\n\n🎁 Prêmio: ${result.prizeDescription}\nNúmero sorteado: *${result.winnerNumber}*\n\nApuração pela Loteria Federal (concurso ${result.federalContest}, 1º prêmio ${result.federalPrize}) — conferível por qualquer um. Em breve entramos em contato pra combinar a entrega.`;
+  sendText({
+    phone: result.customerPhone,
+    message,
+    event: "RAFFLE_WIN",
+    bypassToggles: true,
+    customerId: undefined,
+  }).catch((e) => console.error("[drawNextPrizeAuditable] whatsapp:", e));
+
+  return result;
 }

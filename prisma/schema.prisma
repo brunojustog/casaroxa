@@ -1401,6 +1401,10 @@ model RafflePrize {
   winnerEntryId String?   @unique
   /// Número sorteado que levou este prêmio (auditoria; junto de winnerEntry).
   winningNumber Int?
+  /// RIFA PAGA (feat/rifa-paga, modelo A): bilhete do prêmio da Loteria Federal usado
+  /// para apurar ESTE lugar (1º lugar ← 1º prêmio da Federal, 2º lugar ← 2º prêmio, …).
+  /// Preenchido no sorteio auditável. Auditoria.
+  federalPrize  String?
   drawnAt       DateTime?
   createdAt     DateTime  @default(now())
 
