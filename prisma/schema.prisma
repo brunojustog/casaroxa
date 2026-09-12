@@ -586,6 +586,7 @@ model Product {
   saleItems          SaleItem[]
   salesEventProducts SalesEventProduct[]
   orderRequestItems  OrderRequestItem[]
+  rafflePrizes       RafflePrize[]
 
   @@index([category, active])
   @@index([showInMenu, active])
@@ -1294,6 +1295,38 @@ enum RaffleStatus {
   CANCELLED // cancelado
 }
 
+enum RaffleDrawMethod {
+  MANUAL // admin escolhe a entry vencedora (legado)
+  LOTERIA_FEDERAL // apuração auditável pelos dígitos do 1º prêmio da Loteria Federal
+}
+
+enum RaffleCampaignStatus {
+  DRAFT
+  OPEN
+  CLOSED
+  ARCHIVED
+}
+
+/// RIFA PAGA (feat/rifa-paga) — campanha de data (ex.: "Natal Casa Roxa") que agrupa
+/// várias rifas com vitrine e cronograma próprios. Rifa sem campanha = avulsa.
+model RaffleCampaign {
+  id          String               @id @default(cuid())
+  name        String
+  /// slug público estável para /campanha/<slug>.
+  slug        String               @unique
+  description String?
+  imageUrl    String?
+  opensAt     DateTime
+  closesAt    DateTime
+  status      RaffleCampaignStatus @default(DRAFT)
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  raffles Raffle[]
+
+  @@index([status, closesAt])
+}
+
 model Raffle {
   id                    String       @id @default(cuid())
   /// Nome público do sorteio (ex.: "Rifa Dia das Mães").
@@ -1321,6 +1354,19 @@ model Raffle {
   /// Usuário que sorteou o último prêmio.
   drawnById             String?
 
+  /// RIFA PAGA (feat/rifa-paga): campanha de data que agrupa esta rifa (null = avulsa).
+  campaignId            String?
+  /// Método de sorteio. MANUAL = admin escolhe (legado). LOTERIA_FEDERAL = apuração auditável.
+  drawMethod            RaffleDrawMethod @default(MANUAL)
+  /// Nº de dígitos finais do 1º prêmio usados na apuração (100 números → 2; 1000 → 3).
+  drawDigits            Int              @default(2)
+  /// Concurso da Loteria Federal usado na apuração (preenchido no sorteio). Auditoria.
+  federalContest        String?
+  /// Bilhete do 1º prêmio informado na apuração (preenchido no sorteio). Auditoria.
+  federalFirstPrize     String?
+  /// Aceita cartão além do PIX nesta rifa (PIX sempre aceito).
+  acceptsCard           Boolean          @default(false)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1329,8 +1375,10 @@ model Raffle {
   referrals      RaffleReferral[]
   drawnBy        User?            @relation("RaffleDrawnBy", fields: [drawnById], references: [id])
   onlinePayments OnlinePayment[]
+  campaign       RaffleCampaign?  @relation(fields: [campaignId], references: [id], onDelete: SetNull)
 
   @@index([status, closesAt])
+  @@index([campaignId])
 }
 
 /// Prêmio de uma rifa. Cada rifa pode ter N prêmios (ex.: dia das mães
@@ -1343,16 +1391,26 @@ model RafflePrize {
   position      Int
   /// Descrição do prêmio (ex.: "Combo Costela Domingão + Coca Cola 2L").
   description   String
+  /// RIFA PAGA (feat/rifa-paga): produto do catálogo que é o prêmio (foto + baixa de
+  /// estoque no sorteio). null = prêmio só textual. onDelete SetNull: apagar o produto
+  /// não apaga o prêmio histórico.
+  productId     String?
+  /// Foto do prêmio (override). null = usa a imageUrl do produto vinculado.
+  imageUrl      String?
   /// Entry vencedora. Preenchido quando admin sorteia este prêmio.
   winnerEntryId String?   @unique
+  /// Número sorteado que levou este prêmio (auditoria; junto de winnerEntry).
+  winningNumber Int?
   drawnAt       DateTime?
   createdAt     DateTime  @default(now())
 
   raffle      Raffle       @relation(fields: [raffleId], references: [id], onDelete: Cascade)
   winnerEntry RaffleEntry? @relation("PrizeWinner", fields: [winnerEntryId], references: [id], onDelete: SetNull)
+  product     Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
 
   @@unique([raffleId, position])
   @@index([raffleId])
+  @@index([productId])
 }
 
 /// Indicação: cliente A compartilha o link da rifa com cookie ref=A, e
