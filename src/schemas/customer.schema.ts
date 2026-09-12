@@ -50,9 +50,15 @@ export type CustomerFormData = z.output<typeof customerFormSchema>;
 export const customerListFiltersSchema = z.object({
   search: z.string().trim().optional(),
   active: z.enum(["all", "active", "inactive"]).optional().default("active"),
+  // O form da tela /clientes SEMPRE envia este Select (default value="" = "qualquer mês"), e a URL pode ser
+  // adulterada. Aceita qualquer string: mês válido "MM" é preservado; "", ausente ou inválido viram undefined
+  // (= sem filtro). NUNCA lança — um parâmetro de busca não pode quebrar a página (Server Component).
   birthdayMonth: z
     .string()
-    .regex(/^(0[1-9]|1[0-2])$/)
-    .optional(),
+    .optional()
+    .transform((v) => {
+      const t = v?.trim();
+      return t && /^(0[1-9]|1[0-2])$/.test(t) ? t : undefined;
+    }),
 });
 export type CustomerListFilters = z.infer<typeof customerListFiltersSchema>;
