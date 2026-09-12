@@ -3,13 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Lock, Sparkles, Trash2, Unlock, XCircle } from "lucide-react";
-import { RaffleStatus } from "@prisma/client";
+import { RaffleStatus, RaffleDrawMethod } from "@prisma/client";
 import { Button } from "@/components/ui/button";
 import {
   deleteRaffleAction,
   setRaffleStatusAction,
 } from "@/server/actions/raffles";
 import { RaffleDrawDialog } from "./RaffleDrawDialog";
+import { RaffleDrawAuditableDialog } from "./RaffleDrawAuditableDialog";
 
 export function RaffleActions({
   raffleId,
@@ -18,6 +19,8 @@ export function RaffleActions({
   totalNumbers,
   pendingPrizesCount,
   nextPrize,
+  drawMethod,
+  drawDigits,
 }: {
   raffleId: string;
   status: RaffleStatus;
@@ -27,6 +30,9 @@ export function RaffleActions({
   pendingPrizesCount: number;
   /** Próximo prêmio a ser sorteado (maior position pendente) */
   nextPrize: { position: number; description: string } | null;
+  /** RIFA PAGA: MANUAL (roleta) ou LOTERIA_FEDERAL (apuração auditável). */
+  drawMethod: RaffleDrawMethod;
+  drawDigits: number;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -52,7 +58,10 @@ export function RaffleActions({
       window.alert("Não há mais prêmios pendentes pra sortear.");
       return;
     }
+    // Loteria Federal: o próprio diálogo pede o concurso/1º prêmio (é a confirmação).
+    // Manual (roleta): confirma antes, porque sorteia ao abrir.
     if (
+      drawMethod === "MANUAL" &&
       !window.confirm(
         `Sortear ${nextPrize.position}º lugar (${nextPrize.description})?\n\n` +
           `Restam ${pendingPrizesCount} prêmio(s). O ganhador será notificado por WhatsApp.`,
@@ -160,14 +169,25 @@ export function RaffleActions({
         </span>
       )}
 
-      <RaffleDrawDialog
-        open={drawOpen}
-        raffleId={raffleId}
-        totalNumbers={totalNumbers}
-        nextPrize={nextPrize}
-        onClose={() => setDrawOpen(false)}
-        onDone={() => router.refresh()}
-      />
+      {drawMethod === "LOTERIA_FEDERAL" ? (
+        <RaffleDrawAuditableDialog
+          open={drawOpen}
+          raffleId={raffleId}
+          drawDigits={drawDigits}
+          nextPrize={nextPrize}
+          onClose={() => setDrawOpen(false)}
+          onDone={() => router.refresh()}
+        />
+      ) : (
+        <RaffleDrawDialog
+          open={drawOpen}
+          raffleId={raffleId}
+          totalNumbers={totalNumbers}
+          nextPrize={nextPrize}
+          onClose={() => setDrawOpen(false)}
+          onDone={() => router.refresh()}
+        />
+      )}
     </div>
   );
 }

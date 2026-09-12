@@ -210,6 +210,8 @@ export default async function SorteioDetailPage({
             ? { position: pending[0].position, description: pending[0].description }
             : null;
         })()}
+        drawMethod={raffle.drawMethod}
+        drawDigits={raffle.drawDigits}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
