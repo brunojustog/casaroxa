@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/table";
 import { RaffleForm } from "@/components/raffles/RaffleForm";
 import { RaffleActions } from "@/components/raffles/RaffleActions";
-import { getRaffleById } from "@/server/services/raffle.service";
+import { getRaffleById, listRaffleFormOptions } from "@/server/services/raffle.service";
 import { auth } from "@/server/auth";
 
 export const dynamic = "force-dynamic";
@@ -74,6 +74,7 @@ export default async function SorteioDetailPage({
   const { id } = await params;
   const raffle = await getRaffleById(id);
   if (!raffle) notFound();
+  const { campaigns, products } = await listRaffleFormOptions();
 
   return (
     <div className="space-y-5">
@@ -282,6 +283,8 @@ export default async function SorteioDetailPage({
                 </h2>
                 <RaffleForm
                   mode={{ type: "edit", id: raffle.id }}
+                  campaigns={campaigns}
+                  products={products}
                   defaultValues={{
                     name: raffle.name,
                     imageUrl: raffle.imageUrl,
@@ -295,8 +298,14 @@ export default async function SorteioDetailPage({
                     prizes: raffle.prizes.map((p) => ({
                       position: p.position,
                       description: p.description,
+                      productId: p.productId,
+                      imageUrl: p.imageUrl,
                     })),
                     status: raffle.status,
+                    campaignId: raffle.campaignId,
+                    drawMethod: raffle.drawMethod,
+                    drawDigits: raffle.drawDigits,
+                    acceptsCard: raffle.acceptsCard,
                   }}
                 />
               </CardContent>

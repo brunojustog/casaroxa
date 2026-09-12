@@ -1204,3 +1204,20 @@ export async function deleteRaffleCampaign(id: string) {
   if (!cur) throw new BusinessError("Campanha não encontrada.");
   await prisma.raffleCampaign.delete({ where: { id } });
 }
+
+/** RIFA PAGA: opções pros selects do form de rifa (campanhas + produtos do catálogo). */
+export async function listRaffleFormOptions() {
+  const [campaigns, products] = await Promise.all([
+    prisma.raffleCampaign.findMany({
+      where: { status: { in: ["DRAFT", "OPEN"] } },
+      orderBy: { closesAt: "desc" },
+      select: { id: true, name: true },
+    }),
+    prisma.product.findMany({
+      where: { active: true },
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, imageUrl: true },
+    }),
+  ]);
+  return { campaigns, products };
+}

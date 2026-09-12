@@ -4,11 +4,14 @@ import { ChevronLeft } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { RaffleForm } from "@/components/raffles/RaffleForm";
+import { listRaffleFormOptions } from "@/server/services/raffle.service";
 import { auth } from "@/server/auth";
 
 export default async function NovoSorteioPage() {
   const session = await auth();
   if (session?.user?.role !== "ADMIN") redirect("/dashboard");
+
+  const { campaigns, products } = await listRaffleFormOptions();
 
   return (
     <div className="space-y-5">
@@ -27,7 +30,7 @@ export default async function NovoSorteioPage() {
 
       <Card>
         <CardContent className="p-6">
-          <RaffleForm mode={{ type: "create" }} />
+          <RaffleForm mode={{ type: "create" }} campaigns={campaigns} products={products} />
         </CardContent>
       </Card>
     </div>

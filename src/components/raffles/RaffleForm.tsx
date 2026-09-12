@@ -35,6 +35,10 @@ export type RaffleFormDefaults = Partial<{
   appOnly: boolean;
   prizes: Array<{ position: number; description: string; productId?: string | null; imageUrl?: string | null }>;
   status: RaffleStatus;
+  campaignId: string | null;
+  drawMethod: "MANUAL" | "LOTERIA_FEDERAL";
+  drawDigits: number;
+  acceptsCard: boolean;
 }>;
 
 function toLocalInput(d: Date | null | undefined): string {
@@ -46,9 +50,13 @@ function toLocalInput(d: Date | null | undefined): string {
 export function RaffleForm({
   mode,
   defaultValues,
+  campaigns = [],
+  products = [],
 }: {
   mode: Mode;
   defaultValues?: RaffleFormDefaults;
+  campaigns?: { id: string; name: string }[];
+  products?: { id: string; name: string; imageUrl: string | null }[];
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -74,6 +82,10 @@ export function RaffleForm({
         ((defaultValues?.ticketPriceCents ?? 0) === 0 ? 1 : null),
       prizes: defaultValues?.prizes ?? [{ position: 1, description: "", productId: null, imageUrl: null }],
       appOnly: defaultValues?.appOnly ?? false,
+      campaignId: defaultValues?.campaignId ?? null,
+      drawMethod: defaultValues?.drawMethod ?? "MANUAL",
+      drawDigits: defaultValues?.drawDigits ?? 2,
+      acceptsCard: defaultValues?.acceptsCard ?? false,
       status: defaultValues?.status ?? "DRAFT",
     } as unknown as RaffleFormData,
   });
@@ -82,6 +94,8 @@ export function RaffleForm({
     control: form.control,
     name: "prizes",
   });
+
+  const drawMethod = form.watch("drawMethod");
 
   function addPrize() {
     const nextPos =
@@ -184,6 +198,21 @@ export function RaffleForm({
                   <p className="mt-0.5 text-[11px] text-red-600">
                     {errors.prizes[i]?.position?.message}
                   </p>
+                )}
+                {products.length > 0 && (
+                  <div className="mt-1.5">
+                    <Select {...form.register(`prizes.${i}.productId`)} className="text-xs">
+                      <option value="">Sem produto do catálogo (só texto)</option>
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </Select>
+                    <p className="mt-0.5 text-[10px] text-slate-400">
+                      Vincula o prêmio ao catálogo (foto/identidade).
+                    </p>
+                  </div>
                 )}
               </div>
               {prizesArray.fields.length > 1 && (
@@ -303,6 +332,49 @@ export function RaffleForm({
           </span>
         </span>
       </label>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <Field
+          label="Método de sorteio"
+          hint="Loteria Federal = auditável (recomendado em rifa paga)"
+        >
+          <Select {...form.register("drawMethod")}>
+            <option value="MANUAL">Manual (roleta no admin)</option>
+            <option value="LOTERIA_FEDERAL">Loteria Federal (auditável)</option>
+          </Select>
+        </Field>
+        {drawMethod === "LOTERIA_FEDERAL" && (
+          <Field
+            label="Dígitos do 1º prêmio"
+            hint="100 números → 2 · 1.000 → 3"
+            error={errors.drawDigits?.message}
+          >
+            <Input
+              type="number"
+              min="1"
+              max="6"
+              step="1"
+              {...form.register("drawDigits", { valueAsNumber: true })}
+            />
+          </Field>
+        )}
+      </div>
+
+      {campaigns.length > 0 && (
+        <Field
+          label="Campanha"
+          hint="Agrupa a rifa numa campanha de data (opcional)"
+        >
+          <Select {...form.register("campaignId")}>
+            <option value="">— Avulsa (sem campanha) —</option>
+            {campaigns.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
 
       <Field
         label="Status"
