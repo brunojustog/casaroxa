@@ -43,7 +43,7 @@ const FOTO_POTE_VAZIO = "/encomenda/marmita/pote-vazio.webp";
 const BEBIDAS: Array<{ key: string; produto: string; icone: IconKey }> = [
   { key: "cocalata", produto: "Coca-Cola Lata 310ml", icone: "lata" },
   { key: "cocazerolata", produto: "Coca-Cola Zero Lata 310ml", icone: "lata" },
-  { key: "tubaina", produto: "Tubaína Lata 350ml", icone: "lata" },
+  { key: "tubaina", produto: "Itubaína Lata 350ml", icone: "lata" },
   { key: "agua", produto: "Água Mineral 500ml", icone: "garrafa" },
   { key: "coca2l", produto: "Coca-Cola 2L", icone: "garrafa" },
   { key: "cocazero2l", produto: "Coca-Cola Zero 2L", icone: "garrafa" },

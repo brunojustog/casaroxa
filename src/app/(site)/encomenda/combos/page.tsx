@@ -70,7 +70,7 @@ const ADDONS: Array<{
       { key: "cocazero2l", produto: "Coca-Cola Zero 2L", icone: "garrafa" },
       { key: "cocalata", produto: "Coca-Cola Lata 310ml", icone: "lata" },
       { key: "cocazerolata", produto: "Coca-Cola Zero Lata 310ml", icone: "lata" },
-      { key: "tubaina", produto: "Tubaína Lata 350ml", icone: "lata" },
+      { key: "tubaina", produto: "Itubaína Lata 350ml", icone: "lata" },
       { key: "agua", produto: "Água Mineral 500ml", icone: "garrafa" },
     ],
   },
