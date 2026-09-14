@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/server/auth";
 import { getOrderRequestById } from "@/server/services/order-request.service";
+import { lerMontagemMarmita } from "@/domain/monte-sua-marmita";
 
 export const dynamic = "force-dynamic";
 
@@ -61,8 +62,18 @@ export async function GET(
     if (name.length > 19) L.push(`   ${name.slice(19, 19 + W - 3)}`);
   }
   L.push(hr());
-  if (req.notes) {
-    const obs = req.notes.replace(/\s+/g, " ").trim();
+  // Monte a sua Marmita: montagem de cada marmita em letra grande (o "sem X" em destaque).
+  const { montagem, resto } = lerMontagemMarmita(req.notes);
+  if (montagem.length > 0) {
+    L.push(`${GRANDE}MONTAGEM:${NORMAL}`);
+    for (const m of montagem) {
+      L.push(`${GRANDE}${m.titulo.slice(0, 21)}${NORMAL}`);
+      for (const d of m.detalhes) L.push(`${GRANDE}  ${d.slice(0, 19)}${NORMAL}`);
+    }
+    L.push(hr());
+  }
+  if (resto) {
+    const obs = resto.replace(/\s+/g, " ").trim();
     if (obs) {
       L.push(`${GRANDE}OBS:${NORMAL}`);
       let line = obs;
