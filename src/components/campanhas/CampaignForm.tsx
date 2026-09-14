@@ -67,6 +67,12 @@ const AUDIENCE_OPTIONS: Array<{
     label: "Promotores (NPS)",
     description: "Deram nota 9-10 nos últimos 30 dias — peça indicação.",
   },
+  {
+    key: "LOYALTY_COUPON_UNUSED",
+    label: "Cupom de fidelidade não usado",
+    description:
+      "Tem cupom FID ativo, válido e ainda não usado — lembre do benefício parado.",
+  },
 ];
 
 export function CampaignForm() {
@@ -81,6 +87,7 @@ export function CampaignForm() {
       message:
         "Olá, {nome}! 👋 A Casa Roxa preparou uma novidade pra você. Use o cupom *{cupom}* no próximo pedido.",
       audienceKey: "INACTIVE_30D" as CampaignAudienceKey,
+      holdoutPercent: 33,
       couponCode: "",
       couponType: "PERCENT" as const,
       couponValue: 10,
@@ -199,6 +206,19 @@ export function CampaignForm() {
             <span className="text-slate-500">Selecione uma audiência.</span>
           )}
         </div>
+        <Field
+          label="Grupo de controle / holdout (%)"
+          hint="Parte da audiência sorteada aleatoriamente que NÃO recebe a mensagem — serve pra medir o efeito real (lift) comparando quem recebeu vs. quem não recebeu. 0 = envia pra todos. Recomendado: 33."
+          error={form.formState.errors.holdoutPercent?.message}
+        >
+          <Input
+            type="number"
+            min="0"
+            max="90"
+            {...form.register("holdoutPercent", { valueAsNumber: true })}
+            className="md:w-40"
+          />
+        </Field>
       </section>
 
       <section className="space-y-3">

@@ -13,7 +13,10 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CampaignActions } from "@/components/campanhas/CampaignActions";
-import { getCampaignWithDeliveries } from "@/server/services/campaign.service";
+import {
+  getCampaignWithDeliveries,
+  getCampaignResults,
+} from "@/server/services/campaign.service";
 import { AUDIENCE_LABEL } from "@/server/services/audience.service";
 import { listCustomersForAudience } from "@/server/services/audience.service";
 import { auth } from "@/server/auth";
@@ -44,6 +47,7 @@ const DELIVERY_TONE: Record<
   SENT: "success",
   FAILED: "danger",
   SKIPPED: "neutral",
+  HELD_OUT: "info",
 };
 
 const fmtCurrency = (v: number) =>
@@ -84,6 +88,13 @@ export default async function CampaignDetailPage({
       acc + Number(a.sale.totalRevenue) - Number(a.sale.couponDiscount),
     0,
   );
+
+  // Resultado do experimento (treatment × holdout) — só quando já disparou com holdout.
+  const results =
+    campaign.status !== "DRAFT" && campaign.holdoutPercent > 0
+      ? await getCampaignResults(id)
+      : null;
+  const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
 
   return (
     <div className="space-y-5">
@@ -171,6 +182,54 @@ export default async function CampaignDetailPage({
           </CardContent>
         </Card>
       </div>
+
+      {/* Resultado do experimento (treatment × holdout) */}
+      {results && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="inline-flex items-center gap-2 text-base">
+              <BarChart3 className="h-4 w-4 text-roxa-700" /> Experimento —
+              tratamento × controle
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {(
+                [
+                  ["Tratamento (recebeu)", results.treatment],
+                  ["Controle / holdout (não recebeu)", results.holdout],
+                ] as const
+              ).map(([label, a]) => (
+                <div
+                  key={label}
+                  className="rounded-md border border-slate-200 p-3 text-sm"
+                >
+                  <p className="font-medium text-slate-900">{label}</p>
+                  <p className="text-slate-600 mt-1">
+                    {a.customers} cliente(s) · {a.buyers} compraram ·{" "}
+                    <span className="font-semibold">{pct(a.purchaseRate)}</span>{" "}
+                    · {fmtCurrency(a.revenue)}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <p className="mt-3 text-xs text-slate-600">
+              {results.liftPurchaseRate === null ? (
+                "Sem holdout — não dá pra medir lift."
+              ) : (
+                <>
+                  Lift de taxa de compra ={" "}
+                  <span className="font-semibold text-roxa-800">
+                    {(results.liftPurchaseRate * 100).toFixed(1)} p.p.
+                  </span>{" "}
+                  (tratamento − controle). N pequeno → leitura direcional, sem
+                  significância estatística.
+                </>
+              )}
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Envios */}
       {campaign.deliveries.length > 0 && (

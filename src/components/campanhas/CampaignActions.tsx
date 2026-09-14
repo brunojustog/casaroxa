@@ -26,6 +26,7 @@ export function CampaignActions({
     sent: number;
     failed: number;
     skipped: number;
+    heldOut?: number;
   } | null>(null);
 
   function dispatch() {
@@ -108,7 +109,13 @@ export function CampaignActions({
         <p className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-800">
           Disparo concluído: <strong>{result.sent}</strong> enviadas,{" "}
           <strong>{result.failed}</strong> falhas,{" "}
-          <strong>{result.skipped}</strong> puladas.
+          <strong>{result.skipped}</strong> puladas
+          {typeof result.heldOut === "number" && result.heldOut > 0 && (
+            <>
+              , <strong>{result.heldOut}</strong> no controle (holdout)
+            </>
+          )}
+          .
         </p>
       )}
     </div>

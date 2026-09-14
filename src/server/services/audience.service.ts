@@ -25,6 +25,7 @@ export const AUDIENCE_LABEL: Record<CampaignAudienceKey, string> = {
   BOUGHT_BEEF_RIB: "Comprou costela",
   DETRACTORS_30D: "Detratores (NPS) — recuperar",
   PROMOTERS_30D: "Promotores (NPS) — premiar/indicar",
+  LOYALTY_COUPON_UNUSED: "Cupom de fidelidade não usado",
 };
 
 export const AUDIENCE_DESCRIPTION: Record<CampaignAudienceKey, string> = {
@@ -44,6 +45,8 @@ export const AUDIENCE_DESCRIPTION: Record<CampaignAudienceKey, string> = {
     "Clientes que deram nota 0-6 nos últimos 30 dias. Use pra cupom de recuperação.",
   PROMOTERS_30D:
     "Clientes que deram nota 9-10 nos últimos 30 dias. Use pra pedir indicação ou premiar.",
+  LOYALTY_COUPON_UNUSED:
+    "Clientes com cupom de fidelidade (FID) ativo, válido e ainda não usado. Use pra lembrar do benefício parado.",
 };
 
 /**
@@ -80,6 +83,8 @@ export async function listCustomersForAudience(
       return reviewCategory("DETRACTOR");
     case "PROMOTERS_30D":
       return reviewCategory("PROMOTER");
+    case "LOYALTY_COUPON_UNUSED":
+      return loyaltyCouponUnused();
   }
 }
 
@@ -195,6 +200,28 @@ async function reviewCategory(
   }
   out.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
   return out;
+}
+
+async function loyaltyCouponUnused(): Promise<AudienceCustomer[]> {
+  // Clientes com cupom de fidelidade (FID) ativo, não usado e não expirado,
+  // ligado via LoyaltyTransaction REDEEM. DISTINCT porque o cliente pode ter
+  // mais de um cupom. Filtros comuns (active/opt-in/telefone) aplicados.
+  const rows = await prisma.$queryRaw<AudienceCustomer[]>`
+    SELECT DISTINCT c.id, c.name, c.phone
+    FROM "Customer" c
+    JOIN "LoyaltyTransaction" lt
+      ON lt."customerId" = c.id AND lt.type = 'REDEEM' AND lt."couponId" IS NOT NULL
+    JOIN "Coupon" cp ON cp.id = lt."couponId"
+    WHERE c.active = true
+      AND c."marketingOptIn" = true
+      AND c.phone <> ''
+      AND cp.active = true
+      AND cp."usedCount" = 0
+      AND cp.code LIKE 'FID%'
+      AND (cp."validUntil" IS NULL OR cp."validUntil" >= now())
+    ORDER BY c.name ASC
+  `;
+  return rows;
 }
 
 async function boughtCategory(

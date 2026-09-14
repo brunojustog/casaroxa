@@ -193,6 +193,14 @@ enum CampaignAudienceKey {
   BOUGHT_BEEF_RIB // já comprou pelo menos 1 produto categoria COSTELA
   DETRACTORS_30D // CustomerReview DETRACTOR nos últimos 30 dias
   PROMOTERS_30D // CustomerReview PROMOTER nos últimos 30 dias
+  LOYALTY_COUPON_UNUSED // tem cupom de fidelidade (FID) válido, ativo e não usado
+}
+
+/// Braço do experimento de campanha. TREATMENT recebe a mensagem;
+/// HOLDOUT é registrado mas NÃO recebe (grupo de controle p/ medir lift).
+enum CampaignArm {
+  TREATMENT
+  HOLDOUT
 }
 
 enum CampaignStatus {
@@ -207,6 +215,7 @@ enum CampaignDeliveryStatus {
   SENT
   FAILED
   SKIPPED
+  HELD_OUT // sorteado pro grupo de controle — registrado, NÃO enviado
 }
 
 enum NpsCategory {
@@ -2362,6 +2371,11 @@ model Campaign {
   coupon           Coupon?             @relation(fields: [couponId], references: [id], onDelete: SetNull)
   /// Snapshot do tamanho da audiência no momento do disparo.
   audienceSnapshot Int                 @default(0)
+  /// % da audiência segurada como grupo de controle (0 = sem holdout; 33 ≈ 1/3).
+  /// Holdout é registrado em CampaignDelivery com arm=HOLDOUT e NÃO recebe mensagem.
+  holdoutPercent   Int                 @default(0)
+  /// Seed da randomização (reprodutível) — gravado no disparo.
+  seed             String?
   startedAt        DateTime?
   finishedAt       DateTime?
 
@@ -2470,6 +2484,8 @@ model CampaignDelivery {
   customerId      String
   customer        Customer               @relation(fields: [customerId], references: [id], onDelete: Cascade)
   status          CampaignDeliveryStatus @default(PENDING)
+  /// Braço do experimento. TREATMENT recebe; HOLDOUT é só registrado (controle).
+  arm             CampaignArm            @default(TREATMENT)
   /// Telefone normalizado usado no envio (snapshot).
   phoneSnapshot   String?
   /// Mensagem renderizada com substituições (snapshot).

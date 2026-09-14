@@ -6,6 +6,8 @@ export const campaignFormSchema = z
     name: z.string().trim().min(2).max(120),
     message: z.string().trim().min(10).max(2000),
     audienceKey: z.nativeEnum(CampaignAudienceKey),
+    // Grupo de controle (holdout) — % da audiência que NÃO recebe (mede lift).
+    holdoutPercent: z.coerce.number().int().min(0).max(90).default(0),
     // Cupom opcional
     couponCode: z
       .string()

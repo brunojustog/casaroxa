@@ -20,7 +20,10 @@ import { BusinessError } from "@/server/auth-helpers";
 const POINTS_PER_REAL = 1;
 const REDEEM_THRESHOLD = 100;
 const REDEEM_VALUE_REAIS = 10;
-const REDEEM_VALIDITY_DAYS = 30;
+// Regra do cupom de fidelidade (2026-09): validade 15 dias.
+// (Mínimo de compra R$ 60 e "1 cupom ativo por cliente" ficaram pra um GO
+// próprio — ambos mexem em comportamento auditado do cupom.)
+const REDEEM_VALIDITY_DAYS = 15;
 
 function generateLoyaltyCouponCode(): string {
   const rand = Math.random().toString(36).slice(2, 10).toUpperCase();
@@ -116,6 +119,7 @@ export async function applyEarnForSale(
 
   // Resgate automático: bateu o limiar? Cria cupom + REDEEM.
   // Loop pra cobrir caso de venda muito grande que cruze múltiplos limiares.
+  // Regra do cupom (2026-09): validade 15 dias.
   let balance = customer.loyaltyPoints;
   let lastRedeemedCode: string | null = null;
   let lastRedeemedTxId: string | null = null;

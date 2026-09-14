@@ -7,6 +7,7 @@ import {
   createCampaign,
   deleteCampaign,
   dispatchCampaign,
+  getCampaignResults,
   previewAudience,
 } from "@/server/services/campaign.service";
 import {
@@ -42,6 +43,7 @@ export async function createCampaignAction(
         couponValue: parsed.data.couponValue,
         couponMaxUses: parsed.data.couponMaxUses ?? null,
         couponValidDays: parsed.data.couponValidDays,
+        holdoutPercent: parsed.data.holdoutPercent,
       },
       user.id,
     );
@@ -61,13 +63,29 @@ export async function deleteCampaignAction(id: string): Promise<ActionResult> {
 
 export async function dispatchCampaignAction(
   id: string,
-): Promise<ActionResult<{ sent: number; failed: number; skipped: number }>> {
+): Promise<
+  ActionResult<{
+    sent: number;
+    failed: number;
+    skipped: number;
+    heldOut: number;
+  }>
+> {
   const result = await runAction(async () => {
     await requireRole("ADMIN");
     return await dispatchCampaign(id);
   });
   if (result.ok) revalidate(id);
   return result;
+}
+
+export async function getCampaignResultsAction(
+  id: string,
+): Promise<ActionResult<Awaited<ReturnType<typeof getCampaignResults>>>> {
+  return runAction(async () => {
+    await requireRole("ADMIN");
+    return await getCampaignResults(id);
+  });
 }
 
 export async function previewAudienceAction(

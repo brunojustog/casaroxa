@@ -16,10 +16,38 @@ import {
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { BusinessError } from "@/server/auth-helpers";
+import { randomUUID } from "node:crypto";
 import { listCustomersForAudience } from "./audience.service";
 import { sendText } from "./whatsapp.service";
 
 const RATE_LIMIT_MS = 10_000; // 10s entre mensagens (não estourar wuzapi/WhatsApp)
+
+/**
+ * Bucket determinístico 0..99 a partir de uma string (djb2). Usado com um seed
+ * fixo por campanha pra sortear treatment/holdout de forma reprodutível.
+ */
+function hashBucket(input: string): number {
+  let h = 5381;
+  for (let i = 0; i < input.length; i++) {
+    h = ((h << 5) + h + input.charCodeAt(i)) >>> 0;
+  }
+  return h % 100;
+}
+
+/**
+ * Braço do experimento pra um cliente, determinístico e reprodutível dado o seed.
+ * holdoutPercent=0 → todo mundo TREATMENT. Exportado pra teste.
+ */
+export function campaignArm(
+  customerId: string,
+  seed: string,
+  holdoutPercent: number,
+): "TREATMENT" | "HOLDOUT" {
+  return holdoutPercent > 0 &&
+    hashBucket(`${customerId}:${seed}`) < holdoutPercent
+    ? "HOLDOUT"
+    : "TREATMENT";
+}
 
 // ---------- Listagem / leitura ----------
 
@@ -99,6 +127,7 @@ export async function createCampaign(
     couponValue?: number;
     couponMaxUses?: number | null;
     couponValidDays?: number;
+    holdoutPercent?: number;
   },
   userId: string,
 ) {
@@ -129,12 +158,18 @@ export async function createCampaign(
       couponId = coupon.id;
     }
 
+    const holdoutPercent = Math.min(
+      90,
+      Math.max(0, Math.round(input.holdoutPercent ?? 0)),
+    );
+
     return tx.campaign.create({
       data: {
         name: input.name,
         message: input.message,
         audienceKey: input.audienceKey,
         couponId,
+        holdoutPercent,
         createdById: userId,
         status: "DRAFT",
       },
@@ -189,6 +224,7 @@ export async function dispatchCampaign(id: string): Promise<{
   sent: number;
   failed: number;
   skipped: number;
+  heldOut: number;
 }> {
   const campaign = await prisma.campaign.findUnique({
     where: { id },
@@ -213,42 +249,57 @@ export async function dispatchCampaign(id: string): Promise<{
         finishedAt: new Date(),
       },
     });
-    return { sent: 0, failed: 0, skipped: 0 };
+    return { sent: 0, failed: 0, skipped: 0, heldOut: 0 };
   }
 
-  // Marca DISPATCHING + cria deliveries PENDING
+  // Sorteio reprodutível de braço (seed fixo por campanha). HOLDOUT é o grupo de
+  // controle: registrado como delivery HELD_OUT e NÃO recebe mensagem — é o que
+  // permite medir o lift depois (treatment vs holdout).
+  const seed = campaign.seed ?? randomUUID();
+  const holdoutPercent = campaign.holdoutPercent ?? 0;
+  const armOf = (customerId: string) =>
+    campaignArm(customerId, seed, holdoutPercent);
+  const treatment = customers.filter((c) => armOf(c.id) === "TREATMENT");
+  const holdout = customers.filter((c) => armOf(c.id) === "HOLDOUT");
+
+  // Marca DISPATCHING + grava seed + cria deliveries com braço.
+  // Holdout já entra como HELD_OUT (nunca será enviado).
   await prisma.$transaction(async (tx) => {
     await tx.campaign.update({
       where: { id },
       data: {
         status: "DISPATCHING",
         audienceSnapshot: customers.length,
+        seed,
         startedAt: new Date(),
       },
     });
     for (const c of customers) {
+      const arm = armOf(c.id);
       await tx.campaignDelivery.upsert({
         where: {
           campaignId_customerId: { campaignId: id, customerId: c.id },
         },
-        update: {},
+        update: { arm },
         create: {
           campaignId: id,
           customerId: c.id,
           phoneSnapshot: c.phone,
+          arm,
+          status: arm === "HOLDOUT" ? "HELD_OUT" : "PENDING",
         },
       });
     }
   });
 
-  // Envia 1 a 1 com rate limit
+  // Envia 1 a 1 com rate limit — SOMENTE o grupo de tratamento.
   let sent = 0;
   let failed = 0;
   let skipped = 0;
   const couponCode = campaign.coupon?.code ?? null;
 
-  for (let i = 0; i < customers.length; i++) {
-    const c = customers[i];
+  for (let i = 0; i < treatment.length; i++) {
+    const c = treatment[i];
     const message = renderMessage(campaign.message, c, couponCode);
 
     const result = await sendText({
@@ -289,7 +340,7 @@ export async function dispatchCampaign(id: string): Promise<{
     });
 
     // Rate limit (não dorme depois do último)
-    if (i < customers.length - 1) {
+    if (i < treatment.length - 1) {
       await new Promise((r) => setTimeout(r, RATE_LIMIT_MS));
     }
   }
@@ -299,7 +350,73 @@ export async function dispatchCampaign(id: string): Promise<{
     data: { status: "SENT", finishedAt: new Date() },
   });
 
-  return { sent, failed, skipped };
+  return { sent, failed, skipped, heldOut: holdout.length };
+}
+
+/**
+ * Resultado do experimento por braço (read-only). Compara treatment vs holdout:
+ * quantos clientes, quantos compraram (venda CONCLUIDA desde o disparo), receita
+ * e taxa de compra. `lift` = taxa(treatment) − taxa(holdout). N pequeno → tratar
+ * como direcional (não alegar significância).
+ */
+export async function getCampaignResults(id: string) {
+  const campaign = await prisma.campaign.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      startedAt: true,
+      holdoutPercent: true,
+      audienceSnapshot: true,
+      status: true,
+    },
+  });
+  if (!campaign) throw new BusinessError("Campanha não encontrada.");
+  const since = campaign.startedAt ?? new Date(0);
+
+  const rows = await prisma.$queryRaw<
+    Array<{ arm: string; customers: bigint; buyers: bigint; revenue: string }>
+  >`
+    SELECT d.arm::text AS arm,
+      count(DISTINCT d."customerId") AS customers,
+      count(DISTINCT s."customerId") AS buyers,
+      COALESCE(sum(s."totalRevenue"), 0)::text AS revenue
+    FROM "CampaignDelivery" d
+    LEFT JOIN "Sale" s
+      ON s."customerId" = d."customerId"
+      AND s.status = 'CONCLUIDA'
+      AND s."occurredAt" >= ${since}
+    WHERE d."campaignId" = ${id}
+    GROUP BY d.arm
+  `;
+
+  const arm = (name: "TREATMENT" | "HOLDOUT") => {
+    const r = rows.find((x) => x.arm === name);
+    const customers = r ? Number(r.customers) : 0;
+    const buyers = r ? Number(r.buyers) : 0;
+    const revenue = r ? Number(r.revenue) : 0;
+    return {
+      customers,
+      buyers,
+      revenue,
+      purchaseRate: customers > 0 ? buyers / customers : 0,
+      revenuePerCustomer: customers > 0 ? revenue / customers : 0,
+    };
+  };
+
+  const treatment = arm("TREATMENT");
+  const holdout = arm("HOLDOUT");
+  return {
+    status: campaign.status,
+    startedAt: campaign.startedAt,
+    holdoutPercent: campaign.holdoutPercent,
+    treatment,
+    holdout,
+    // Direcional (N normalmente pequeno). Só faz sentido se houve holdout.
+    liftPurchaseRate:
+      holdout.customers > 0
+        ? treatment.purchaseRate - holdout.purchaseRate
+        : null,
+  };
 }
 
 /**
