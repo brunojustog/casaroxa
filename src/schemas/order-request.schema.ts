@@ -58,9 +58,32 @@ const baseSchema = z
     neighborhood: optionalString(120),
     reference: optionalString(200),
     notes: optionalString(500),
-    items: z.array(orderRequestItemSchema).min(1, "Adicione pelo menos um item."),
+    items: z.array(orderRequestItemSchema).max(200).default([]),
+    /** Monte seu Combo: combos montados no funil. O SERVIDOR monta as linhas e o preço
+     *  (preço de combo) a partir daqui — o cliente não manda preço. */
+    monteSeuCombo: z
+      .array(
+        z.object({
+          carneId: z.string().min(1),
+          lados: z.object({
+            arroz: z.string().min(1).nullable(),
+            mandioca: z.string().min(1).nullable(),
+            farofa: z.string().min(1).nullable(),
+            maionese: z.string().min(1).nullable(),
+          }),
+        }),
+      )
+      .max(10)
+      .optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.items.length === 0 && !(data.monteSeuCombo && data.monteSeuCombo.length > 0)) {
+      ctx.addIssue({
+        path: ["items"],
+        code: z.ZodIssueCode.custom,
+        message: "Adicione pelo menos um item.",
+      });
+    }
     if (data.kind === "EMPORIO" && !data.supplyTripId) {
       ctx.addIssue({
         path: ["supplyTripId"],

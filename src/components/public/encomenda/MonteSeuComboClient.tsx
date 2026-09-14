@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { trackLead } from "@/lib/analytics-events";
 import { formatCep, isDeliverableCep, normalizeCep } from "@/lib/delivery-area";
+import { precoCombo } from "@/domain/monte-seu-combo";
 import type {
   FunnelAddon,
   FunnelCarne,
@@ -77,6 +78,7 @@ const ICON = {
   estrela: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.9 6.1 6.6.9-4.8 4.6 1.2 6.6L12 17.8 6.1 20.8l1.2-6.6L2.5 9l6.6-.9z"/></svg>',
   chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M6 9l6 6 6-6"/></svg>',
   relogio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  coracao: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7-4.5-9.5-9C1 9 2.5 5.5 6 5.5c2 0 3.2 1.2 4 2.3.8-1.1 2-2.3 4-2.3 3.5 0 5 3.5 3.5 6.5C19 16.5 12 21 12 21z"/></svg>',
   whats: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 21l2.1-5.4A8.5 8.5 0 1 1 21 11.5z"/><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5.6 0 1-.5 1-1.1v-.9l-2-1-1 1a4.5 4.5 0 0 1-2-2l1-1-1-2h-.9C9.5 8 9 8.5 9 9.5z"/></svg>',
 };
 const S0 = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">';
@@ -207,6 +209,19 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
     return itens;
   };
 
+  /** Preço final do combo completo (preço de combo se elegível) — mesma regra do servidor. */
+  const precoDe = (nome: string): number | undefined => {
+    const o = [...todasCarnes, ...LADOS.flatMap((k) => data.lados[k])].find((x) => x.name === nome && x.available);
+    return o?.priceCents;
+  };
+  const precoFinal = (d: Draft) => {
+    const carne = carneDe(d);
+    const lados = Object.fromEntries(
+      LADOS.map((k) => [k, opcaoDe(k, escolhaDe(d, k))?.name ?? null]),
+    ) as Record<SideKey, string | null>;
+    return precoCombo({ carneName: carne?.name ?? "", lados, precoDe });
+  };
+
   const carnePadrao = (tipo: Tipo): string => {
     const lista = data.carnes[tipo].filter((x) => x.available);
     return (lista.find((x) => x.popular) ?? lista[0])?.id ?? "";
@@ -284,7 +299,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   const setAtual = (fn: (d: Draft) => Draft) => setSt((p) => (p.atual ? { ...p, atual: fn(p.atual) } : p));
 
   const extrasCents = addonsFlat.reduce((acc, a) => acc + a.priceCents * (st.extras[a.key] ?? 0), 0);
-  const pedidoCents = todosCombos.reduce((acc, d) => acc + totalDraft({ ...d, reached: 5 }), 0) + extrasCents;
+  const pedidoCents = todosCombos.reduce((acc, d) => acc + precoFinal(d).totalCents, 0) + extrasCents;
   const isDelivery = deliveryMode === "DELIVERY";
   const freteCents = isDelivery ? data.deliveryFeeCents : 0;
 
@@ -293,6 +308,8 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   const slotObj = diaSel?.slots.find((x) => x.value === st.slot) ?? diaSel?.slots[0];
   const slotSel = slotObj?.value ?? null;
   const slotLabel = diaSel && slotObj ? `${diaSel.label} às ${slotObj.label}` : null;
+
+  const bannerAddon = data.bannerSobremesa ? addonsFlat.find((a) => a.key === data.bannerSobremesa!.addonKey) ?? null : null;
 
   const setExtra = (k: string, q: number) =>
     setSt((p) => {
@@ -322,20 +339,16 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
     setErroEnvio(null);
     setEnviando(true);
 
-    // Itens: cada componente e extra vira linha de PRODUTO (somando repetidos).
+    // Combos: só as ESCOLHAS — o servidor monta as linhas e aplica o preço de combo.
+    const monteSeuCombo = todosCombos.map((d) => ({
+      carneId: d.carneId,
+      lados: Object.fromEntries(LADOS.map((k) => [k, opcaoDe(k, escolhaDe(d, k))?.id ?? null])) as Record<SideKey, string | null>,
+    }));
+    // Extras: linhas de produto a preço de tabela (somando repetidos).
     const qtd = new Map<string, number>();
-    const soma = (id: string, q: number) => qtd.set(id, (qtd.get(id) ?? 0) + q);
-    for (const d of todosCombos) {
-      const carne = carneDe(d);
-      if (carne) soma(carne.id, 1);
-      for (const k of LADOS) {
-        const o = opcaoDe(k, escolhaDe(d, k));
-        if (o) soma(o.id, 1);
-      }
-    }
     for (const a of addonsFlat) {
       const q = st.extras[a.key] ?? 0;
-      if (q > 0) soma(a.id, q);
+      if (q > 0) qtd.set(a.id, (qtd.get(a.id) ?? 0) + q);
     }
     const items = [...qtd.entries()].map(([productId, quantity]) => ({ productId, comboId: null, quantity }));
 
@@ -345,7 +358,9 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
         carneDe(d)?.name,
         ...LADOS.map((k) => opcaoDe(k, escolhaDe(d, k))?.name ?? META[k].semLabel.toLowerCase()),
       ];
-      return `${NOME_COMBO[d.tipo]}${todosCombos.length > 1 ? ` ${i + 1}` : ""}: ${comps.filter(Boolean).join(", ")}`;
+      const p = precoFinal(d);
+      const precoTxt = p.elegivel ? ` (preço de combo ${fmt(p.totalCents)})` : "";
+      return `${NOME_COMBO[d.tipo]}${todosCombos.length > 1 ? ` ${i + 1}` : ""}: ${comps.filter(Boolean).join(", ")}${precoTxt}`;
     });
     const extrasTxt = addonsFlat
       .filter((a) => (st.extras[a.key] ?? 0) > 0)
@@ -360,7 +375,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       .join(" — ")
       .slice(0, 500);
 
-    const sig = JSON.stringify({ items, nome, telefone, slotSel, deliveryMode, cep, rua, numero, bairro });
+    const sig = JSON.stringify({ monteSeuCombo, items, nome, telefone, slotSel, deliveryMode, cep, rua, numero, bairro });
     if (!submissionRef.current || submissionRef.current.sig !== sig) {
       submissionRef.current = {
         sig,
@@ -390,6 +405,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
           neighborhood: isDelivery ? bairro : undefined,
           reference: isDelivery ? referencia : undefined,
           notes,
+          monteSeuCombo,
           items,
         }),
       });
@@ -530,6 +546,15 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
                     <span>{it.preco}</span>
                   </li>
                 ))}
+                {(() => {
+                  const p = precoFinal(d);
+                  return p.descontoCents > 0 ? (
+                    <li className={c("desconto")}>
+                      <span>Desconto do combo</span>
+                      <span>− {fmt(p.descontoCents)}</span>
+                    </li>
+                  ) : null;
+                })()}
               </Lista>
             );
           })}
@@ -561,7 +586,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   const telaInicio = () => {
     const porta = (tipo: Tipo, desc: string, serve: string) => {
       const lista = data.carnes[tipo].filter((x) => x.available);
-      const aPartir = lista.length ? Math.min(...lista.map((x) => x.priceCents)) : null;
+      const aPartir = lista.length ? Math.min(...lista.map((x) => x.comboCents)) : null;
       return (
         <div className={c("porta")}>
           <div className={c("porta-foto")}>
@@ -785,12 +810,42 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
             </li>
           ))}
         </ul>
-        <div className={c("rev-total")}>
-          <div className={c("rev-total-linha")}>
-            <span>Total</span>
-            <span className={c("v")}>{fmt(totalDraft(completo))}</span>
-          </div>
-        </div>
+        {(() => {
+          const p = precoFinal(d);
+          return (
+            <div className={c("rev-total")}>
+              {p.descontoCents > 0 && (
+                <>
+                  <div className={c("rev-sub-linha")}>
+                    <span>Itens avulsos</span>
+                    <span>{fmt(p.avulsoCents)}</span>
+                  </div>
+                  <div className={c("rev-sub-linha", "rev-desconto")}>
+                    <span>Desconto do combo</span>
+                    <span>− {fmt(p.descontoCents)}</span>
+                  </div>
+                </>
+              )}
+              <div className={c("rev-total-linha")}>
+                <span>Total</span>
+                <span className={c("v")}>{fmt(p.totalCents)}</span>
+              </div>
+              {p.descontoCents > 0 ? (
+                <div className={c("rev-economia")}>
+                  <Svg html={ICON.coracao} /> Você economiza {fmt(p.descontoCents)} comparado a comprar separado
+                </div>
+              ) : (
+                p.comboCents !== null &&
+                !p.elegivel && (
+                  <div className={c("rev-dica")}>
+                    Com todos os acompanhamentos, o combo com {carne?.label ?? "essa carne"} sai por{" "}
+                    <b>{fmt(p.comboCents)}</b>.
+                  </div>
+                )
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -805,11 +860,54 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       <p className={c("add-sub")}>
         {atual ? `Seu ${NOME_COMBO[atual.tipo]} está pronto. ` : ""}Adicione um extra ou já escolha a data.
       </p>
+      {bannerAddon && (() => {
+        const q = st.extras[bannerAddon.key] ?? 0;
+        return (
+          <div className={c("banner-sobremesa", q > 0 && "on")}>
+            <div className={c("banner-arte")}>
+              <div className={c("banner-fallback")}>
+                <span className={c("banner-icone")} aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONES.sobremesa }} />
+                <span className={c("banner-chamada")}>Que tal fechar com um pudim?</span>
+              </div>
+              {bannerAddon.imageUrl && <PortaFoto url={bannerAddon.imageUrl} alt={bannerAddon.name} />}
+              {data.bannerSobremesa?.artUrl && <PortaFoto url={data.bannerSobremesa.artUrl} alt={`${bannerAddon.name} da Casa Roxa`} />}
+            </div>
+            <div className={c("banner-corpo")}>
+              <span className={c("refri-corpo")}>
+                <span className={c("selo", "selo-ambar")}>
+                  <Svg html={ICON.estrela} /> Sobremesa
+                </span>
+                <span className={c("op-nome")}>{bannerAddon.name}</span>
+                <span className={c("op-meta")}>Inteiro, pra dividir com a família.</span>
+                <span className={c("op-preco")}>+ {fmt(bannerAddon.priceCents)}</span>
+              </span>
+              {q > 0 ? (
+                <div className={c("stepper")} role="group" aria-label={`Quantidade de ${bannerAddon.name}`}>
+                  <button type="button" className={c("st-btn")} onClick={() => setExtra(bannerAddon.key, q - 1)} aria-label="Tirar um">
+                    −
+                  </button>
+                  <span className={c("st-n")}>{q}</span>
+                  <button type="button" className={c("st-btn")} onClick={() => setExtra(bannerAddon.key, q + 1)} aria-label="Adicionar mais um">
+                    +
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className={c("btn")} onClick={() => setExtra(bannerAddon.key, 1)}>
+                  Adicionar
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
       {resumoPedido("Resumo do pedido", { comAcoes: true })}
       <div className={c("upsell")}>
         <h2 className={c("upsell-titulo")}>Quer adicionar algo mais?</h2>
         <p className={c("upsell-sub")}>Capriche no combo, escolha uma sobremesa ou uma bebida gelada.</p>
-        {data.addons.map((g) => (
+        {data.addons
+          .map((g) => ({ ...g, itens: g.itens.filter((a) => a.key !== bannerAddon?.key) }))
+          .filter((g) => g.itens.length > 0)
+          .map((g) => (
           <div key={g.grupo} className={c("addon-grupo")}>
             <h3>{g.grupo}</h3>
             <ul className={c("refri-lista")}>
@@ -1078,7 +1176,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       },
     };
   } else if (atual && etapa === "revisao") {
-    footer = { rot: "Total do combo", cents: totalDraft({ ...atual, reached: 5 }), label: "Adicionar ao pedido", onClick: () => ir("adicionado") };
+    footer = { rot: "Total do combo", cents: precoFinal(atual).totalCents, label: "Adicionar ao pedido", onClick: () => ir("adicionado") };
   } else if (etapa === "data" && temPedido) {
     footer = { rot: "Total", cents: pedidoCents, label: "Continuar", onClick: () => ir("dados"), disabled: !slotSel };
   } else if (etapa === "dados" && temPedido) {

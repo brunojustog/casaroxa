@@ -32,6 +32,14 @@ import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.servi
 import { upsertCustomerFromCheckout } from "./customer.service";
 import { issueCapability } from "./capability.service";
 import { isSubmissionConflict, SubmissionConflictError } from "./submission-idempotency";
+import {
+  distribuirDesconto,
+  MSC_CARNES,
+  MSC_LADOS,
+  precoCombo,
+  SIDE_KEYS,
+  type SideKey,
+} from "@/domain/monte-seu-combo";
 import type {
   AdminOrderRequestData,
   ApproveOrderRequestData,
@@ -82,9 +90,11 @@ export async function getPublicOrderRequestTracking(id: string) {
           id: true,
           quantity: true,
           unitPriceSnapshot: true,
+          listPriceSnapshot: true,
           product: { select: { name: true } },
           combo: { select: { name: true } },
         },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       },
       depositPayment: {
         select: {
@@ -107,6 +117,7 @@ export async function getOrderRequestById(id: string) {
           product: { select: { id: true, name: true, salePrice: true, imageUrl: true } },
           combo: { select: { id: true, name: true, salePrice: true, imageUrl: true } },
         },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       },
       customer: { select: { id: true, name: true, phone: true } },
       sale: { select: { id: true, number: true, status: true, progress: true } },
@@ -211,6 +222,76 @@ async function loadValidatedItems(
     } else {
       throw new BusinessError("Item inválido.");
     }
+  }
+  return out;
+}
+
+/**
+ * Monte seu Combo: monta as linhas de produto de cada combo a partir das escolhas
+ * (carne + acompanhamentos) e aplica o PREÇO DE COMBO no servidor. O desconto é
+ * distribuído nas linhas do combo (unitPriceSnapshot = cobrado); o preço de tabela
+ * vai em listPriceCents só pra exibição. Nada de preço vem do cliente.
+ */
+async function buildMonteSeuComboItems(
+  combos: NonNullable<PublicOrderRequestData["monteSeuCombo"]>,
+): Promise<
+  Array<{
+    productId: string;
+    comboId: null;
+    name: string;
+    quantity: number;
+    unitPriceCents: number;
+    listPriceCents?: number;
+    availableDays?: string | null;
+  }>
+> {
+  if (combos.length === 0) return [];
+  const nomes = [
+    ...Object.keys(MSC_CARNES),
+    ...Object.values(MSC_LADOS).flat(),
+  ];
+  const produtos = await prisma.product.findMany({
+    where: { name: { in: nomes }, active: true, salePrice: { gt: 0 } },
+    select: { id: true, name: true, salePrice: true, availableDays: true },
+  });
+  const porId = new Map(produtos.map((p) => [p.id, p]));
+  const centsPorNome = new Map(produtos.map((p) => [p.name, Math.round(Number(p.salePrice) * 100)]));
+
+  const out: Awaited<ReturnType<typeof buildMonteSeuComboItems>> = [];
+  for (const combo of combos) {
+    const carne = porId.get(combo.carneId);
+    if (!carne || !MSC_CARNES[carne.name]) {
+      throw new BusinessError("Combo indisponível. Recarregue a página e monte de novo.");
+    }
+    const linhas = [carne];
+    const lados = {} as Record<SideKey, string | null>;
+    for (const k of SIDE_KEYS) {
+      const id = combo.lados[k];
+      if (!id) {
+        lados[k] = null;
+        continue;
+      }
+      const p = porId.get(id);
+      if (!p || !MSC_LADOS[k].includes(p.name)) {
+        throw new BusinessError("Item do combo indisponível. Recarregue a página e monte de novo.");
+      }
+      lados[k] = p.name;
+      linhas.push(p);
+    }
+    const preco = precoCombo({ carneName: carne.name, lados, precoDe: (n) => centsPorNome.get(n) });
+    const tabela = linhas.map((p) => Math.round(Number(p.salePrice) * 100));
+    const cobrado = distribuirDesconto(tabela, preco.descontoCents);
+    linhas.forEach((p, i) => {
+      out.push({
+        productId: p.id,
+        comboId: null,
+        name: p.name,
+        quantity: 1,
+        unitPriceCents: cobrado[i],
+        ...(preco.descontoCents > 0 ? { listPriceCents: tabela[i] } : {}),
+        availableDays: p.availableDays,
+      });
+    });
   }
   return out;
 }
@@ -322,8 +403,19 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
     }
   }
 
-  const items = await appendDeliveryFeeItem(
-    await loadValidatedItems(input.items),
+  const items: Array<{
+    productId: string | null;
+    comboId: string | null;
+    name: string;
+    quantity: number;
+    unitPriceCents: number;
+    listPriceCents?: number;
+    availableDays?: string | null;
+  }> = await appendDeliveryFeeItem(
+    [
+      ...(await buildMonteSeuComboItems(input.monteSeuCombo ?? [])),
+      ...(await loadValidatedItems(input.items)),
+    ],
     input.deliveryMode,
   );
 
@@ -413,6 +505,8 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
             comboId: it.comboId,
             quantity: it.quantity,
             unitPriceSnapshot: (it.unitPriceCents / 100).toFixed(2),
+            listPriceSnapshot:
+              it.listPriceCents != null ? (it.listPriceCents / 100).toFixed(2) : null,
           })),
         },
       },

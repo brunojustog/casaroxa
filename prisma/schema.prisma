@@ -2316,6 +2316,10 @@ model OrderRequestItem {
   quantity          Decimal @db.Decimal(10, 4)
   /// Snapshot do preço unitário no momento do pedido (Product.salePrice ou Combo.salePrice).
   unitPriceSnapshot Decimal @db.Decimal(12, 2)
+  /// Preço de TABELA quando o cobrado (unitPriceSnapshot) tem desconto — hoje só o preço
+  /// de combo do Monte seu Combo (desconto distribuído nas linhas do combo). Só exibição:
+  /// o dinheiro é sempre unitPriceSnapshot. NULL = sem desconto (cobrado = tabela).
+  listPriceSnapshot Decimal? @db.Decimal(12, 2)
 
   createdAt DateTime @default(now())
 

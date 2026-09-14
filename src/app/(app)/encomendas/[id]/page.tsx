@@ -71,6 +71,16 @@ export default async function EncomendaDetailPage({
       acc + Math.round(Number(it.quantity) * Number(it.unitPriceSnapshot) * 100),
     0,
   );
+  // Monte seu Combo: preço de tabela por item + linha de desconto (o total é o cobrado).
+  const descontoCombo = req.items.reduce(
+    (acc, it) =>
+      it.listPriceSnapshot == null
+        ? acc
+        : acc +
+          Math.round(Number(it.quantity) * Number(it.listPriceSnapshot) * 100) -
+          Math.round(Number(it.quantity) * Number(it.unitPriceSnapshot) * 100),
+    0,
+  );
 
   return (
     <div className="space-y-5">
@@ -202,7 +212,7 @@ export default async function EncomendaDetailPage({
             {req.items.map((it) => {
               const name = it.product?.name ?? it.combo?.name ?? "Item";
               const qty = Number(it.quantity);
-              const unit = Number(it.unitPriceSnapshot);
+              const unit = Number(it.listPriceSnapshot ?? it.unitPriceSnapshot);
               const total = qty * unit;
               return (
                 <li key={it.id} className="flex items-center gap-3 py-2 text-sm">
@@ -215,6 +225,12 @@ export default async function EncomendaDetailPage({
                 </li>
               );
             })}
+            {descontoCombo > 0 && (
+              <li className="flex items-center gap-3 py-2 text-sm font-medium text-green-700">
+                <span className="flex-1">Desconto do combo</span>
+                <span className="tabular-nums">− {fmtCurrency(descontoCombo)}</span>
+              </li>
+            )}
             <li className="flex items-center gap-3 pt-3 text-sm font-semibold">
               <span className="flex-1">Total</span>
               <span className="tabular-nums">{fmtCurrency(itemsTotal)}</span>

@@ -7,6 +7,7 @@ import {
   kitchenConfigFromSettings,
   type DayKey,
 } from "@/lib/kitchen-schedule";
+import { MSC_CARNES, MSC_LADOS, type SideKey } from "@/domain/monte-seu-combo";
 
 export const dynamic = "force-dynamic";
 
@@ -22,31 +23,15 @@ export const metadata: Metadata = {
  * Pra trocar um item do funil, troque o nome aqui.
  */
 
-const COSTELAS = ["Costela 500g", "Costela 1kg", "Costela 1,5kg"];
-const FRANGOS = ["Frango Assado Inteiro"];
+// Carnes, acompanhamentos, sugestão e preço de combo: src/domain/monte-seu-combo.ts
+const COSTELAS = Object.keys(MSC_CARNES).filter((n) => MSC_CARNES[n].tipo === "costela");
+const FRANGOS = Object.keys(MSC_CARNES).filter((n) => MSC_CARNES[n].tipo === "frango");
 const MAIS_PEDIDO = "Costela 1kg";
+const LADOS = MSC_LADOS;
 
-const LADOS = {
-  arroz: ["Arroz Branco"],
-  mandioca: ["Mandioca Cozida com Bacon e Alho 500g"],
-  farofa: ["Farofa da Casa 180g", "Farofa da Casa 280g"],
-  maionese: ["Maionese 350g", "Maionese 500g"],
-} as const;
-
-/** "Sugerido para …" — por carne, qual opção vem marcada (combo.js SUGESTAO). */
-const SUGESTAO: Record<string, Record<keyof typeof LADOS, string>> = {
-  "Costela 500g": { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 180g", maionese: "Maionese 350g" },
-  "Costela 1kg": { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 180g", maionese: "Maionese 350g" },
-  "Costela 1,5kg": { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 280g", maionese: "Maionese 350g" },
-  "Frango Assado Inteiro": { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 280g", maionese: "Maionese 350g" },
-};
-
-const CARNE_LABEL: Record<string, string> = {
-  "Costela 500g": "500 g de costela",
-  "Costela 1kg": "1 kg de costela",
-  "Costela 1,5kg": "1,5 kg de costela",
-  "Frango Assado Inteiro": "frango inteiro",
-};
+/** Arte do banner da sobremesa (tela "Combo montado!"). Se o arquivo não existir,
+ *  o banner usa o layout padrão com a foto do produto. Arte: 1200×750 px, sem preço. */
+const ARTE_BANNER_SOBREMESA = "/menu/uploads/banners/combo-sobremesa.webp";
 
 /** Quantas pessoas serve (texto do protótipo). */
 const SERVE: Record<string, string> = {
@@ -103,7 +88,7 @@ const ORDEM_DIAS: DayKey[] = ["SAB", "DOM", "SEG", "TER", "QUA", "QUI", "SEX"];
 
 export type IconKey =
   | "costela" | "frango" | "arroz" | "mandioca" | "farofa" | "maionese" | "garrafa" | "lata" | "sobremesa";
-export type SideKey = keyof typeof LADOS;
+export type { SideKey };
 
 export type FunnelOption = {
   id: string;
@@ -120,6 +105,8 @@ export type FunnelCarne = FunnelOption & {
   label: string;
   /** Opção sugerida (id) por acompanhamento. */
   sugestao: Partial<Record<SideKey, string>>;
+  /** Preço fechado do combo completo (centavos). */
+  comboCents: number;
 };
 export type FunnelAddon = FunnelOption & { key: string; icone: IconKey };
 export type FunnelData = {
@@ -137,6 +124,8 @@ export type FunnelData = {
   deliveryFeeCents: number;
   pickupEnabled: boolean;
   deliveryEnabled: boolean;
+  /** Banner de destaque da sobremesa (tela "Combo montado!"), antes do resumo. */
+  bannerSobremesa: { addonKey: string; artUrl: string } | null;
 };
 
 type Row = {
@@ -223,13 +212,13 @@ export default async function MonteSeuComboPage() {
   const carne = (nome: string): FunnelCarne | null => {
     const base = toOption(byName.get(nome), metaDe(byName.get(nome)));
     if (!base) return null;
-    const sug = SUGESTAO[nome] ?? {};
+    const cfg = MSC_CARNES[nome];
     const sugestao: Partial<Record<SideKey, string>> = {};
     for (const k of Object.keys(LADOS) as SideKey[]) {
-      const alvo = lados[k].find((o) => o.name === sug[k] && o.available) ?? lados[k].find((o) => o.available);
+      const alvo = lados[k].find((o) => o.name === cfg.padrao[k] && o.available) ?? lados[k].find((o) => o.available);
       if (alvo) sugestao[k] = alvo.id;
     }
-    return { ...base, popular: nome === MAIS_PEDIDO, label: CARNE_LABEL[nome] ?? nome, sugestao };
+    return { ...base, popular: nome === MAIS_PEDIDO, label: cfg.label, sugestao, comboCents: cfg.comboCents };
   };
 
   const config = kitchenConfigFromSettings(kitchenSettings ?? {});
@@ -273,6 +262,7 @@ export default async function MonteSeuComboPage() {
     deliveryFeeCents: Math.round((settings.deliveryFee ?? 0) * 100),
     pickupEnabled: settings.pickupEnabled,
     deliveryEnabled: settings.deliveryEnabled,
+    bannerSobremesa: { addonKey: "pudim", artUrl: ARTE_BANNER_SOBREMESA },
   };
 
   return <MonteSeuComboClient data={data} />;

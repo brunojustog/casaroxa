@@ -137,6 +137,16 @@ export default async function EncomendaTrackingPage({
       acc + Math.round(Number(it.quantity) * Number(it.unitPriceSnapshot) * 100),
     0,
   );
+  // Monte seu Combo: item com preço de tabela ≠ cobrado → mostra tabela + linha de desconto.
+  const descontoCombo = req.items.reduce(
+    (acc, it) =>
+      it.listPriceSnapshot == null
+        ? acc
+        : acc +
+          Math.round(Number(it.quantity) * Number(it.listPriceSnapshot) * 100) -
+          Math.round(Number(it.quantity) * Number(it.unitPriceSnapshot) * 100),
+    0,
+  );
   const tone = statusTone(req.status);
 
   return (
@@ -217,7 +227,7 @@ export default async function EncomendaTrackingPage({
           {req.items.map((it) => {
             const name = it.product?.name ?? it.combo?.name ?? "Item";
             const qty = Number(it.quantity);
-            const unit = Number(it.unitPriceSnapshot);
+            const unit = Number(it.listPriceSnapshot ?? it.unitPriceSnapshot);
             return (
               <li key={it.id} className="flex justify-between gap-2 py-2 text-sm">
                 <span>
@@ -229,6 +239,12 @@ export default async function EncomendaTrackingPage({
               </li>
             );
           })}
+          {descontoCombo > 0 && (
+            <li className="flex justify-between gap-2 py-2 text-sm font-medium text-green-700">
+              <span>Desconto do combo</span>
+              <span className="tabular-nums">− {fmtCurrency(descontoCombo)}</span>
+            </li>
+          )}
           <li className="flex justify-between gap-2 pt-3 text-base font-semibold">
             <span>Total</span>
             <span className="tabular-nums">{fmtCurrency(total)}</span>

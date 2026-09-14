@@ -315,6 +315,40 @@
 .rev-total { margin-top: 16px; padding: 16px; background: #fff; border: 1px solid var(--borda); border-radius: var(--raio); }
 .rev-total-linha { display: flex; justify-content: space-between; align-items: baseline; }
 .rev-total-linha .v { font-family: var(--serif); font-size: 28px; font-weight: 800; color: var(--roxo-escuro); }
+.rev-sub-linha { display: flex; justify-content: space-between; font-size: 15px; color: var(--texto-sec); padding-bottom: 6px; }
+.rev-desconto { color: var(--verde); font-weight: 700; border-bottom: 1px solid var(--roxo-faixa); margin-bottom: 8px; padding-bottom: 10px; }
+.rev-economia {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 12px; padding: 10px 12px;
+  background: var(--ambar-bg); color: #92400E; border-radius: 8px;
+  font-size: 15px; font-weight: 600;
+}
+.rev-economia svg { width: 18px; height: 18px; color: var(--ambar); flex: 0 0 auto; }
+.rev-dica {
+  margin-top: 12px; padding: 10px 12px;
+  background: var(--roxo-claro); color: var(--roxo-escuro); border: 1px dashed var(--borda); border-radius: 8px;
+  font-size: 14px;
+}
+
+/* Banner da sobremesa (tela "Combo montado!") — arte 1200×750 (16:10) */
+.banner-sobremesa {
+  background: #fff; border: 2px solid #FCD34D; border-radius: 16px;
+  overflow: hidden; box-shadow: 0 4px 14px rgba(217, 119, 6, .12); margin: 4px 0 8px;
+}
+.banner-sobremesa.on { border-color: var(--roxo); }
+.banner-arte {
+  position: relative; aspect-ratio: 16/10;
+  background: linear-gradient(135deg, var(--roxo) 0%, var(--roxo-escuro) 100%);
+  display: flex; align-items: center; justify-content: center;
+}
+.banner-arte img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.banner-fallback { display: flex; flex-direction: column; align-items: center; gap: 10px; color: #fff; text-align: center; padding: 16px; }
+.banner-icone { display: flex; color: #FDE68A; }
+.banner-icone svg { width: 72px; height: 72px; }
+.banner-chamada { font-family: var(--serif); font-size: 24px; font-weight: 700; line-height: 1.2; }
+.banner-corpo { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
+.banner-corpo .btn { min-height: 48px; padding: 0 18px; font-size: 16px; }
+.add-resumo .desconto { color: var(--verde); font-weight: 700; }
 
 /* ---------- Adicionado ---------- */
 .check-grande {

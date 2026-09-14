@@ -48,8 +48,13 @@ export async function GET(
   }
 
   let total = 0;
+  let descontoCombo = 0;
   for (const it of req.items) {
     total += Number(it.quantity) * Number(it.unitPriceSnapshot);
+    if (it.listPriceSnapshot != null) {
+      descontoCombo +=
+        Number(it.quantity) * (Number(it.listPriceSnapshot) - Number(it.unitPriceSnapshot));
+    }
   }
   const sinal = req.depositRequiredCents ? req.depositRequiredCents / 100 : 0;
   const sinalPago = !!req.depositPaidAt && sinal > 0;
@@ -107,7 +112,7 @@ export async function GET(
   for (const it of req.items) {
     const name = it.product?.name ?? it.combo?.name ?? "Item";
     const q = qty(Number(it.quantity));
-    const price = brl(Number(it.quantity) * Number(it.unitPriceSnapshot));
+    const price = brl(Number(it.quantity) * Number(it.listPriceSnapshot ?? it.unitPriceSnapshot));
     const label = `${q} ${name}`;
     if (label.length + price.length + 1 <= W) {
       L.push(row(label, price));
@@ -117,6 +122,9 @@ export async function GET(
     }
   }
   L.push(hr());
+  if (descontoCombo > 0.009) {
+    L.push(row("Desconto do combo", `- R$ ${brl(descontoCombo)}`));
+  }
   L.push(row("TOTAL", `R$ ${brl(total)}`));
   if (sinalPago) {
     L.push(row("Sinal pago", `- R$ ${brl(sinal)}`));
