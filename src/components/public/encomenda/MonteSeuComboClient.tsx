@@ -512,7 +512,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
         <div className={c("porta")}>
           <div className={c("porta-foto")}>
             <span className={c("porta-icone")} aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONES[tipo] }} />
-            <PortaFoto url={data.portas[tipo].fotoUrl} alt={`${NOME_COMBO[tipo]} da Casa Roxa`} />
+            {data.portas[tipo].fotoUrl && <PortaFoto url={data.portas[tipo].fotoUrl} alt={`${NOME_COMBO[tipo]} da Casa Roxa`} />}
           </div>
           <div className={c("porta-corpo")}>
             <h2>{NOME_COMBO[tipo]}</h2>

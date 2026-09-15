@@ -76,9 +76,10 @@ const ADDONS: Array<{
   },
 ];
 
-const FOTO_PORTA = {
-  costela: "/menu/uploads/marmitas/marmita-costela-foto.webp",
-  frango: "/menu/uploads/marmitas/marmita-frango-foto.webp",
+/** Foto das "portas" da tela 01: a foto do cardápio do produto-carne (Bruno, 2026-09-15). */
+const PRODUTO_FOTO_PORTA = {
+  costela: "Costela 1kg",
+  frango: "Frango Assado Inteiro",
 };
 
 const NOME_DIA: Record<DayKey, string> = {
@@ -253,7 +254,10 @@ export default async function MonteSeuComboPage() {
         })
         .filter((a): a is FunnelAddon => a !== null && a.available),
     })).filter((g) => g.itens.length > 0),
-    portas: { costela: { fotoUrl: FOTO_PORTA.costela }, frango: { fotoUrl: FOTO_PORTA.frango } },
+    portas: {
+      costela: { fotoUrl: byName.get(PRODUTO_FOTO_PORTA.costela)?.imageUrl ?? "" },
+      frango: { fotoUrl: byName.get(PRODUTO_FOTO_PORTA.frango)?.imageUrl ?? "" },
+    },
     kitchen: {
       days,
       hoursText,
