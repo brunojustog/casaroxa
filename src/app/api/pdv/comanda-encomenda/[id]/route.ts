@@ -9,8 +9,12 @@ export const dynamic = "force-dynamic";
 // térmica em latin1, então os controles passam intactos):
 const GRANDE = "\x1d\x21\x11"; // GS ! — dobro de largura e altura
 const NORMAL = "\x1d\x21\x00";
-const W = 42;
-const hr = () => "-".repeat(W);
+/** 42 = 80 mm (caixa) · 32 = 58 mm (Bluetooth da cozinha). Vem em `?w=`. */
+const W_PADRAO = 42;
+function colunas(r: Request) {
+  const w = Number(new URL(r.url).searchParams.get("w"));
+  return Number.isInteger(w) && w >= 24 && w <= 48 ? w : W_PADRAO;
+}
 
 function qty(q: number) {
   return Number.isInteger(q) ? `${q}x` : `${q.toFixed(3).replace(".", ",")}kg`;
@@ -22,9 +26,13 @@ function qty(q: number) {
  * Par do cupom da encomenda: o botão "Imprimir encomenda" manda as duas vias.
  */
 export async function GET(
-  _req: Request,
+  httpReq: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const W = colunas(httpReq);
+  const hr = () => "-".repeat(W);
+  const GRANDE_MAX = Math.floor(W / 2); // letra dobrada = metade das colunas
+  const NOME_MAX = Math.max(8, GRANDE_MAX - 2); // 42 → 19 (como sempre foi) · 32 → 14
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Não autorizado" }, { status: 401 });
@@ -58,8 +66,8 @@ export async function GET(
   L.push(hr());
   for (const it of req.items) {
     const name = it.product?.name ?? it.combo?.name ?? "Item";
-    L.push(`${GRANDE}${qty(Number(it.quantity))} ${name.slice(0, 19)}${NORMAL}`);
-    if (name.length > 19) L.push(`   ${name.slice(19, 19 + W - 3)}`);
+    L.push(`${GRANDE}${qty(Number(it.quantity))} ${name.slice(0, NOME_MAX)}${NORMAL}`);
+    if (name.length > NOME_MAX) L.push(`   ${name.slice(NOME_MAX, NOME_MAX + W - 3)}`);
   }
   L.push(hr());
   // Monte a sua Marmita: montagem de cada marmita em letra grande (o "sem X" em destaque).
@@ -67,8 +75,8 @@ export async function GET(
   if (montagem.length > 0) {
     L.push(`${GRANDE}MONTAGEM:${NORMAL}`);
     for (const m of montagem) {
-      L.push(`${GRANDE}${m.titulo.slice(0, 21)}${NORMAL}`);
-      for (const d of m.detalhes) L.push(`${GRANDE}  ${d.slice(0, 19)}${NORMAL}`);
+      L.push(`${GRANDE}${m.titulo.slice(0, GRANDE_MAX)}${NORMAL}`);
+      for (const d of m.detalhes) L.push(`${GRANDE}  ${d.slice(0, NOME_MAX)}${NORMAL}`);
     }
     L.push(hr());
   }

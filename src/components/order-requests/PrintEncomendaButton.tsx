@@ -3,13 +3,20 @@
 import { useState } from "react";
 import { ChefHat } from "lucide-react";
 
-const AGENT_URL = "http://localhost:9123";
+import {
+  AGENTE_CAIXA,
+  AGENTE_COZINHA,
+  COLUNAS_COZINHA,
+  agenteVivo,
+  enviarParaAgente,
+  textoDaRota,
+} from "@/lib/print-agents";
 
 /**
- * Imprime o PAR da encomenda na térmica do caixa: comanda da cozinha
- * (letra grande, sem preços, com a data de produção) + cupom do cliente
- * (endereço + valores + o que cobrar). Só funciona no computador do caixa
- * (agente local); sem agente, avisa.
+ * Imprime o PAR da encomenda, cada via na sua impressora:
+ *   comanda da cozinha (letra grande, com a data de produção) → Bluetooth da COZINHA (58 mm);
+ *   cupom do cliente (endereço + valores + o que cobrar)      → térmica do CAIXA (80 mm).
+ * Cozinha sem responder = comanda sai no caixa, com aviso na tela.
  */
 export function PrintEncomendaButton({ orderRequestId }: { orderRequestId: string }) {
   const [state, setState] = useState<"idle" | "printing" | "ok" | "err">("idle");
@@ -18,33 +25,32 @@ export function PrintEncomendaButton({ orderRequestId }: { orderRequestId: strin
   async function imprimir() {
     setState("printing");
     setMsg(null);
-    try {
-      const ping = await fetch(`${AGENT_URL}/ping`, {
-        signal: AbortSignal.timeout(1500),
-      });
-      if (!ping.ok) throw new Error("agente");
-    } catch {
+    if (!(await agenteVivo(AGENTE_CAIXA))) {
       setState("err");
       setMsg("Impressora do caixa não encontrada — imprima pelo computador do caixa.");
       return;
     }
+    const cozinhaViva = await agenteVivo(AGENTE_COZINHA);
     try {
-      for (const rota of ["comanda-encomenda", "cupom-encomenda"]) {
-        const r = await fetch(`/api/pdv/${rota}/${orderRequestId}`);
-        if (!r.ok) throw new Error(`falha ao gerar ${rota}`);
-        const text = await r.text();
-        const p = await fetch(`${AGENT_URL}/print`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
-          signal: AbortSignal.timeout(60000),
-        });
-        const out = (await p.json()) as { ok: boolean; error?: string };
-        if (!out.ok) throw new Error(out.error ?? "impressora não respondeu");
-      }
+      await enviarParaAgente(
+        cozinhaViva ? AGENTE_COZINHA : AGENTE_CAIXA,
+        await textoDaRota(
+          "comanda-encomenda",
+          orderRequestId,
+          cozinhaViva ? COLUNAS_COZINHA : undefined,
+        ),
+      );
+      await enviarParaAgente(
+        AGENTE_CAIXA,
+        await textoDaRota("cupom-encomenda", orderRequestId),
+      );
       setState("ok");
-      setMsg("✓ Comanda + cupom impressos!");
-      setTimeout(() => setState("idle"), 4000);
+      setMsg(
+        cozinhaViva
+          ? "✓ Comanda na cozinha + cupom no caixa!"
+          : "✓ Impressos — mas a impressora da cozinha não respondeu, a comanda saiu no caixa.",
+      );
+      setTimeout(() => setState("idle"), 5000);
     } catch (e) {
       setState("err");
       setMsg(`✗ ${e instanceof Error ? e.message : "erro ao imprimir"}`);
