@@ -121,4 +121,57 @@ describe("deep link ?combo= (cards da Home e do Cardápio)", () => {
     expect(await screen.findByText("Monte seu combo")).toBeTruthy();
     expect(window.location.search).toBe("");
   });
+
+  it("CTA explícito GANHA de rascunho da OUTRA família (clicou Frango, não volta pra Costela)", async () => {
+    localStorage.setItem(
+      "casaroxa_monte_combo_v2",
+      JSON.stringify({ v: 2, atual: { tipo: "costela", carneId: "c2", escolhas: { arroz: "none" }, reached: 3 }, combos: [], extras: {}, dayId: null, slot: null }),
+    );
+    window.history.replaceState(null, "", "/encomenda/combos?combo=frango");
+    render(<MonteSeuComboClient data={dados()} />);
+    expect(await screen.findByText("Seu frango")).toBeTruthy();
+    await waitFor(() => {
+      const salvo = JSON.parse(localStorage.getItem("casaroxa_monte_combo_v2")!);
+      expect(salvo.atual).toMatchObject({ tipo: "frango", carneId: "f1" });
+    });
+  });
+
+  it("rascunho da MESMA família é preservado (não zera o progresso de quem voltou)", async () => {
+    localStorage.setItem(
+      "casaroxa_monte_combo_v2",
+      JSON.stringify({ v: 2, atual: { tipo: "costela", carneId: "c2", escolhas: { arroz: "none" }, reached: 3 }, combos: [], extras: {}, dayId: null, slot: null }),
+    );
+    window.history.replaceState(null, "", "/encomenda/combos?combo=costela");
+    render(<MonteSeuComboClient data={dados()} />);
+    await screen.findByText("Qual o tamanho da costela?");
+    await waitFor(() => {
+      const salvo = JSON.parse(localStorage.getItem("casaroxa_monte_combo_v2")!);
+      expect(salvo.atual).toMatchObject({ tipo: "costela", carneId: "c2", reached: 3 });
+      expect(salvo.atual.escolhas).toEqual({ arroz: "none" });
+    });
+  });
+
+  it("rascunho velho (carne que saiu do catálogo) é descartado e o deep link ainda abre certo", async () => {
+    localStorage.setItem(
+      "casaroxa_monte_combo_v2",
+      JSON.stringify({ v: 2, atual: { tipo: "costela", carneId: "produto-que-sumiu", escolhas: {}, reached: 4 }, combos: [], extras: {}, dayId: null, slot: null }),
+    );
+    window.history.replaceState(null, "", "/encomenda/combos?combo=costela");
+    render(<MonteSeuComboClient data={dados()} />);
+    expect(await screen.findByText("Qual o tamanho da costela?")).toBeTruthy();
+    await waitFor(() => {
+      const salvo = JSON.parse(localStorage.getItem("casaroxa_monte_combo_v2")!);
+      expect(salvo.atual).toMatchObject({ tipo: "costela", carneId: "c1", reached: 1 });
+    });
+  });
+
+  it("aba anônima (localStorage bloqueado): o deep link continua abrindo a família certa", async () => {
+    const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("bloqueado");
+    });
+    window.history.replaceState(null, "", "/encomenda/combos?combo=frango");
+    render(<MonteSeuComboClient data={dados()} />);
+    expect(await screen.findByText("Seu frango")).toBeTruthy();
+    getItem.mockRestore();
+  });
 });
