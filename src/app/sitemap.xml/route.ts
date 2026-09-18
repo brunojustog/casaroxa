@@ -1,9 +1,14 @@
 /**
  * /sitemap.xml dinâmico — só servido no PUBLIC_DOMAIN.
- * Inclui landing, /cardapio e cada produto/combo com showInMenu=true.
+ * Inclui landing, /cardapio, /emporio e cada produto/combo com showInMenu=true
+ * (inclusive os do Empório, que antes ficavam de fora).
+ *
+ * RC2 §29/§30 (P5): a URL do sitemap é a MESMA canônica das páginas de detalhe —
+ * `slug ?? id`. O acesso por id continua válido e aponta para a canônica.
  */
 import { headers } from "next/headers";
-import { getPublicMenu } from "@/server/services/public-menu.service";
+import { getEmporioMenu, getPublicMenu } from "@/server/services/public-menu.service";
+import { publicItemUrl } from "@/domain/public-urls";
 
 function escapeXml(s: string): string {
   return s.replace(/[<>&'"]/g, (c) => {
@@ -42,21 +47,21 @@ export async function GET() {
   }
 
   const base = `https://${publicDomain}`;
-  const menu = await getPublicMenu();
+  const [menu, emporio] = await Promise.all([getPublicMenu(), getEmporioMenu()]);
 
   const urls: { loc: string; lastmod?: string; priority?: number }[] = [
     { loc: `${base}/`, priority: 1.0 },
     { loc: `${base}/cardapio`, priority: 0.9 },
+    { loc: `${base}/emporio`, priority: 0.9 },
   ];
 
-  for (const cat of menu) {
-    for (const item of cat.items) {
-      const path = item.kind === "PRODUTO" ? "produto" : "combo";
-      urls.push({
-        loc: `${base}/cardapio/${path}/${item.id}`,
-        priority: 0.7,
-      });
-    }
+  // Uma entrada por item, sempre na URL canônica (slug quando existe) e sem duplicar.
+  const vistos = new Set<string>();
+  for (const item of [...menu.flatMap((c) => c.items), ...emporio]) {
+    const loc = publicItemUrl(base, item);
+    if (vistos.has(loc)) continue;
+    vistos.add(loc);
+    urls.push({ loc, priority: 0.7 });
   }
 
   const xml =

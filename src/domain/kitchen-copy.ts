@@ -28,3 +28,26 @@ export const ORDEM_DIAS: DayKey[] = ["SAB", "DOM", "SEG", "TER", "QUA", "QUI", "
 export function diaLabel(dias: DayKey[]): string {
   return dias.length === 1 ? NOME_DIA[dias[0]] : "dia";
 }
+
+/**
+ * Dias em que TODOS os itens dados podem sair: interseção de `Product.availableDays`
+ * (null = qualquer dia) com os dias em que a cozinha funciona. Fonte única da
+ * disponibilidade que as vitrines exibem — nada de dia escrito na mão.
+ */
+export function diasDisponiveis(
+  horariosDaCozinha: Partial<Record<DayKey, unknown>>,
+  itens: Array<{ availableDays: string | null }>,
+): DayKey[] {
+  return ORDEM_DIAS.filter((d) => {
+    if (!horariosDaCozinha[d]) return false;
+    return itens.every(
+      (i) => !i.availableDays || i.availableDays.split(",").map((x) => x.trim().toUpperCase()).includes(d),
+    );
+  });
+}
+
+/** Frase factual de disponibilidade ("Sai sábado", "Sai sábado e domingo"). */
+export function avisoDeDias(dias: DayKey[]): string {
+  if (dias.length === 0) return "Sem dia de cozinha disponível no momento.";
+  return `Sai ${dias.map((d) => NOME_DIA[d]).join(" e ")}`;
+}

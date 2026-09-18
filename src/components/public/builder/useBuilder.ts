@@ -40,7 +40,15 @@ export function useBuilderNav(config: BuilderConfig) {
     [primeira],
   );
 
-  return { etapa, editando, ir, alcancada: etapaAlcancada(config, etapa) };
+  return {
+    etapa,
+    editando,
+    ir,
+    alcancada: etapaAlcancada(config, etapa),
+    /** Query string crua — para deep links do próprio funil (ex.: `?combo=costela`).
+     *  Vem da MESMA assinatura de navegação; não abrir um segundo useSearchParams. */
+    params: sp,
+  };
 }
 
 /** Rascunho do funil no aparelho — nunca guarda nome/telefone/endereço. */

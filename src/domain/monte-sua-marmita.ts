@@ -8,6 +8,14 @@
 
 export const PREFIXO_MARMITA = "[Monte sua Marmita] ";
 
+/**
+ * Produtos que o funil da marmita vende (nomes reais do catálogo). Fonte ÚNICA:
+ * a página `/encomenda/marmitas` monta o funil a partir daqui e a vitrine do
+ * cardápio usa a mesma lista pra não repetir esses SKUs (RC2 §20) — eles
+ * continuam existindo, com URL e dados; só não disputam a vitrine.
+ */
+export const MARMITA_PRODUTOS = ["Marmita de Costela G", "Marmita de Frango G"] as const;
+
 export type MontagemMarmita = {
   /** "1) 2x Costela G" */
   titulo: string;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { diaLabel, NOME_DIA, ORDEM_DIAS } from "./kitchen-copy";
+import { avisoDeDias, diaLabel, diasDisponiveis, NOME_DIA, ORDEM_DIAS } from "./kitchen-copy";
 
 describe("kitchen-copy (P9) — nome do dia derivado dos dados", () => {
   it("um único dia de cozinha → nome daquele dia", () => {
@@ -19,5 +19,21 @@ describe("kitchen-copy (P9) — nome do dia derivado dos dados", () => {
     for (const k of ORDEM_DIAS) expect(NOME_DIA[k]).toBeTruthy();
     expect(ORDEM_DIAS).toHaveLength(7);
     expect(new Set(ORDEM_DIAS).size).toBe(7);
+  });
+
+  it("dias disponíveis = availableDays ∩ dias de cozinha", () => {
+    const cozinha = { SAB: {}, DOM: {} };
+    expect(diasDisponiveis(cozinha, [{ availableDays: "SAB" }])).toEqual(["SAB"]);
+    expect(diasDisponiveis(cozinha, [{ availableDays: null }])).toEqual(["SAB", "DOM"]);
+    // item que só sai na sexta, mas a cozinha não abre sexta → nenhum dia
+    expect(diasDisponiveis(cozinha, [{ availableDays: "SEX" }])).toEqual([]);
+    // dois itens: vale a interseção
+    expect(diasDisponiveis(cozinha, [{ availableDays: "SAB" }, { availableDays: "SAB,DOM" }])).toEqual(["SAB"]);
+  });
+
+  it("aviso de dias é factual e nunca fica vazio", () => {
+    expect(avisoDeDias(["SAB"])).toBe("Sai sábado");
+    expect(avisoDeDias(["SAB", "DOM"])).toBe("Sai sábado e domingo");
+    expect(avisoDeDias([])).toBe("Sem dia de cozinha disponível no momento.");
   });
 });

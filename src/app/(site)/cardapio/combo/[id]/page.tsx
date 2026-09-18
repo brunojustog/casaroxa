@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { publicItemPath } from "@/domain/public-urls";
 import { MenuItemDetail } from "@/components/public/MenuItemDetail";
 import {
   getPublicMenuItem,
@@ -19,9 +20,13 @@ export async function generateMetadata({
     getSiteSettings(),
   ]);
   if (!item) return { title: "Combo não encontrado" };
+  // P5/RC2 §29: URL canônica é sempre a do SLUG (o id continua acessível e
+  // aponta pra cá) — sitemap, feeds e cards passam a falar a mesma língua.
+  const canonical = publicItemPath(item);
   const ogImage = item.imageUrl ?? "/logo.png";
   return {
     title: item.name,
+    alternates: { canonical },
     description:
       item.description ??
       item.ingredientsPublic ??

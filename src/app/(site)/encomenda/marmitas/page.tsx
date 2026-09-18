@@ -9,6 +9,7 @@ import {
   type DayKey,
 } from "@/lib/kitchen-schedule";
 import { NOME_DIA, ORDEM_DIAS, diaLabel } from "@/domain/kitchen-copy";
+import { MARMITA_PRODUTOS } from "@/domain/monte-sua-marmita";
 
 export const dynamic = "force-dynamic";
 
@@ -24,11 +25,12 @@ export const metadata: Metadata = {
  * observação da encomenda, que sai na comanda da cozinha. Nomes = produtos reais.
  */
 
+const [PRODUTO_COSTELA, PRODUTO_FRANGO] = MARMITA_PRODUTOS;
 const MISTURAS: Array<{ produto: string; tipo: "costela" | "frango"; label: string; meta: string }> = [
-  { produto: "Marmita de Costela G", tipo: "costela", label: "Costela", meta: "200 g de costela assada" },
-  { produto: "Marmita de Frango G", tipo: "frango", label: "Frango", meta: "¼ de frango assado" },
+  { produto: PRODUTO_COSTELA, tipo: "costela", label: "Costela", meta: "200 g de costela assada" },
+  { produto: PRODUTO_FRANGO, tipo: "frango", label: "Frango", meta: "¼ de frango assado" },
 ];
-const MAIS_PEDIDO = "Marmita de Costela G";
+const MAIS_PEDIDO = PRODUTO_COSTELA;
 
 export type LadoKey = "arroz" | "maionese" | "mandioca" | "farofa";
 

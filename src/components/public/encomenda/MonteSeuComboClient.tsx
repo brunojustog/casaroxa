@@ -95,7 +95,7 @@ const NOME_COMBO: Record<Tipo, string> = { costela: "Combo Costela", frango: "Co
 
 export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   const router = useRouter();
-  const { etapa, editando, ir, alcancada } = useBuilderNav(CONFIG);
+  const { etapa, editando, ir, alcancada, params } = useBuilderNav(CONFIG);
 
   const cliente = useBuilderCliente(data.pickupEnabled);
   const [erroEnvio, setErroEnvio] = useState<string | null>(null);
@@ -182,6 +182,25 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
 
   const temPedido = !!st.atual || st.combos.length > 0;
   useGuardaDeEtapa(CONFIG, etapa, { hyd, temAtual: !!st.atual, temPedido }, ir);
+
+  // Deep link `?combo=costela|frango` (cards da Home e do Cardápio): abre direto
+  // na escolha da carne com a família certa. `replace` para o voltar do navegador
+  // levar de volta à página de origem, não à vitrine do funil.
+  const familiaDoLink = params.get("combo");
+  useEffect(() => {
+    if (!hyd || etapa !== "inicio") return;
+    const tipo = familiaDoLink === "costela" || familiaDoLink === "frango" ? familiaDoLink : null;
+    if (!tipo || !data.carnes[tipo].some((c) => c.available)) return;
+    setSt((p) => ({
+      ...p,
+      atual:
+        p.atual && p.atual.tipo === tipo
+          ? p.atual
+          : { tipo, carneId: carnePadrao(tipo), escolhas: {}, reached: 1 },
+    }));
+    ir("carne", { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hyd, etapa, familiaDoLink]);
 
   // "Alcançado": ao chegar numa etapa, o total passa a somá-la.
   useEffect(() => {

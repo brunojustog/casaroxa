@@ -4,6 +4,7 @@ import { CalendarClock, Flame, ImageOff, PiggyBank } from "lucide-react";
 import { formatBRL } from "@/lib/format";
 import { MenuItemActions } from "./cart/MenuItemActions";
 import type { PublicMenuItem } from "@/server/services/public-menu.service";
+import { publicItemPath } from "@/domain/public-urls";
 
 export function MenuItemCard({
   item,
@@ -14,11 +15,7 @@ export function MenuItemCard({
    *  aviso de itens que dependem da cozinha sem dia fixo próprio. */
   kitchenDaysLabel?: string | null;
 }) {
-  const ref = item.slug ?? item.id;
-  const detailHref =
-    item.kind === "PRODUTO"
-      ? `/cardapio/produto/${ref}`
-      : `/cardapio/combo/${ref}`;
+  const detailHref = publicItemPath(item);
 
   // Aviso de disponibilidade: dia fixo próprio tem prioridade; senão, se depende
   // da cozinha, mostra os dias de funcionamento. Itens pronta-entrega: sem aviso.
