@@ -26,12 +26,25 @@ const ANCORA_NO_EMPORIO: Record<string, string> = {
 export type DestinoPedidoPublico =
   | { tipo: "rota"; href: string; rotulo: string }
   /** Não há caminho agora — mostrar o fato, nunca um CTA morto. */
-  | { tipo: "indisponivel"; aviso: string };
+  | { tipo: "indisponivel"; aviso: string }
+  /** O item NÃO é sob encomenda: quem manda é o fluxo normal de compra (carrinho). */
+  | { tipo: "compra_normal" };
 
-export function publicOrderDestination(
-  item: { category: string; requiresKitchen: boolean },
+/**
+ * Destino do CTA de um item **sob encomenda**.
+ *
+ * A precondição está no tipo, não num comentário (RC3-A.2 §15): a função recebe
+ * `sobEncomenda` e devolve `compra_normal` para qualquer item de pronta entrega. Sem
+ * isso, um queijo de Minas `ATIVO` — que está na prateleira e pode ser comprado agora —
+ * apareceria como "abre quando a próxima viagem for marcada" só porque a categoria é
+ * EMPORIO e não há viagem. A dependência de viagem vale para o universo que realmente
+ * depende dela: o sob encomenda.
+ */
+export function destinoDeItemSobEncomenda(
+  item: { category: string; requiresKitchen: boolean; sobEncomenda: boolean },
   contexto: { viagemAberta: boolean } = { viagemAberta: false },
 ): DestinoPedidoPublico {
+  if (!item.sobEncomenda) return { tipo: "compra_normal" };
   const categoria = String(item.category);
 
   // Minas: só dá para encomendar quando existe viagem de compra aberta. Sem viagem,
@@ -59,12 +72,21 @@ export function publicOrderDestination(
 }
 
 /**
- * O item pode ser comprado num PONTO parceiro?
+ * O item entra na VITRINE do ponto parceiro?
  *
- * Regra histórica, provada contra o código anterior ao RC3-A (§2): o ponto parceiro não
- * tem cozinha, e o catálogo do modo PONTO era literalmente
- * `catalog.filter((it) => it.category === "CONGELADOS")`. O servidor nunca restringiu
- * categoria por ponto — o gate sempre foi este filtro do cliente.
+ * Regra histórica de exibição, provada contra o código anterior ao RC3-A: o catálogo do
+ * modo PONTO era literalmente `catalog.filter((it) => it.category === "CONGELADOS")`.
+ *
+ * CORREÇÃO ao que o RC3-A.1 afirmou (RC3-A.2 §2): **o servidor TAMBÉM restringe** —
+ * `order-request.service.ts` rejeita, para `pickupPoint && kind !== "EMPORIO"`, qualquer
+ * combo e qualquer produto fora de `CONGELADOS`/`EMPORIO`. Ou seja, são duas regras
+ * diferentes e ambas existem:
+ *
+ *   vitrine (aqui)  = CONGELADOS            — o que o cliente vê e escolhe
+ *   servidor        = CONGELADOS + EMPORIO  — o que ele aceita gravar, sem combos
+ *
+ * A vitrine é a mais estreita de propósito; o servidor é a autoridade. Esta função é a
+ * de exibição — não relaxar o servidor para casar com ela, nem o contrário.
  *
  * É daqui que sai a disponibilidade da modalidade: uma superfície cujo catálogo não tem
  * nenhum item elegível não deve OFERECER o PONTO (RC3-A.1 §3) — oferecer uma opção que

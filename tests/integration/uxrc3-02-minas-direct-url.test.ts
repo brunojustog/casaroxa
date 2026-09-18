@@ -19,7 +19,7 @@ vi.mock("@/server/auth-helpers", () => {
 import { prisma } from "@/lib/prisma";
 import { getPublicMenuItem } from "@/server/services/public-menu.service";
 import { listOpenSupplyTrips } from "@/server/services/supply-trip.service";
-import { publicOrderDestination } from "@/domain/public-order-destination";
+import { destinoDeItemSobEncomenda } from "@/domain/public-order-destination";
 
 const PFX = "uxrc3b-";
 const SLUG = `${PFX}queijo-parmesao-defumado`;
@@ -62,7 +62,7 @@ async function destinoDaPaginaDeDetalhe(idOuSlug: string) {
   return {
     item,
     viagemAberta: viagens.length > 0,
-    destino: publicOrderDestination(item, { viagemAberta: viagens.length > 0 }),
+    destino: destinoDeItemSobEncomenda(item, { viagemAberta: viagens.length > 0 }),
   };
 }
 
@@ -81,7 +81,7 @@ describe("Minas SOB_ENCOMENDA — URL direta SEM viagem aberta (§8)", () => {
   it("o destino NÃO é /encomenda/assados — é o fato de que não há viagem", async () => {
     const { destino } = await destinoDaPaginaDeDetalhe(SLUG);
     expect(destino.tipo).toBe("indisponivel");
-    if (destino.tipo === "rota") throw new Error("não deveria haver rota");
+    if (destino.tipo !== "indisponivel") throw new Error("deveria estar indisponível");
     expect(destino.aviso).toMatch(/viagem/i);
   });
 });

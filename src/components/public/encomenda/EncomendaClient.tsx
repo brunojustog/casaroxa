@@ -95,6 +95,7 @@ export function EncomendaClient({
   deliveryEnabled,
   pickupEnabled,
   pickupPoints = [],
+  ehFluxoDoPonto = false,
   defaultPointSlug = null,
   deliveryFee = 0,
 }: {
@@ -103,6 +104,8 @@ export function EncomendaClient({
   deliveryEnabled: boolean;
   pickupEnabled: boolean;
   pickupPoints?: PickupPointOption[];
+  /** true quando esta tela JÁ é o fluxo do ponto parceiro (evita atalho para si mesma). */
+  ehFluxoDoPonto?: boolean;
   defaultPointSlug?: string | null;
   /// Taxa de entrega automática (0 = não cobra).
   deliveryFee?: number;
@@ -295,12 +298,17 @@ export function EncomendaClient({
               <strong>congelados</strong> e itens do empório — a cozinha quente
               (assados e acompanhamentos) é só com retirada ou delivery em Jaú.
             </p>
-            <Link
-              href={`/emporio/encomenda${selectedPoint ? `?ponto=${selectedPoint.slug}` : ""}`}
-              className="mt-1.5 inline-block font-semibold text-roxa-700 hover:underline"
-            >
-              Ver queijos, doces e quitutes do empório →
-            </Link>
+            {/* Quando ESTE já é o fluxo do ponto, o atalho apontaria para a própria
+                página — explicação sem link é melhor do que link que não leva a lugar
+                nenhum (RC3-A.2). */}
+            {!ehFluxoDoPonto && (
+              <Link
+                href={`/emporio/encomenda${selectedPoint ? `?ponto=${selectedPoint.slug}` : ""}`}
+                className="mt-1.5 inline-block font-semibold text-roxa-700 hover:underline"
+              >
+                Ver queijos, doces e quitutes do empório →
+              </Link>
+            )}
           </div>
         )}
 

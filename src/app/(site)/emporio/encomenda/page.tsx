@@ -3,7 +3,10 @@ import Link from "next/link";
 import Image from "next/image";
 import { ArrowLeft, Bus, MessageCircle, ShoppingBasket, Store } from "lucide-react";
 import { EmporioEncomendaClient } from "@/components/public/emporio/EmporioEncomendaClient";
-import { getSiteSettings } from "@/server/services/public-menu.service";
+import { EncomendaClient } from "@/components/public/encomenda/EncomendaClient";
+import { PontoParceiroHeader } from "@/components/public/emporio/PontoParceiroHeader";
+import { getPublicMenu, getSiteSettings } from "@/server/services/public-menu.service";
+import { pontoParceiroCatalog } from "@/domain/merchandising";
 import { listOpenSupplyTrips } from "@/server/services/supply-trip.service";
 import { getAllStockBalances } from "@/server/services/stock.service";
 import { whatsappLink } from "@/lib/whatsapp";
@@ -25,6 +28,81 @@ export default async function EmporioEncomendaPage({
 }) {
   const sp = await searchParams;
   const pontoSlug = typeof sp.ponto === "string" ? sp.ponto : null;
+
+  // PONTO PARCEIRO (RC3-A.2 §6/§7): encomendar congelados para retirar num ponto é um
+  // fluxo INDEPENDENTE da viagem de compra a Minas — sempre foi, e continua sendo. Só a
+  // casa comercial dos congelados mudou no RC2; o fulfillment do ponto não.
+  //
+  // Por isso esta rota tem duas semânticas: com `?ponto=` válido ela é o fluxo do ponto
+  // (sem SupplyTrip); sem `?ponto=` ela é a encomenda de Minas, atrelada à viagem.
+  if (pontoSlug) {
+    const [ponto, menu, settingsPonto, leadRow] = await Promise.all([
+      prisma.pickupPoint.findFirst({
+        where: { slug: pontoSlug, active: true },
+        select: { id: true, slug: true, name: true, schedule: true },
+      }),
+      getPublicMenu(),
+      getSiteSettings(),
+      prisma.settings.findUnique({ where: { id: 1 }, select: { orderLeadTimeHours: true } }),
+    ]);
+
+    // §8 — ponto inexistente ou desativado NÃO pode cair na viagem de Minas por acidente.
+    if (!ponto) {
+      return (
+        <div className="space-y-6">
+          <PontoParceiroHeader ponto={null} />
+          <div className="space-y-4 rounded-xl border border-dashed border-amber-300 bg-white p-8 text-center">
+            <p className="text-sm text-slate-700">
+              Não encontramos esse ponto de retirada — ele pode ter saído de operação.
+            </p>
+            <div className="flex flex-wrap justify-center gap-3">
+              <Link
+                href="/emporio"
+                className="inline-flex items-center gap-1.5 rounded-md bg-roxa-700 px-5 py-3 text-sm font-semibold text-white hover:bg-roxa-800"
+              >
+                <Store className="h-4 w-4" />
+                Ver o Empório
+              </Link>
+              <Link
+                href="/emporio/encomenda"
+                className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 px-5 py-3 text-sm font-semibold text-amber-900 hover:bg-amber-50"
+              >
+                <Bus className="h-4 w-4" />
+                Encomendar de Minas
+              </Link>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const congelados = pontoParceiroCatalog(menu);
+    const leadHoursPonto = leadRow?.orderLeadTimeHours ?? 48;
+
+    return (
+      <div className="space-y-6">
+        <PontoParceiroHeader ponto={ponto} leadHours={leadHoursPonto} />
+        <EncomendaClient
+          catalog={congelados.map((i) => ({
+            kind: i.kind,
+            id: i.id,
+            name: i.name,
+            description: i.description,
+            imageUrl: i.imageUrl,
+            priceCents: Math.round(i.price * 100),
+            category: i.category,
+          }))}
+          leadHours={leadHoursPonto}
+          deliveryEnabled={settingsPonto.deliveryEnabled}
+          pickupEnabled={settingsPonto.pickupEnabled}
+          deliveryFee={settingsPonto.deliveryFee}
+          pickupPoints={[ponto]}
+          defaultPointSlug={ponto.slug}
+          ehFluxoDoPonto
+        />
+      </div>
+    );
+  }
 
   const [products, trips, settings, pickupPoints, allEmporio, balances] =
     await Promise.all([

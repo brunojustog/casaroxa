@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   elegivelParaPontoParceiro,
-  publicOrderDestination,
+  destinoDeItemSobEncomenda,
 } from "./public-order-destination";
 
 /**
@@ -13,15 +13,19 @@ import {
  * Status operacional não define casa comercial.
  */
 
-const item = (category: string, requiresKitchen = true) => ({ category, requiresKitchen });
+const item = (category: string, requiresKitchen = true, sobEncomenda = true) => ({
+  category,
+  requiresKitchen,
+  sobEncomenda,
+});
 
 const COZINHA = ["FRANGO", "COSTELA", "SUINOS", "ACOMPANHAMENTOS", "BEBIDAS", "EXTRAS", "COMBOS"];
 const FORA_DA_COZINHA = ["EMPORIO", "CONGELADOS", "CASA_CHURRASCO"];
 
-describe("publicOrderDestination — invariante de roteamento", () => {
+describe("destinoDeItemSobEncomenda — invariante de roteamento", () => {
   it("famílias da cozinha vão para o fluxo avançado de assados", () => {
     for (const c of COZINHA) {
-      expect(publicOrderDestination(item(c, true))).toEqual({
+      expect(destinoDeItemSobEncomenda(item(c, true))).toEqual({
         tipo: "rota",
         href: "/encomenda/assados",
         rotulo: "Fazer encomenda",
@@ -32,19 +36,19 @@ describe("publicOrderDestination — invariante de roteamento", () => {
   it("NENHUMA família de prateleira aponta para /encomenda/assados", () => {
     for (const c of FORA_DA_COZINHA) {
       for (const viagemAberta of [false, true]) {
-        const d = publicOrderDestination(item(c, false), { viagemAberta });
+        const d = destinoDeItemSobEncomenda(item(c, false), { viagemAberta });
         if (d.tipo === "rota") expect(d.href).not.toBe("/encomenda/assados");
       }
     }
   });
 
   it("congelados e Casa & Churrasco levam à sua âncora no Empório", () => {
-    expect(publicOrderDestination(item("CONGELADOS", false))).toEqual({
+    expect(destinoDeItemSobEncomenda(item("CONGELADOS", false))).toEqual({
       tipo: "rota",
       href: "/emporio#congelados",
       rotulo: "Ver no Empório",
     });
-    expect(publicOrderDestination(item("CASA_CHURRASCO", false))).toEqual({
+    expect(destinoDeItemSobEncomenda(item("CASA_CHURRASCO", false))).toEqual({
       tipo: "rota",
       href: "/emporio#casa-churrasco",
       rotulo: "Ver no Empório",
@@ -52,21 +56,21 @@ describe("publicOrderDestination — invariante de roteamento", () => {
   });
 
   it("prateleira de família nova cai no Empório, nunca nos assados", () => {
-    const d = publicOrderDestination(item("FAMILIA_QUE_AINDA_NAO_EXISTE", false));
+    const d = destinoDeItemSobEncomenda(item("FAMILIA_QUE_AINDA_NAO_EXISTE", false));
     expect(d).toEqual({ tipo: "rota", href: "/emporio", rotulo: "Ver no Empório" });
   });
 
   it("o status não decide nada — a categoria decide", () => {
     // Mesmo item "sob encomenda" nas duas famílias: destinos diferentes.
-    expect(publicOrderDestination(item("SUINOS", true)).tipo).toBe("rota");
-    const emporio = publicOrderDestination(item("EMPORIO", false), { viagemAberta: false });
+    expect(destinoDeItemSobEncomenda(item("SUINOS", true)).tipo).toBe("rota");
+    const emporio = destinoDeItemSobEncomenda(item("EMPORIO", false), { viagemAberta: false });
     expect(emporio.tipo).toBe("indisponivel");
   });
 });
 
-describe("publicOrderDestination — Minas depende de viagem aberta", () => {
+describe("destinoDeItemSobEncomenda — Minas depende de viagem aberta", () => {
   it("SEM viagem: nenhum CTA, só o fato", () => {
-    const d = publicOrderDestination(item("EMPORIO", false), { viagemAberta: false });
+    const d = destinoDeItemSobEncomenda(item("EMPORIO", false), { viagemAberta: false });
     expect(d.tipo).toBe("indisponivel");
     if (d.tipo === "indisponivel") {
       expect(d.aviso).toMatch(/viagem/i);
@@ -75,7 +79,7 @@ describe("publicOrderDestination — Minas depende de viagem aberta", () => {
   });
 
   it("COM viagem: leva ao fluxo de encomenda do Empório", () => {
-    expect(publicOrderDestination(item("EMPORIO", false), { viagemAberta: true })).toEqual({
+    expect(destinoDeItemSobEncomenda(item("EMPORIO", false), { viagemAberta: true })).toEqual({
       tipo: "rota",
       href: "/emporio/encomenda",
       rotulo: "Encomendar na próxima viagem",
@@ -83,7 +87,7 @@ describe("publicOrderDestination — Minas depende de viagem aberta", () => {
   });
 
   it("sem contexto, assume o caso conservador (sem viagem)", () => {
-    expect(publicOrderDestination(item("EMPORIO", false)).tipo).toBe("indisponivel");
+    expect(destinoDeItemSobEncomenda(item("EMPORIO", false)).tipo).toBe("indisponivel");
   });
 });
 
@@ -98,5 +102,30 @@ describe("elegivelParaPontoParceiro — semântica histórica", () => {
   it("um catálogo de cozinha não tem NENHUM item elegível a ponto", () => {
     const catalogo = COZINHA.map((c) => ({ category: c }));
     expect(catalogo.some(elegivelParaPontoParceiro)).toBe(false);
+  });
+});
+
+describe("precondição explícita: pronta entrega nunca fica indisponível (§14/§15)", () => {
+  it("EMPORIO ATIVO de prateleira devolve compra_normal, mesmo sem viagem", () => {
+    const pronta = { category: "EMPORIO", requiresKitchen: false, sobEncomenda: false };
+    expect(destinoDeItemSobEncomenda(pronta, { viagemAberta: false })).toEqual({
+      tipo: "compra_normal",
+    });
+  });
+
+  it("nenhuma família de pronta entrega vira 'indisponivel' por falta de viagem", () => {
+    for (const c of [...COZINHA, ...FORA_DA_COZINHA]) {
+      const d = destinoDeItemSobEncomenda(
+        { category: c, requiresKitchen: false, sobEncomenda: false },
+        { viagemAberta: false },
+      );
+      expect(d.tipo).toBe("compra_normal");
+    }
+  });
+
+  it("a mesma categoria muda de resposta conforme sobEncomenda — a precondição é do tipo", () => {
+    const base = { category: "EMPORIO", requiresKitchen: false };
+    expect(destinoDeItemSobEncomenda({ ...base, sobEncomenda: false }).tipo).toBe("compra_normal");
+    expect(destinoDeItemSobEncomenda({ ...base, sobEncomenda: true }).tipo).toBe("indisponivel");
   });
 });

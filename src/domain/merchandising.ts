@@ -18,6 +18,7 @@
  */
 
 import type { PublicMenuCategory, PublicMenuItem } from "@/server/services/public-menu.service";
+import { elegivelParaPontoParceiro } from "./public-order-destination";
 
 /** Categorias que formam a seção "Encomende seu assado". */
 const CATEGORIAS_ASSADOS = new Set(["FRANGO", "COSTELA", "SUINOS"]);
@@ -169,6 +170,22 @@ export function encomendaAssadosCatalog(
       combos: m.combosProntos,
     },
   };
+}
+
+/**
+ * Catálogo do PONTO PARCEIRO (RC3-A.2 §9) — o que o cliente pode encomendar para
+ * retirar num ponto, como sempre pôde: congelados.
+ *
+ * Esta vitrine **não** foi ampliada porque os congelados mudaram de casa comercial no
+ * RC2. Mudança de IA não autoriza ampliar fulfillment: Minas sob encomenda depende de
+ * viagem de compra, Casa & Churrasco nunca saiu por ponto, e o servidor continua sendo
+ * a autoridade (ver `elegivelParaPontoParceiro`).
+ */
+export function pontoParceiroCatalog(menu: PublicMenuCategory[]): PublicMenuItem[] {
+  return menu
+    .filter((c) => String(c.category) !== "COMBOS")
+    .flatMap((c) => c.items)
+    .filter((i) => i.kind === "PRODUTO" && elegivelParaPontoParceiro(i));
 }
 
 /** Título honesto da seção 4 do cardápio: só cita bebidas se houver bebida. */

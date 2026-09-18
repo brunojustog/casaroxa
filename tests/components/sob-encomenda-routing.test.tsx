@@ -142,6 +142,28 @@ describe("as outras famílias de prateleira (§6)", () => {
   });
 });
 
+describe("pronta entrega do Empório nunca fica indisponível (§14/§16)", () => {
+  const PRONTA = item({
+    name: "Doce de Leite Pastoso",
+    category: "EMPORIO" as never,
+    sobEncomenda: false,
+    requiresKitchen: false,
+  });
+
+  it("queijo/doce ATIVO de prateleira mantém a compra normal, sem viagem aberta", () => {
+    render(<MenuItemCard item={PRONTA} viagemAberta={false} />);
+    expect(screen.getByRole("button", { name: /Adicionar ao carrinho/i })).toBeTruthy();
+    expect(screen.queryByText(/próxima viagem/i)).toBeNull();
+    expect(hrefs()).not.toContain("/emporio/encomenda");
+  });
+
+  it("e na página de detalhe também", () => {
+    render(<MenuItemDetail item={PRONTA} viagemAberta={false} />);
+    expect(screen.queryByText(/próxima viagem/i)).toBeNull();
+    expect(screen.queryByText(/Faça seu pedido com/i)).toBeNull();
+  });
+});
+
 describe("a cozinha continua indo para os assados", () => {
   it("suíno sob encomenda (existem 9 no catálogo, fora da vitrine)", () => {
     render(
