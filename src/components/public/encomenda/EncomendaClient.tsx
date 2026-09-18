@@ -329,9 +329,22 @@ export function EncomendaClient({
           if (sections.length === 0)
             return (
               <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-6 text-center text-sm text-slate-600">
-                {isPonto
-                  ? "Ainda não há congelados disponíveis pra encomenda no ponto parceiro — use o link do empório acima."
-                  : "Nenhum item disponível pra encomenda no momento."}
+                {isPonto ? (
+                  // O ponto parceiro vende congelados/empório, e desde o RC2 essa família
+                  // tem UMA casa comercial: o Empório. Em vez de um beco sem saída, o
+                  // cliente vai direto para o fluxo que atende o ponto dele.
+                  <>
+                    O ponto parceiro entrega congelados e itens do empório.{" "}
+                    <Link
+                      href={`/emporio/encomenda${selectedPoint ? `?ponto=${selectedPoint.slug}` : ""}`}
+                      className="font-semibold text-roxa-700 underline underline-offset-2 hover:text-roxa-900"
+                    >
+                      Encomendar no{selectedPoint ? ` ${selectedPoint.name}` : " ponto parceiro"} →
+                    </Link>
+                  </>
+                ) : (
+                  "Nenhum item disponível pra encomenda no momento."
+                )}
               </div>
             );
           return (

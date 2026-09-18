@@ -2,6 +2,14 @@ import { NextResponse } from "next/server";
 import { auth } from "@/server/auth";
 import { getOrderRequestById } from "@/server/services/order-request.service";
 import { lerMontagemMarmita } from "@/domain/monte-sua-marmita";
+import {
+  colunasDoPapel,
+  formatThermalDestaque,
+  formatThermalItem,
+  formatThermalTexto,
+  quantidadeLabel,
+  type ThermalLine,
+} from "@/domain/thermal-print";
 
 export const dynamic = "force-dynamic";
 
@@ -9,15 +17,10 @@ export const dynamic = "force-dynamic";
 // térmica em latin1, então os controles passam intactos):
 const GRANDE = "\x1d\x21\x11"; // GS ! — dobro de largura e altura
 const NORMAL = "\x1d\x21\x00";
-/** 42 = 80 mm (caixa) · 32 = 58 mm (Bluetooth da cozinha). Vem em `?w=`. */
-const W_PADRAO = 42;
-function colunas(r: Request) {
-  const w = Number(new URL(r.url).searchParams.get("w"));
-  return Number.isInteger(w) && w >= 24 && w <= 48 ? w : W_PADRAO;
-}
 
-function qty(q: number) {
-  return Number.isInteger(q) ? `${q}x` : `${q.toFixed(3).replace(".", ",")}kg`;
+/** ThermalLine → texto com os comandos ESC/POS. O layout mora em `thermal-print`. */
+function render(linhas: ThermalLine[]): string[] {
+  return linhas.map((l) => (l.grande ? `${GRANDE}${l.texto}${NORMAL}` : l.texto));
 }
 
 /**
@@ -29,10 +32,8 @@ export async function GET(
   httpReq: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const W = colunas(httpReq);
+  const W = colunasDoPapel(new URL(httpReq.url).searchParams.get("w"));
   const hr = () => "-".repeat(W);
-  const GRANDE_MAX = Math.floor(W / 2); // letra dobrada = metade das colunas
-  const NOME_MAX = Math.max(8, GRANDE_MAX - 2); // 42 → 19 (como sempre foi) · 32 → 14
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Não autorizado" }, { status: 401 });
@@ -58,39 +59,48 @@ export async function GET(
   });
 
   const L: string[] = [];
-  L.push(`${GRANDE}== COZINHA ==${NORMAL}`);
-  L.push(`${GRANDE}ENCOMENDA ER-${req.number}${NORMAL}`);
-  L.push(`${GRANDE}p/ ${quando}${NORMAL}`);
-  L.push(`${modo}${req.pickupPoint ? ` · ${req.pickupPoint.name}` : ""}`.slice(0, W));
-  if (req.customerName) L.push(`Cliente: ${req.customerName}`.slice(0, W));
+  L.push(...render(formatThermalDestaque({ largura: W, texto: "== COZINHA ==" })));
+  L.push(...render(formatThermalDestaque({ largura: W, texto: `ENCOMENDA ER-${req.number}` })));
+  L.push(...render(formatThermalDestaque({ largura: W, texto: `p/ ${quando}` })));
+  L.push(
+    ...render(
+      formatThermalTexto(W, `${modo}${req.pickupPoint ? ` · ${req.pickupPoint.name}` : ""}`),
+    ),
+  );
+  if (req.customerName) {
+    L.push(...render(formatThermalTexto(W, `Cliente: ${req.customerName}`)));
+  }
   L.push(hr());
   for (const it of req.items) {
     const name = it.product?.name ?? it.combo?.name ?? "Item";
-    L.push(`${GRANDE}${qty(Number(it.quantity))} ${name.slice(0, NOME_MAX)}${NORMAL}`);
-    if (name.length > NOME_MAX) L.push(`   ${name.slice(NOME_MAX, NOME_MAX + W - 3)}`);
+    L.push(
+      ...render(
+        formatThermalItem({
+          largura: W,
+          quantidade: quantidadeLabel(Number(it.quantity)),
+          nome: name,
+        }),
+      ),
+    );
   }
   L.push(hr());
   // Monte a sua Marmita: montagem de cada marmita em letra grande (o "sem X" em destaque).
   const { montagem, resto } = lerMontagemMarmita(req.notes);
   if (montagem.length > 0) {
-    L.push(`${GRANDE}MONTAGEM:${NORMAL}`);
+    L.push(...render(formatThermalDestaque({ largura: W, texto: "MONTAGEM:" })));
     for (const m of montagem) {
-      L.push(`${GRANDE}${m.titulo.slice(0, GRANDE_MAX)}${NORMAL}`);
-      for (const d of m.detalhes) L.push(`${GRANDE}  ${d.slice(0, NOME_MAX)}${NORMAL}`);
+      L.push(...render(formatThermalDestaque({ largura: W, texto: m.titulo })));
+      for (const d of m.detalhes) {
+        L.push(...render(formatThermalDestaque({ largura: W, texto: d, prefixo: "  " })));
+      }
     }
     L.push(hr());
   }
   if (resto) {
     const obs = resto.replace(/\s+/g, " ").trim();
     if (obs) {
-      L.push(`${GRANDE}OBS:${NORMAL}`);
-      let line = obs;
-      while (line.length > W) {
-        const cut = line.lastIndexOf(" ", W);
-        L.push(line.slice(0, cut > 0 ? cut : W));
-        line = line.slice(cut > 0 ? cut : W).trim();
-      }
-      L.push(line);
+      L.push(...render(formatThermalDestaque({ largura: W, texto: "OBS:" })));
+      L.push(...render(formatThermalTexto(W, obs)));
       L.push(hr());
     }
   }

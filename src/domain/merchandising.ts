@@ -125,6 +125,52 @@ export function emporioMerchandising(
   };
 }
 
+export type EncomendaAssadosCatalogo = {
+  /** O que o fluxo avançado oferece, na ordem: assados primeiro, acompanhamentos depois. */
+  itens: PublicMenuItem[];
+  assados: PublicMenuItem[];
+  acompanhamentos: PublicMenuItem[];
+  /** Fora do fluxo, por decisão comercial — só para conferência/telemetria. */
+  foraDoFluxo: {
+    /** Prateleira: mora no Empório (RC2 §6 — uma casa comercial por família). */
+    prateleira: PublicMenuItem[];
+    /** Tem montador guiado próprio (marmitas) — não duplicar descoberta. */
+    montador: PublicMenuItem[];
+    /** Combos prontos: têm entrada própria no Hub (`/encomenda/combos`). */
+    combos: PublicMenuItem[];
+  };
+};
+
+/**
+ * Catálogo do fluxo avançado `/encomenda/assados` — "vários itens para outro dia".
+ *
+ * Deriva do MESMO merchandising do cardápio (RC3-A §8/§9): a regra é estrutural
+ * (`requiresKitchen` + categoria do enum), nunca o nome do produto, e a decisão de
+ * ONDE cada família mora fica num lugar só. O que entra é o que sai da cozinha —
+ * assados e os acompanhamentos que compõem o pedido.
+ *
+ * Fica de fora, de propósito:
+ *  - congelados / empório / Casa & Churrasco → viraram Empório no RC2 (`!requiresKitchen`);
+ *  - marmitas → `/encomenda/marmitas` resolve melhor (vem em `nomesDeMontador`);
+ *  - combos prontos → `/encomenda/combos` é a porta deles no Hub.
+ */
+export function encomendaAssadosCatalog(
+  menu: PublicMenuCategory[],
+  nomesDeMontador: readonly string[] = [],
+): EncomendaAssadosCatalogo {
+  const m = cardapioMerchandising(menu, nomesDeMontador);
+  return {
+    itens: [...m.assados, ...m.acompanhamentos],
+    assados: m.assados,
+    acompanhamentos: m.acompanhamentos,
+    foraDoFluxo: {
+      prateleira: m.movidosParaEmporio,
+      montador: m.resolvidosPorMontador,
+      combos: m.combosProntos,
+    },
+  };
+}
+
 /** Título honesto da seção 4 do cardápio: só cita bebidas se houver bebida. */
 export function tituloAcompanhamentos(itens: PublicMenuItem[]): string {
   const temBebida = itens.some((i) => String(i.category) === "BEBIDAS");

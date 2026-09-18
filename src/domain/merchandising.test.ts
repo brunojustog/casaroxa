@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   cardapioMerchandising,
   emporioMerchandising,
+  encomendaAssadosCatalog,
   tituloAcompanhamentos,
 } from "./merchandising";
 import type { PublicMenuCategory, PublicMenuItem } from "@/server/services/public-menu.service";
@@ -166,5 +167,62 @@ describe("título honesto da seção de acompanhamentos", () => {
         item({ id: "b", name: "Coca", category: "BEBIDAS" as never }),
       ]),
     ).toBe("Acompanhamentos e bebidas");
+  });
+});
+
+describe("catálogo do fluxo avançado /encomenda/assados (RC3-A §8)", () => {
+  it("oferece os assados e os acompanhamentos da cozinha, nessa ordem", () => {
+    const c = encomendaAssadosCatalog(MENU, MARMITAS);
+    expect(c.assados.map((i) => i.name).sort()).toEqual([
+      "Costela 1kg",
+      "Costela 500g",
+      "Frango Assado Inteiro",
+    ]);
+    expect(c.acompanhamentos.map((i) => i.name).sort()).toEqual([
+      "Arroz Branco",
+      "Farofa da Casa 280g",
+    ]);
+    expect(c.itens.map((i) => i.name)).toEqual([
+      ...c.assados.map((i) => i.name),
+      ...c.acompanhamentos.map((i) => i.name),
+    ]);
+  });
+
+  it("NENHUM item de prateleira entra — congelados e empório moram no Empório (RC2)", () => {
+    const c = encomendaAssadosCatalog(MENU, MARMITAS);
+    expect(c.itens.every((i) => i.requiresKitchen)).toBe(true);
+    expect(c.itens.map((i) => i.name)).not.toContain("Coxinha congelada");
+    expect(c.foraDoFluxo.prateleira.map((i) => i.name)).toContain("Coxinha congelada");
+  });
+
+  it("marmitas ficam de fora — elas têm montador guiado próprio", () => {
+    const c = encomendaAssadosCatalog(MENU, MARMITAS);
+    expect(c.itens.map((i) => i.name)).not.toContain("Marmita de Costela G");
+    expect(c.itens.map((i) => i.name)).not.toContain("Marmita de Frango G");
+    expect(c.foraDoFluxo.montador.map((i) => i.name).sort()).toEqual([
+      "Marmita de Costela G",
+      "Marmita de Frango G",
+    ]);
+  });
+
+  it("combos prontos ficam de fora — a porta deles no Hub é /encomenda/combos", () => {
+    const c = encomendaAssadosCatalog(MENU, MARMITAS);
+    expect(c.itens.every((i) => i.kind === "PRODUTO")).toBe(true);
+    expect(c.foraDoFluxo.combos.map((i) => i.name).sort()).toEqual([
+      "Combo Costela 1kg",
+      "Combo Frango",
+    ]);
+  });
+
+  it("a regra é estrutural: sem a lista de montador, a marmita volta (nada de filtro por nome solto)", () => {
+    const c = encomendaAssadosCatalog(MENU);
+    expect(c.itens.map((i) => i.name)).toContain("Marmita de Frango G");
+  });
+
+  it("é derivado do MESMO merchandising do cardápio — uma decisão comercial só", () => {
+    const c = encomendaAssadosCatalog(MENU, MARMITAS);
+    const m = cardapioMerchandising(MENU, MARMITAS);
+    expect(c.assados).toEqual(m.assados);
+    expect(c.acompanhamentos).toEqual(m.acompanhamentos);
   });
 });

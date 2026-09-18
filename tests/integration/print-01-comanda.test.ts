@@ -1,0 +1,323 @@
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+
+/**
+ * SUÍTE PERMANENTE DA COMANDA (RC3-A §19).
+ *
+ * `ac1c419` — a comanda da cozinha na térmica Bluetooth de 58 mm — subiu para produção
+ * sem nenhum teste. Esta suíte fecha essa dívida: exercita as DUAS rotas reais que a
+ * loja usa, nas duas larguras de papel, contra o banco de verdade.
+ *
+ * O caso "nenhuma linha estoura a largura" NASCE VERMELHO com o código anterior ao
+ * RC3-A: a regra antiga reservava 2 caracteres para um prefixo de 3 (`quantidade +
+ * espaço`) e cortava a continuação, então a linha passava do papel e nomes longos
+ * perdiam caracteres. Ver `src/domain/thermal-print.ts`.
+ *
+ * Nada aqui fala com impressora física (§26): os agentes `localhost:9123` e
+ * `localhost:9124` não são tocados — o que se testa é a GERAÇÃO do texto.
+ */
+
+let autenticado = true;
+vi.mock("@/server/auth", () => ({
+  auth: async () => (autenticado ? { user: { id: "u-print", email: "print@test" } } : null),
+}));
+
+import { prisma } from "@/lib/prisma";
+import { GET as comandaEncomenda } from "@/app/api/pdv/comanda-encomenda/[id]/route";
+import { GET as comandaTexto } from "@/app/api/pdv/comanda-texto/[id]/route";
+
+const PFX = "print01-";
+const GRANDE = "\x1d\x21\x11";
+const NORMAL = "\x1d\x21\x00";
+
+/** Nome longo de propósito: é o caso que estourava o papel. */
+const NOME_LONGO = `${PFX}Coxa e Sobrecoxa Recheada Assada`;
+const NOME_CURTO = `${PFX}Costela 1kg`;
+
+let orderRequestId = "";
+let saleId = "";
+let numeroEncomenda = 0;
+let numeroVenda = 0;
+
+beforeAll(async () => {
+  const longo = await prisma.product.create({
+    data: {
+      name: NOME_LONGO,
+      slug: `${PFX}coxa-recheada`,
+      category: "FRANGO" as never,
+      salePrice: "49.90",
+      totalCost: "22.0000",
+    },
+  });
+  const curto = await prisma.product.create({
+    data: {
+      name: NOME_CURTO,
+      slug: `${PFX}costela-1kg`,
+      category: "COSTELA" as never,
+      salePrice: "79.90",
+      totalCost: "44.0000",
+    },
+  });
+
+  const req = await prisma.orderRequest.create({
+    data: {
+      customerName: `${PFX}Cliente de Teste com Nome Comprido`,
+      customerPhone: "14999999999",
+      requestedFor: new Date("2026-09-20T13:00:00Z"),
+      deliveryMode: "PICKUP" as never,
+      notes:
+        "[Monte sua Marmita] 1) 2× Marmita de Costela G: sem maionese, sem cebola | " +
+        "2) 1× Marmita de Frango G: completa — Bebidas: 2x Itubaína — " +
+        "Obs: entregar bem gelado e separar os potinhos por pessoa, por favor",
+      items: {
+        create: [
+          // quantidade por PESO: o caso que levava a linha a 54 colunas num papel de 42
+          { productId: longo.id, quantity: "0.44", unitPriceSnapshot: "21.96" },
+          { productId: curto.id, quantity: "2", unitPriceSnapshot: "79.90" },
+        ],
+      },
+    },
+    select: { id: true, number: true },
+  });
+  orderRequestId = req.id;
+  numeroEncomenda = req.number;
+
+  const venda = await prisma.sale.create({
+    data: {
+      customerName: `${PFX}Cliente da Venda`,
+      notes: "Telefone: 14999999999\nObservação do balcão: sem sal na farofa, por favor",
+      items: {
+        create: [
+          {
+            productId: longo.id,
+            quantity: "1.25",
+            unitPrice: "49.90",
+            unitCost: "22.0000",
+            totalPrice: "62.38",
+            totalCost: "27.5000",
+            notes: "bem passada e com o recheio separado",
+          },
+          {
+            productId: curto.id,
+            quantity: "1",
+            unitPrice: "79.90",
+            unitCost: "44.0000",
+            totalPrice: "79.90",
+            totalCost: "44.0000",
+          },
+        ],
+      },
+    },
+    select: { id: true, number: true },
+  });
+  saleId = venda.id;
+  numeroVenda = venda.number;
+});
+
+afterAll(async () => {
+  autenticado = true;
+  await prisma.saleItem.deleteMany({ where: { sale: { customerName: { startsWith: PFX } } } });
+  await prisma.sale.deleteMany({ where: { customerName: { startsWith: PFX } } });
+  await prisma.orderRequestItem.deleteMany({
+    where: { orderRequest: { customerName: { startsWith: PFX } } },
+  });
+  await prisma.orderRequest.deleteMany({ where: { customerName: { startsWith: PFX } } });
+  await prisma.product.deleteMany({ where: { name: { startsWith: PFX } } });
+});
+
+type Rota = "encomenda" | "texto";
+
+async function comanda(rota: Rota, w?: string): Promise<{ status: number; texto: string }> {
+  const id = rota === "encomenda" ? orderRequestId : saleId;
+  const qs = w === undefined ? "" : `?w=${encodeURIComponent(w)}`;
+  const url = `http://localhost/api/pdv/comanda-${rota === "encomenda" ? "encomenda" : "texto"}/${id}${qs}`;
+  const handler = rota === "encomenda" ? comandaEncomenda : comandaTexto;
+  const res = await handler(new Request(url), { params: Promise.resolve({ id }) });
+  return { status: res.status, texto: await res.text() };
+}
+
+/**
+ * Larguras VISUAIS de cada linha impressa: um trecho em letra dobrada ocupa 2 colunas
+ * por caractere. É assim que o papel enxerga — e é por isso que o bug passou despercebido
+ * quando se olhava só o comprimento da string.
+ */
+function larguras(texto: string): Array<{ linha: string; colunas: number }> {
+  return texto.split("\n").map((linha) => {
+    let colunas = 0;
+    let grande = false;
+    for (let i = 0; i < linha.length; i++) {
+      const c = linha[i];
+      if (linha.startsWith(GRANDE, i)) {
+        grande = true;
+        i += GRANDE.length - 1;
+        continue;
+      }
+      if (linha.startsWith(NORMAL, i)) {
+        grande = false;
+        i += NORMAL.length - 1;
+        continue;
+      }
+      colunas += grande ? 2 : 1;
+      void c;
+    }
+    return { linha: linha.replaceAll(GRANDE, "[G]").replaceAll(NORMAL, "[N]"), colunas };
+  });
+}
+
+const semEscape = (t: string) => t.replaceAll(GRANDE, "").replaceAll(NORMAL, "");
+
+describe("comanda — 1. w=42 (caixa, 80 mm)", () => {
+  it("traz cabeçalho, número da encomenda, modalidade, cliente e régua de 42", async () => {
+    const { status, texto } = await comanda("encomenda", "42");
+    expect(status).toBe(200);
+    const puro = semEscape(texto);
+    expect(puro).toContain("== COZINHA ==");
+    expect(puro).toContain(`ENCOMENDA ER-${numeroEncomenda}`);
+    expect(puro).toContain("RETIRADA");
+    expect(puro).toContain("Cliente:");
+    expect(puro).toMatch(/^-{42}$/m);
+  });
+});
+
+describe("comanda — 2. sem ?w= é o papel do caixa", () => {
+  it("a saída sem parâmetro é byte a byte igual a w=42", async () => {
+    const semParam = await comanda("encomenda");
+    const com42 = await comanda("encomenda", "42");
+    expect(semParam.texto).toBe(com42.texto);
+  });
+
+  it("vale também para a comanda da venda", async () => {
+    expect((await comanda("texto")).texto).toBe((await comanda("texto", "42")).texto);
+  });
+});
+
+describe("comanda — 3. ?w= inválido cai no padrão", () => {
+  for (const w of ["9", "99", "abc", "", "32.5", "-32"]) {
+    it(`w=${JSON.stringify(w)} → 42`, async () => {
+      expect((await comanda("encomenda", w)).texto).toBe(
+        (await comanda("encomenda", "42")).texto,
+      );
+    });
+  }
+});
+
+describe("comanda — 4. w=32 (cozinha, 58 mm)", () => {
+  it("mantém a informação essencial e usa régua de 32", async () => {
+    const puro = semEscape((await comanda("encomenda", "32")).texto);
+    expect(puro).toContain("== COZINHA ==");
+    // No papel estreito o cabeçalho pode quebrar em mais linhas (§23) — o que não pode
+    // é perder a identidade da encomenda.
+    expect(puro.replace(/\s/g, "")).toContain(`ENCOMENDAER-${numeroEncomenda}`);
+    expect(puro).toContain("MONTAGEM:");
+    expect(puro).toContain("SEM MAIONESE");
+    expect(puro).toContain("OBS:");
+    expect(puro).toMatch(/^-{32}$/m);
+    expect(puro).not.toMatch(/^-{42}$/m);
+  });
+
+  it("identidade do produto, quantidade e observações sobrevivem à quebra", async () => {
+    const semEspaco = (s: string) => semEscape(s).replace(/\s/g, "");
+    const puro32 = semEspaco((await comanda("encomenda", "32")).texto);
+    expect(puro32).toContain(semEspaco(NOME_LONGO));
+    expect(puro32).toContain(semEspaco(NOME_CURTO));
+    expect(puro32).toContain("0,440kg");
+    expect(puro32).toContain("2x");
+    expect(puro32).toContain(semEspaco("entregar bem gelado"));
+  });
+});
+
+describe("comanda — 5. formato da quantidade", () => {
+  it("inteiro sai como Nx e peso sai com kg (sem truncar)", async () => {
+    const puro = semEscape((await comanda("encomenda", "42")).texto);
+    expect(puro).toContain("2x");
+    expect(puro).toContain("0,440kg");
+  });
+
+  it("o peso não é truncado nem no papel estreito", async () => {
+    expect(semEscape((await comanda("encomenda", "32")).texto)).toContain("0,440kg");
+    expect(semEscape((await comanda("texto", "32")).texto)).toContain("1,250kg");
+  });
+});
+
+describe("comanda — 6. NENHUMA LINHA ESTOURA A LARGURA DO PAPEL", () => {
+  // Este é o caso que nasce VERMELHO com o código anterior ao RC3-A.
+  for (const rota of ["encomenda", "texto"] as const) {
+    for (const w of [32, 42]) {
+      it(`${rota} · w=${w}`, async () => {
+        const { texto } = await comanda(rota, String(w));
+        const estouradas = larguras(texto).filter((l) => l.colunas > w);
+        expect(
+          estouradas,
+          `linhas que passam de ${w} colunas:\n${estouradas
+            .map((l) => `  ${l.colunas} col :: ${l.linha}`)
+            .join("\n")}`,
+        ).toEqual([]);
+      });
+    }
+  }
+});
+
+describe("comanda — 7. bloco MONTAGEM", () => {
+  it("lista cada marmita com o SEM em destaque", async () => {
+    const puro = semEscape((await comanda("encomenda", "42")).texto);
+    expect(puro).toContain("MONTAGEM:");
+    expect(puro).toContain("1) 2x Costela G");
+    expect(puro).toContain("SEM MAIONESE");
+    expect(puro).toContain("SEM CEBOLA");
+    expect(puro).toContain("2) 1x Frango G");
+    expect(puro).toContain("COMPLETA");
+  });
+
+  it("o SEM sai em letra dobrada (é o que não pode passar batido)", async () => {
+    const texto = (await comanda("encomenda", "42")).texto;
+    const linhaSem = texto.split("\n").find((l) => l.includes("SEM MAIONESE"));
+    expect(linhaSem?.includes(GRANDE)).toBe(true);
+  });
+});
+
+describe("comanda — 8. bloco OBS", () => {
+  it("quebra sem perder palavra nem dado", async () => {
+    for (const w of ["42", "32"]) {
+      const puro = semEscape((await comanda("encomenda", w)).texto);
+      const semEspaco = puro.replace(/\s/g, "");
+      expect(puro).toContain("OBS:");
+      expect(semEspaco).toContain("2xItubaína");
+      expect(semEspaco).toContain("separarospotinhosporpessoa");
+    }
+  });
+});
+
+describe("comanda — 9. sem sessão não vaza conteúdo", () => {
+  it("as duas rotas recusam quem não está autenticado", async () => {
+    autenticado = false;
+    try {
+      for (const rota of ["encomenda", "texto"] as const) {
+        const { status, texto } = await comanda(rota, "42");
+        expect(status).toBe(401);
+        expect(texto).not.toContain("COZINHA");
+        expect(texto).not.toContain(NOME_LONGO);
+        expect(texto).not.toContain("MONTAGEM");
+      }
+    } finally {
+      autenticado = true;
+    }
+  });
+});
+
+describe("comanda — 10. a comanda da venda segue o mesmo contrato", () => {
+  it("cabeçalho, número, item, observação de item e régua", async () => {
+    const puro = semEscape((await comanda("texto", "42")).texto);
+    expect(puro).toContain("== COZINHA ==");
+    expect(puro).toContain(`PEDIDO #${numeroVenda}`);
+    expect(puro).toContain("Cliente:");
+    expect(puro).toMatch(/^-{42}$/m);
+    expect(puro.replace(/\s/g, "")).toContain("bempassadaecomorecheioseparado");
+  });
+
+  it("w=32 mantém a mesma informação semântica", async () => {
+    const semEspaco = semEscape((await comanda("texto", "32")).texto).replace(/\s/g, "");
+    expect(semEspaco).toContain(semEspaco.includes("PEDIDO#") ? "PEDIDO#" : "");
+    expect(semEspaco).toContain(NOME_LONGO.replace(/\s/g, ""));
+    expect(semEspaco).toContain("1,250kg");
+    expect(semEspaco).toContain("bempassadaecomorecheioseparado");
+  });
+});

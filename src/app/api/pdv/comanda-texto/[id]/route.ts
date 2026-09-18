@@ -1,6 +1,14 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/server/auth";
 import { getSaleComprovante } from "@/server/services/sales.service";
+import {
+  colunasDoPapel,
+  formatThermalDestaque,
+  formatThermalItem,
+  formatThermalTexto,
+  quantidadeLabel,
+  type ThermalLine,
+} from "@/domain/thermal-print";
 
 export const dynamic = "force-dynamic";
 
@@ -8,19 +16,10 @@ export const dynamic = "force-dynamic";
 // térmica em latin1, então os controles passam intactos):
 const GRANDE = "\x1d\x21\x11"; // GS ! — dobro de largura e altura
 const NORMAL = "\x1d\x21\x00";
-/**
- * Colunas do papel: 42 = 80 mm (impressora do caixa, padrão histórico) e
- * 32 = 58 mm (MTP-II Bluetooth da cozinha). Vem em `?w=`; fora da faixa cai no padrão.
- * Em letra grande cabe METADE das colunas — daí os cortes derivados de W.
- */
-const W_PADRAO = 42;
-function colunas(req: Request) {
-  const w = Number(new URL(req.url).searchParams.get("w"));
-  return Number.isInteger(w) && w >= 24 && w <= 48 ? w : W_PADRAO;
-}
 
-function qty(q: number) {
-  return Number.isInteger(q) ? `${q}x` : `${q.toFixed(3).replace(".", ",")}kg`;
+/** ThermalLine → texto com os comandos ESC/POS. O layout mora em `thermal-print`. */
+function render(linhas: ThermalLine[]): string[] {
+  return linhas.map((l) => (l.grande ? `${GRANDE}${l.texto}${NORMAL}` : l.texto));
 }
 
 /**
@@ -31,11 +30,8 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const W = colunas(req);
+  const W = colunasDoPapel(new URL(req.url).searchParams.get("w"));
   const hr = () => "-".repeat(W);
-  const GRANDE_MAX = Math.floor(W / 2); // letra dobrada = metade das colunas
-  const NOME_MAX = Math.max(8, GRANDE_MAX - 2); // 42 → 19 (igual ao de sempre) · 32 → 14
-  const OBS_MAX = Math.max(8, GRANDE_MAX - 4); // 42 → 17 · 32 → 12
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Não autorizado" }, { status: 401 });
@@ -68,16 +64,38 @@ export async function GET(
     : null;
 
   const L: string[] = [];
-  L.push(`${GRANDE}== COZINHA ==${NORMAL}`);
-  L.push(`${GRANDE}PEDIDO #${sale.number}${NORMAL}`);
-  L.push(`${hora}  ·  ${modo}${quando ? `  ·  p/ ${quando}` : ""}`);
-  if (sale.customerName) L.push(`Cliente: ${sale.customerName}`.slice(0, W));
+  L.push(...render(formatThermalDestaque({ largura: W, texto: "== COZINHA ==" })));
+  L.push(...render(formatThermalDestaque({ largura: W, texto: `PEDIDO #${sale.number}` })));
+  L.push(
+    ...render(formatThermalTexto(W, `${hora}  ·  ${modo}${quando ? `  ·  p/ ${quando}` : ""}`)),
+  );
+  if (sale.customerName) {
+    L.push(...render(formatThermalTexto(W, `Cliente: ${sale.customerName}`)));
+  }
   L.push(hr());
   for (const it of sale.items) {
     const name = it.product?.name ?? it.combo?.name ?? "Item";
-    L.push(`${GRANDE}${qty(Number(it.quantity))} ${name.slice(0, NOME_MAX)}${NORMAL}`);
-    if (name.length > NOME_MAX) L.push(`   ${name.slice(NOME_MAX, NOME_MAX + W - 3)}`);
-    if (it.notes) L.push(`${GRANDE} >> ${it.notes.slice(0, OBS_MAX)}${NORMAL}`);
+    L.push(
+      ...render(
+        formatThermalItem({
+          largura: W,
+          quantidade: quantidadeLabel(Number(it.quantity)),
+          nome: name,
+        }),
+      ),
+    );
+    if (it.notes) {
+      L.push(
+        ...render(
+          formatThermalDestaque({
+            largura: W,
+            texto: it.notes,
+            prefixo: " >> ",
+            prefixoContinuacao: "    ",
+          }),
+        ),
+      );
+    }
   }
   L.push(hr());
   if (sale.notes) {
@@ -88,14 +106,8 @@ export async function GET(
       .join(" ")
       .trim();
     if (obs) {
-      L.push(`${GRANDE}OBS:${NORMAL}`);
-      let line = obs;
-      while (line.length > W) {
-        const cut = line.lastIndexOf(" ", W);
-        L.push(line.slice(0, cut > 0 ? cut : W));
-        line = line.slice(cut > 0 ? cut : W).trim();
-      }
-      L.push(line);
+      L.push(...render(formatThermalDestaque({ largura: W, texto: "OBS:" })));
+      L.push(...render(formatThermalTexto(W, obs)));
       L.push(hr());
     }
   }
