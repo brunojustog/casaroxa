@@ -8,8 +8,16 @@ export const dynamic = "force-dynamic";
 // térmica em latin1, então os controles passam intactos):
 const GRANDE = "\x1d\x21\x11"; // GS ! — dobro de largura e altura
 const NORMAL = "\x1d\x21\x00";
-const W = 42;
-const hr = () => "-".repeat(W);
+/**
+ * Colunas do papel: 42 = 80 mm (impressora do caixa, padrão histórico) e
+ * 32 = 58 mm (MTP-II Bluetooth da cozinha). Vem em `?w=`; fora da faixa cai no padrão.
+ * Em letra grande cabe METADE das colunas — daí os cortes derivados de W.
+ */
+const W_PADRAO = 42;
+function colunas(req: Request) {
+  const w = Number(new URL(req.url).searchParams.get("w"));
+  return Number.isInteger(w) && w >= 24 && w <= 48 ? w : W_PADRAO;
+}
 
 function qty(q: number) {
   return Number.isInteger(q) ? `${q}x` : `${q.toFixed(3).replace(".", ",")}kg`;
@@ -20,9 +28,14 @@ function qty(q: number) {
  * Par do cupom do entregador: o botão "Imprimir pedido" manda as duas.
  */
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const W = colunas(req);
+  const hr = () => "-".repeat(W);
+  const GRANDE_MAX = Math.floor(W / 2); // letra dobrada = metade das colunas
+  const NOME_MAX = Math.max(8, GRANDE_MAX - 2); // 42 → 19 (igual ao de sempre) · 32 → 14
+  const OBS_MAX = Math.max(8, GRANDE_MAX - 4); // 42 → 17 · 32 → 12
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Não autorizado" }, { status: 401 });
@@ -62,9 +75,9 @@ export async function GET(
   L.push(hr());
   for (const it of sale.items) {
     const name = it.product?.name ?? it.combo?.name ?? "Item";
-    L.push(`${GRANDE}${qty(Number(it.quantity))} ${name.slice(0, 19)}${NORMAL}`);
-    if (name.length > 19) L.push(`   ${name.slice(19, 19 + W - 3)}`);
-    if (it.notes) L.push(`${GRANDE} >> ${it.notes.slice(0, 17)}${NORMAL}`);
+    L.push(`${GRANDE}${qty(Number(it.quantity))} ${name.slice(0, NOME_MAX)}${NORMAL}`);
+    if (name.length > NOME_MAX) L.push(`   ${name.slice(NOME_MAX, NOME_MAX + W - 3)}`);
+    if (it.notes) L.push(`${GRANDE} >> ${it.notes.slice(0, OBS_MAX)}${NORMAL}`);
   }
   L.push(hr());
   if (sale.notes) {
