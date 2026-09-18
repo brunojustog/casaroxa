@@ -32,6 +32,7 @@ import {
 import type { KitchenDaySlots } from "@/lib/kitchen-schedule";
 import { trackBeginCheckout } from "@/lib/analytics-events";
 import { validateCouponAction } from "@/server/actions/coupons";
+import { buildScheduledOrderRequestPayload } from "@/domain/checkout-payload";
 import { OtpLoginDialog } from "@/components/public/auth/OtpLoginDialog";
 import { ConfirmOrderDialog } from "./ConfirmOrderDialog";
 import { UpsellSuggestions } from "./UpsellSuggestions";
@@ -477,31 +478,31 @@ export function CheckoutClient({
         const res = await fetch("/api/public/order-request", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            customerName,
-            customerPhone,
-            submissionId,
-            requestedFor: scheduleSlot,
-            kind: "SEMANAL",
-            kitchenScheduled: true,
-            deliveryMode,
-            cep: deliveryMode === "DELIVERY" ? cep : undefined,
-            address: deliveryMode === "DELIVERY" ? address : undefined,
-            addressNumber: deliveryMode === "DELIVERY" ? addressNumber : undefined,
-            addressComplement:
-              deliveryMode === "DELIVERY" ? addressComplement : undefined,
-            neighborhood: deliveryMode === "DELIVERY" ? neighborhood : undefined,
-            reference: deliveryMode === "DELIVERY" ? reference : undefined,
-            notes,
-            items: cart.items.map((i) => ({
-              productId: i.kind === "PRODUTO" ? i.id : undefined,
-              comboId: i.kind === "COMBO" ? i.id : undefined,
-              quantity: i.quantity,
-              addons: i.addons
-                ?.filter((a) => a.quantity > 0)
-                .map((a) => ({ addonId: a.addonId, quantity: a.quantity })),
-            })),
-          }),
+          body: JSON.stringify(
+            buildScheduledOrderRequestPayload({
+              customerName,
+              customerPhone,
+              submissionId,
+              requestedFor: scheduleSlot!,
+              deliveryMode,
+              cep,
+              address,
+              addressNumber,
+              addressComplement,
+              neighborhood,
+              reference,
+              notes,
+              // P3: cupom também existe no caminho agendado — a intenção vai
+              // junto e o desconto é lançado por quem aprova a encomenda.
+              couponCode: couponApplied?.code ?? null,
+              items: cart.items.map((i) => ({
+                id: i.id,
+                kind: i.kind,
+                quantity: i.quantity,
+                addons: i.addons,
+              })),
+            }),
+          ),
         });
         const data = await res.json();
         if (!data.ok) {
@@ -1150,6 +1151,7 @@ export function CheckoutClient({
           {/* Cupom */}
           <div className="mt-4 border-t border-slate-200 pt-4">
             {couponApplied ? (
+              <>
               <div className="flex items-center justify-between rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-800">
                 <span className="inline-flex items-center gap-1.5">
                   <Check className="h-4 w-4" />
@@ -1164,6 +1166,13 @@ export function CheckoutClient({
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
+              {needsKitchen && (
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Como é uma encomenda agendada, o desconto do cupom entra quando
+                  a Casa Roxa confirmar o pedido.
+                </p>
+              )}
+              </>
             ) : (
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-700">

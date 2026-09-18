@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Clock, Package } from "lucide-react";
 import { EncomendaClient } from "@/components/public/encomenda/EncomendaClient";
 import { prisma } from "@/lib/prisma";
+import { leadTimeMinimumText } from "@/domain/lead-time";
 import { getSiteSettings } from "@/server/services/public-menu.service";
 
 export const dynamic = "force-dynamic";
@@ -23,12 +24,14 @@ export default async function EncomendaPage({
   const [products, combos, settings, pickupPoints] = await Promise.all([
     prisma.product.findMany({
       // Empório fica de fora — tem fluxo próprio em /emporio/encomenda
-      // (atrelado às viagens de compra).
+      // (atrelado às viagens de compra). Casa & Churrasco também: a categoria
+      // não está em CATEGORY_ORDER, então os itens vinham no payload e NUNCA
+      // eram renderizados (P12 — UX-RC1). O lugar deles é o Empório, na IA-alvo.
       where: {
         active: true,
         showInMenu: true,
         salePrice: { gt: 0 },
-        category: { not: "EMPORIO" },
+        category: { notIn: ["EMPORIO", "CASA_CHURRASCO"] },
       },
       orderBy: { name: "asc" },
       select: {
@@ -103,7 +106,8 @@ export default async function EncomendaPage({
         </p>
         <p className="inline-flex items-center gap-1 text-xs text-roxa-800">
           <Clock className="h-3 w-3" />
-          Pedido com pelo menos <strong>{leadHours}h</strong> de antecedência.
+          Pedido com <strong>{leadTimeMinimumText(leadHours)}</strong> de
+          antecedência.
         </p>
       </header>
 

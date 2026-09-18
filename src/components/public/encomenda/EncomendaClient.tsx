@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { trackLead } from "@/lib/analytics-events";
+import { formatCep, normalizeCep } from "@/lib/delivery-area";
+import { leadTimeNotice } from "@/domain/lead-time";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -143,6 +145,7 @@ export function EncomendaClient({
   const [pickupPointId, setPickupPointId] = useState<string>(
     defaultPoint?.id ?? pickupPoints[0]?.id ?? "",
   );
+  const [cep, setCep] = useState("");
   const [address, setAddress] = useState("");
   const [addressNumber, setAddressNumber] = useState("");
   const [addressComplement, setAddressComplement] = useState("");
@@ -211,7 +214,11 @@ export function EncomendaClient({
     customerPhone.trim().length > 0 &&
     !!requestedFor &&
     (!isPonto || !!selectedPoint) &&
-    (!isDelivery || (address.trim().length > 0 && neighborhood.trim().length > 0));
+    (!isDelivery ||
+      (address.trim().length > 0 &&
+        neighborhood.trim().length > 0 &&
+        // Só completude do campo; se o CEP é atendido quem decide é o servidor.
+        normalizeCep(cep).length === 8));
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -222,6 +229,7 @@ export function EncomendaClient({
     const sig = JSON.stringify({
       items: cartItems.map((c) => [c.item.kind, c.item.id, c.quantity]),
       name: customerName, phone: customerPhone, requestedFor, mode: deliveryMode, ponto: pickupPointId,
+      cep: isDelivery ? normalizeCep(cep) : null,
     });
     if (!submissionRef.current || submissionRef.current.sig !== sig) {
       submissionRef.current = {
@@ -241,6 +249,7 @@ export function EncomendaClient({
           requestedFor,
           deliveryMode: isPonto ? "PICKUP" : deliveryMode,
           pickupPointId: isPonto ? pickupPointId : undefined,
+          cep: isDelivery ? normalizeCep(cep) : undefined,
           address: isDelivery ? address : undefined,
           addressNumber: isDelivery ? addressNumber : undefined,
           addressComplement: isDelivery ? addressComplement : undefined,
@@ -475,7 +484,7 @@ export function EncomendaClient({
           <Field
             label="Data e hora desejada"
             required
-            hint={`Pedido com pelo menos ${leadHours}h de antecedência.`}
+            hint={leadTimeNotice(leadHours)}
           >
             <input
               type="datetime-local"
@@ -538,6 +547,20 @@ export function EncomendaClient({
           {isDelivery && (
             <div className="space-y-3 pt-2 border-t border-slate-100">
               <p className="text-sm font-medium text-slate-700">Endereço de entrega</p>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <Field label="CEP" required hint="Entregamos em Jaú.">
+                  <input
+                    type="text"
+                    required={isDelivery}
+                    inputMode="numeric"
+                    autoComplete="postal-code"
+                    value={cep}
+                    onChange={(e) => setCep(formatCep(e.currentTarget.value))}
+                    className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm focus:border-roxa-500 focus:outline-none focus:ring-1 focus:ring-roxa-500"
+                    placeholder="17200-000"
+                  />
+                </Field>
+              </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 <Field label="Endereço (rua)" required className="md:col-span-2">
                   <input

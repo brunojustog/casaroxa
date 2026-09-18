@@ -3,7 +3,7 @@
 /*
  * Monte a sua Marmita — mesmo motor e visual do Monte seu Combo (monte-ui + MonteSeuCombo.module.css).
  * Telas: mistura → arroz → maionese → mandioca → farofa (Quero / Sem) → revisão (+ quantidade) →
- * marmita montada (bebidas) → sábado/horário → dados + envio.
+ * marmita montada (bebidas) → dia/horário → dados + envio.
  * Preço FECHADO por marmita: tirar acompanhamento não muda o preço; o "sem X" vai na observação
  * (sai na comanda da cozinha). Vira ENCOMENDA pra aprovação. Estado em localStorage (sem dados pessoais).
  */
@@ -187,7 +187,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
     const e: Record<string, string> = {};
     if (!nome.trim()) e.nome = "Informe seu nome.";
     if (telefone.replace(/\D/g, "").length < 10) e.telefone = "Informe o WhatsApp com DDD.";
-    if (!slotSel) e.slot = "Escolha o sábado e o horário.";
+    if (!slotSel) e.slot = `Escolha o ${data.kitchen.diaLabel} e o horário.`;
     if (isDelivery) {
       if (!isDeliverableCep(cep)) e.cep = "No momento entregamos só em Jaú. Informe um CEP de Jaú ou escolha retirar.";
       if (!rua.trim()) e.rua = "Informe a rua.";
@@ -448,7 +448,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
             <div className={c("aviso-horario")} style={{ margin: "0 0 14px" }}>
               <Svg html={ICON.relogio} />
               <div>
-                As marmitas saem só no <b>{data.kitchen.hoursText}</b>. Monte agora e agende o seu sábado.
+                As marmitas saem só no <b>{data.kitchen.hoursText}</b>. Monte agora e já agende.
               </div>
             </div>
           )}
@@ -610,7 +610,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
         <Svg html={ICON.check} />
       </div>
       <h1 className={c("add-titulo")}>Marmita montada!</h1>
-      <p className={c("add-sub")}>Adicione uma bebida gelada ou já escolha o sábado.</p>
+      <p className={c("add-sub")}>Adicione uma bebida gelada ou já escolha o {data.kitchen.diaLabel}.</p>
       {resumoPedido("Resumo do pedido", { comAcoes: true })}
       {data.bebidas.length > 0 && (
         <div className={c("upsell")}>
@@ -652,7 +652,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
       )}
       <div className={c("acoes")}>
         <button type="button" className={c("btn", "full")} onClick={() => ir("data")}>
-          Escolher o sábado e finalizar
+          Escolher o {data.kitchen.diaLabel} e finalizar
         </button>
         <button
           type="button"
@@ -668,7 +668,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
     </div>
   );
 
-  /* ---------------- sábado e horário ---------------- */
+  /* ---------------- dia e horário ---------------- */
   const telaData = () => (
     <div className={c("shell")}>
       <div className={c("topbar")}>
@@ -677,7 +677,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
         </button>
         <span className={c("topbar-titulo")}>Encomenda · data e horário</span>
       </div>
-      <h1 className={c("pergunta")}>Pra qual sábado?</h1>
+      <h1 className={c("pergunta")}>Pra qual {data.kitchen.diaLabel}?</h1>
       <p className={c("pergunta-sub")}>
         {data.kitchen.hoursText ? `As marmitas saem no ${data.kitchen.hoursText}. ` : ""}Escolha o dia e o horário.
       </p>

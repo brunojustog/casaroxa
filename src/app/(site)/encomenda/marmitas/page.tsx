@@ -8,13 +8,14 @@ import {
   kitchenConfigFromSettings,
   type DayKey,
 } from "@/lib/kitchen-schedule";
+import { NOME_DIA, ORDEM_DIAS, diaLabel } from "@/domain/kitchen-copy";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Monte a sua Marmita",
   description:
-    "Monte a sua marmita de sábado da Casa Roxa: escolha a mistura e os acompanhamentos, e agende a retirada ou entrega em Jaú.",
+    "Monte a sua marmita da Casa Roxa: escolha a mistura e os acompanhamentos, e agende a retirada ou entrega em Jaú.",
 };
 
 /*
@@ -49,10 +50,7 @@ const BEBIDAS: Array<{ key: string; produto: string; icone: IconKey }> = [
   { key: "cocazero2l", produto: "Coca-Cola Zero 2L", icone: "garrafa" },
 ];
 
-const NOME_DIA: Record<DayKey, string> = {
-  DOM: "domingo", SEG: "segunda", TER: "terça", QUA: "quarta", QUI: "quinta", SEX: "sexta", SAB: "sábado",
-};
-const ORDEM_DIAS: DayKey[] = ["SAB", "DOM", "SEG", "TER", "QUA", "QUI", "SEX"];
+// NOME_DIA / ORDEM_DIAS / diaLabel: src/domain/kitchen-copy.ts
 
 export type MarmitaMistura = {
   id: string;
@@ -83,6 +81,10 @@ export type MarmitaData = {
     days: Array<{ id: string; label: string; meta: string | null; slots: Array<{ value: string; label: string }> }>;
     /** "sábado das 07:00 às 14:00" */
     hoursText: string | null;
+    /** Como chamar o dia na tela: "sábado" quando só sai num dia da semana,
+     *  "dia" quando sai em mais de um. Derivado de Product.availableDays +
+     *  Settings.kitchenHours — nunca hard-coded (P9 — UX-RC1). */
+    diaLabel: string;
   };
   deliveryFeeCents: number;
   pickupEnabled: boolean;
@@ -155,6 +157,7 @@ export default async function MonteSuaMarmitaPage() {
         slots: d.slots.map((s) => ({ value: s.value, label: s.timeLabel })),
       };
     });
+  const diasComCozinha = ORDEM_DIAS.filter((k) => permitidos.has(k) && config.hours[k]);
   const hoursText =
     ORDEM_DIAS.filter((k) => permitidos.has(k) && config.hours[k])
       .map((k) => `${NOME_DIA[k]} das ${config.hours[k]!.open} às ${config.hours[k]!.close}`)
@@ -165,7 +168,7 @@ export default async function MonteSuaMarmitaPage() {
     lados: LADOS,
     fotoPoteVazio: FOTO_POTE_VAZIO,
     bebidas,
-    kitchen: { days, hoursText },
+    kitchen: { days, hoursText, diaLabel: diaLabel(diasComCozinha) },
     deliveryFeeCents: Math.round((settings.deliveryFee ?? 0) * 100),
     pickupEnabled: settings.pickupEnabled,
     deliveryEnabled: settings.deliveryEnabled,

@@ -8,6 +8,7 @@ import {
   type DayKey,
 } from "@/lib/kitchen-schedule";
 import { MSC_CARNES, MSC_LADOS, type SideKey } from "@/domain/monte-seu-combo";
+import { NOME_DIA, ORDEM_DIAS } from "@/domain/kitchen-copy";
 
 export const dynamic = "force-dynamic";
 
@@ -82,10 +83,7 @@ const PRODUTO_FOTO_PORTA = {
   frango: "Frango Assado Inteiro",
 };
 
-const NOME_DIA: Record<DayKey, string> = {
-  DOM: "domingo", SEG: "segunda", TER: "terça", QUA: "quarta", QUI: "quinta", SEX: "sexta", SAB: "sábado",
-};
-const ORDEM_DIAS: DayKey[] = ["SAB", "DOM", "SEG", "TER", "QUA", "QUI", "SEX"];
+// NOME_DIA / ORDEM_DIAS: src/domain/kitchen-copy.ts
 
 export type IconKey =
   | "costela" | "frango" | "arroz" | "mandioca" | "farofa" | "maionese" | "garrafa" | "lata" | "sobremesa";
