@@ -141,7 +141,7 @@ export default async function EmporioPage() {
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {s.itens.map((item) => (
-                <MenuItemCard key={`${item.kind}-${item.id}`} item={item} />
+                <MenuItemCard key={`${item.kind}-${item.id}`} item={item} viagemAberta={!!nextTrip} />
               ))}
             </div>
           </section>
@@ -167,7 +167,7 @@ export default async function EmporioPage() {
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {loja.minasSobEncomenda.map((item) => (
-              <MenuItemCard key={`${item.kind}-${item.id}`} item={item} />
+              <MenuItemCard key={`${item.kind}-${item.id}`} item={item} viagemAberta={!!nextTrip} />
             ))}
           </div>
         </section>

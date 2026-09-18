@@ -191,35 +191,68 @@ describe("Hub /encomenda — copy honesta de antecedência (P2)", () => {
   });
 });
 
-describe("Hub /encomenda — link legado ?ponto= (§13)", () => {
-  it("redireciona para o fluxo avançado preservando o valor", async () => {
+describe("Hub /encomenda — link legado ?ponto= (RC3-A.1 §1)", () => {
+  // O destino preserva a INTENÇÃO, não o formato antigo: o modo PONTO só vendia
+  // CONGELADOS, e essa família mora no Empório desde o RC2. Mandar para
+  // /encomenda/assados seria um pulo a mais até um catálogo vazio.
+  it("vai direto para o fluxo do Empório que atende o ponto", async () => {
     await expect(renderHub({ ponto: "lencois" })).rejects.toThrow(/NEXT_REDIRECT/);
-    expect(redirecionou).toHaveBeenCalledWith("/encomenda/assados?ponto=lencois");
+    expect(redirecionou).toHaveBeenCalledWith("/emporio/encomenda?ponto=lencois");
+  });
+
+  it("NUNCA passa por /encomenda/assados", async () => {
+    await expect(renderHub({ ponto: "lencois" })).rejects.toThrow(/NEXT_REDIRECT/);
+    expect(redirecionou.mock.calls.flat().join(" ")).not.toContain("/encomenda/assados");
   });
 
   it("preserva encoding de valores com caractere especial", async () => {
     await expect(renderHub({ ponto: "ponto com espaço" })).rejects.toThrow(/NEXT_REDIRECT/);
-    expect(redirecionou).toHaveBeenCalledWith("/encomenda/assados?ponto=ponto%20com%20espa%C3%A7o");
+    expect(redirecionou).toHaveBeenCalledWith("/emporio/encomenda?ponto=ponto%20com%20espa%C3%A7o");
+  });
+
+  it("ponto desconhecido segue o mesmo caminho — quem decide é a página de destino", async () => {
+    await expect(renderHub({ ponto: "nao-existe" })).rejects.toThrow(/NEXT_REDIRECT/);
+    expect(redirecionou).toHaveBeenCalledWith("/emporio/encomenda?ponto=nao-existe");
   });
 
   it("sem ?ponto= não redireciona (nada de loop)", async () => {
     await renderHub();
     expect(redirecionou).not.toHaveBeenCalled();
   });
+
+  it("o destino não é o próprio Hub — sem loop possível", async () => {
+    await expect(renderHub({ ponto: "lencois" })).rejects.toThrow(/NEXT_REDIRECT/);
+    const destino = redirecionou.mock.calls[0][0] as string;
+    expect(destino.startsWith("/encomenda")).toBe(false);
+  });
 });
 
 describe("Hub /encomenda — formulário de evento (§10/§12/§29)", () => {
-  it("tem os cinco campos rotulados", async () => {
+  it("tem os quatro campos rotulados", async () => {
     await renderHub();
     for (const rotulo of [
       /Seu nome/i,
-      /WhatsApp com DDD/i,
       /Data pretendida/i,
       /Quantas pessoas/i,
       /O que você precisa/i,
     ]) {
       expect(screen.getByLabelText(rotulo)).toBeTruthy();
     }
+  });
+
+  it("NÃO pede telefone — sem persistência ele não teria consumidor (RC3-A.1 §11)", async () => {
+    await renderHub();
+    expect(screen.queryByLabelText(/WhatsApp com DDD/i)).toBeNull();
+    const form = document.querySelector("#evento form")!;
+    expect(form.querySelectorAll("input, textarea")).toHaveLength(4);
+    expect(form.querySelector('[inputmode="tel"], [autocomplete="tel"], [type="tel"]')).toBeNull();
+  });
+
+  it("o submit inválido foca o primeiro campo com erro", async () => {
+    await renderHub();
+    (screen.getByRole("button", { name: /Continuar no WhatsApp/i }) as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.activeElement?.id).toBe("evento-nome");
   });
 
   it("o botão de WhatsApp mede sem PII", async () => {

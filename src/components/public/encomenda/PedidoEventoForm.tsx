@@ -15,13 +15,16 @@ import { mensagemPedidoEvento, validarPedidoEvento, type PedidoEvento } from "@/
  *
  * `lead persistence = NOT IMPLEMENTED` — nada é gravado aqui.
  *
- * Privacidade (§12): nome, telefone e descrição NUNCA vão para o analytics. O evento
- * `pedido_evento_whatsapp` carrega só a origem.
+ * NÃO pedimos telefone (RC3-A.1 §11): sem persistência ele não teria consumidor nenhum
+ * — não era gravado nem enviado —, e o canal É o WhatsApp, onde quem manda a mensagem
+ * já se identifica pelo próprio número. Atrito sem função.
+ *
+ * Privacidade (§12): nome, data, pessoas e descrição NUNCA vão para o analytics. O
+ * evento `pedido_evento_whatsapp` carrega só a origem.
  */
 export function PedidoEventoForm({ whatsappNumber }: { whatsappNumber: string | null }) {
   const [dados, setDados] = useState<PedidoEvento>({
     nome: "",
-    telefone: "",
     data: "",
     pessoas: "",
     descricao: "",
@@ -51,7 +54,7 @@ export function PedidoEventoForm({ whatsappNumber }: { whatsappNumber: string | 
         setTentou(true);
         if (!valido || !link) {
           // Foca o primeiro campo com erro — o cliente não deve caçar o problema.
-          const primeiro = (["nome", "telefone", "data", "pessoas", "descricao"] as const).find(
+          const primeiro = (["nome", "data", "pessoas", "descricao"] as const).find(
             (k) => erros[k],
           );
           if (primeiro) document.getElementById(`evento-${primeiro}`)?.focus();
@@ -76,28 +79,6 @@ export function PedidoEventoForm({ whatsappNumber }: { whatsappNumber: string | 
         {mostrar("nome") && (
           <span className={erro} id="evento-nome-erro">
             {erros.nome}
-          </span>
-        )}
-      </div>
-
-      <div>
-        <label className={rotulo} htmlFor="evento-telefone">
-          WhatsApp com DDD
-        </label>
-        <input
-          id="evento-telefone"
-          className={campo}
-          value={dados.telefone}
-          onChange={(e) => set("telefone", e.target.value)}
-          inputMode="tel"
-          autoComplete="tel"
-          placeholder="(14) 99999-9999"
-          aria-invalid={!!mostrar("telefone")}
-          aria-describedby={mostrar("telefone") ? "evento-telefone-erro" : undefined}
-        />
-        {mostrar("telefone") && (
-          <span className={erro} id="evento-telefone-erro">
-            {erros.telefone}
           </span>
         )}
       </div>

@@ -5,17 +5,22 @@ import { formatBRL } from "@/lib/format";
 import { MenuItemActions } from "./cart/MenuItemActions";
 import type { PublicMenuItem } from "@/server/services/public-menu.service";
 import { publicItemPath } from "@/domain/public-urls";
+import { publicOrderDestination } from "@/domain/public-order-destination";
 
 export function MenuItemCard({
   item,
   kitchenDaysLabel,
+  viagemAberta = false,
 }: {
   item: PublicMenuItem;
   /** Dias de funcionamento da cozinha (ex.: "sábado e domingo") — usado no
    *  aviso de itens que dependem da cozinha sem dia fixo próprio. */
   kitchenDaysLabel?: string | null;
+  /** Existe SupplyTrip aberta? Decide se o Minas sob encomenda tem caminho hoje. */
+  viagemAberta?: boolean;
 }) {
   const detailHref = publicItemPath(item);
+  const destino = publicOrderDestination(item, { viagemAberta });
 
   // Aviso de disponibilidade: dia fixo próprio tem prioridade; senão, se depende
   // da cozinha, mostra os dias de funcionamento. Itens pronta-entrega: sem aviso.
@@ -97,13 +102,20 @@ export function MenuItemCard({
             )}
           </div>
           {item.sobEncomenda ? (
-            <Link
-              href={item.category === "EMPORIO" ? "/emporio/encomenda" : "/encomenda/assados"}
-              className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-amber-700"
-            >
-              <CalendarClock className="h-4 w-4" />
-              Encomendar
-            </Link>
+            destino.tipo === "rota" ? (
+              <Link
+                href={destino.href}
+                className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-amber-700"
+              >
+                <CalendarClock className="h-4 w-4" />
+                {destino.rotulo}
+              </Link>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800">
+                <CalendarClock className="h-4 w-4 shrink-0" aria-hidden />
+                {destino.aviso}
+              </span>
+            )
           ) : (
             <MenuItemActions
               item={{

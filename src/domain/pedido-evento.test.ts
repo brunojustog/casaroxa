@@ -8,7 +8,6 @@ import {
 
 const valido: PedidoEvento = {
   nome: "Bruno",
-  telefone: "(14) 99663-2710",
   data: "2026-09-20",
   pessoas: "25",
   descricao: "Almoço de aniversário com costela e frango",
@@ -19,26 +18,9 @@ describe("validarPedidoEvento", () => {
     expect(validarPedidoEvento(valido)).toEqual({});
   });
 
-  it("cobra nome, telefone com DDD, data, pessoas e descrição", () => {
-    const erros = validarPedidoEvento({
-      nome: "",
-      telefone: "",
-      data: "",
-      pessoas: "",
-      descricao: "",
-    });
-    expect(Object.keys(erros).sort()).toEqual([
-      "data",
-      "descricao",
-      "nome",
-      "pessoas",
-      "telefone",
-    ]);
-  });
-
-  it("telefone com menos de 10 dígitos não passa (DDD é obrigatório)", () => {
-    expect(validarPedidoEvento({ ...valido, telefone: "99663271" }).telefone).toBeTruthy();
-    expect(validarPedidoEvento({ ...valido, telefone: "1499663271" }).telefone).toBeUndefined();
+  it("cobra nome, data, pessoas e descrição — e mais nada", () => {
+    const erros = validarPedidoEvento({ nome: "", data: "", pessoas: "", descricao: "" });
+    expect(Object.keys(erros).sort()).toEqual(["data", "descricao", "nome", "pessoas"]);
   });
 
   it("data precisa ser uma data de verdade, não texto solto", () => {
@@ -50,6 +32,26 @@ describe("validarPedidoEvento", () => {
     expect(validarPedidoEvento({ ...valido, pessoas: "0" }).pessoas).toBeTruthy();
     expect(validarPedidoEvento({ ...valido, pessoas: "-3" }).pessoas).toBeTruthy();
     expect(validarPedidoEvento({ ...valido, pessoas: "1" }).pessoas).toBeUndefined();
+  });
+});
+
+describe("telefone não existe mais no domínio (RC3-A.1 §11/§13)", () => {
+  it("o tipo não tem campo de telefone — nada de estado órfão", () => {
+    const chaves = Object.keys(valido).sort();
+    expect(chaves).toEqual(["data", "descricao", "nome", "pessoas"]);
+  });
+
+  it("não sobrou validador de telefone", () => {
+    const erros = validarPedidoEvento({ nome: "", data: "", pessoas: "", descricao: "" }) as Record<
+      string,
+      string
+    >;
+    expect(erros.telefone).toBeUndefined();
+    expect(JSON.stringify(erros)).not.toMatch(/telefone|whatsapp|ddd/i);
+  });
+
+  it("a mensagem não pede nem repete telefone — o remetente já é o contato", () => {
+    expect(mensagemPedidoEvento(valido)).not.toMatch(/telefone|whatsapp|\(\d{2}\)/i);
   });
 });
 
@@ -80,9 +82,5 @@ describe("mensagemPedidoEvento", () => {
   it("não vaza nada técnico interno (rota, id, versão, origem)", () => {
     const msg = mensagemPedidoEvento(valido);
     expect(msg).not.toMatch(/\/encomenda|http|id=|utm_|origem|v\d+/i);
-  });
-
-  it("o telefone digitado não vai no corpo — ele já é o destinatário", () => {
-    expect(mensagemPedidoEvento(valido)).not.toContain("99663");
   });
 });

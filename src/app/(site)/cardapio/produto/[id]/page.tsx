@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { publicItemPath } from "@/domain/public-urls";
 import { MenuItemDetail } from "@/components/public/MenuItemDetail";
+import { listOpenSupplyTrips } from "@/server/services/supply-trip.service";
 import {
   getPublicMenuItem,
   getSiteSettings,
@@ -51,7 +52,13 @@ export default async function ProdutoDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const item = await getPublicMenuItem("PRODUTO", id);
+  // Uma URL de item sob encomenda pode ser aberta direto (busca, link antigo) mesmo
+  // quando ele não está na vitrine. O CTA precisa refletir a realidade de HOJE: sem
+  // viagem de compra aberta, Minas não tem como ser encomendado (RC3-A.1 §8).
+  const [item, viagens] = await Promise.all([
+    getPublicMenuItem("PRODUTO", id),
+    listOpenSupplyTrips(1),
+  ]);
   if (!item) notFound();
-  return <MenuItemDetail item={item} />;
+  return <MenuItemDetail item={item} viagemAberta={viagens.length > 0} />;
 }

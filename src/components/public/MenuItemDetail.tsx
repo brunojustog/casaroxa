@@ -10,8 +10,17 @@ import { youtubeEmbedUrl } from "@/lib/youtube";
 import { MenuItemActions } from "./cart/MenuItemActions";
 import { ShareButton } from "./ShareButton";
 import type { PublicMenuItem } from "@/server/services/public-menu.service";
+import { publicOrderDestination } from "@/domain/public-order-destination";
 
-export function MenuItemDetail({ item }: { item: PublicMenuItem }) {
+export function MenuItemDetail({
+  item,
+  viagemAberta = false,
+}: {
+  item: PublicMenuItem;
+  /** Existe SupplyTrip aberta? Decide se o Minas sob encomenda tem caminho hoje. */
+  viagemAberta?: boolean;
+}) {
+  const destino = publicOrderDestination(item, { viagemAberta });
   // Galeria: foto principal + adicionais (sem duplicar)
   const allPhotos = [
     ...(item.imageUrl ? [item.imageUrl] : []),
@@ -202,13 +211,20 @@ export function MenuItemDetail({ item }: { item: PublicMenuItem }) {
               )}
             </div>
             {item.sobEncomenda ? (
-              <Link
-                href={item.category === "EMPORIO" ? "/emporio/encomenda" : "/encomenda/assados"}
-                className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-amber-700"
-              >
-                <CalendarClock className="h-4 w-4" />
-                Fazer encomenda
-              </Link>
+              destino.tipo === "rota" ? (
+                <Link
+                  href={destino.href}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-amber-700"
+                >
+                  <CalendarClock className="h-4 w-4" />
+                  {destino.rotulo}
+                </Link>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+                  <CalendarClock className="h-4 w-4 shrink-0" aria-hidden />
+                  {destino.aviso}
+                </span>
+              )
             ) : (
               <MenuItemActions
                 item={{
@@ -224,7 +240,10 @@ export function MenuItemDetail({ item }: { item: PublicMenuItem }) {
             )}
           </div>
 
-          {item.sobEncomenda && (
+          {/* O texto explicativo tem que combinar com o que o botão (ou a ausência dele)
+              acabou de dizer: pedir "com antecedência" um item que não tem como ser
+              pedido hoje é instrução que o cliente não consegue seguir. */}
+          {item.sobEncomenda && destino.tipo === "rota" && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               Este item é preparado sob encomenda. Faça seu pedido com
               antecedência e a Casa Roxa confirma a data de retirada ou entrega.

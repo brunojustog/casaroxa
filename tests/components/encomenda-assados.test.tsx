@@ -142,16 +142,23 @@ describe("/encomenda/assados — catálogo", () => {
 });
 
 describe("/encomenda/assados — capacidades preservadas (P1/P2 e modalidades)", () => {
-  it("as três modalidades continuam disponíveis", async () => {
+  it("oferece as modalidades que se aplicam: retirada e delivery", async () => {
     await renderPagina();
     expect(screen.getAllByText(/Retirar no local/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Delivery/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Ponto parceiro/i).length).toBeGreaterThan(0);
   });
 
-  it("o link legado ?ponto=lencois preseleciona o ponto certo", async () => {
+  it("NÃO oferece PONTO — este catálogo não tem item elegível (RC3-A.1 §3)", async () => {
+    await renderPagina();
+    expect(screen.queryByText(/Ponto parceiro/i)).toBeNull();
+  });
+
+  it("nem mesmo com ?ponto= na URL o cliente cai num modo sem catálogo", async () => {
     await renderPagina({ ponto: "lencois" });
-    expect(screen.getAllByText(/Ponto Lençóis/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Ponto parceiro/i)).toBeNull();
+    expect(screen.queryByText(/Ainda não há congelados/i)).toBeNull();
+    // e a página segue utilizável na modalidade que realmente se aplica
+    expect(screen.getAllByText(/Retirar no local/i).length).toBeGreaterThan(0);
   });
 
   it("sem ?ponto= a página abre normalmente, sem quebrar", async () => {

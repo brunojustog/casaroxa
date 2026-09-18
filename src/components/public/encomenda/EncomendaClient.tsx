@@ -7,6 +7,7 @@ import Image from "next/image";
 import { trackLead } from "@/lib/analytics-events";
 import { formatCep, normalizeCep } from "@/lib/delivery-area";
 import { leadTimeNotice } from "@/domain/lead-time";
+import { elegivelParaPontoParceiro } from "@/domain/public-order-destination";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -132,13 +133,21 @@ export function EncomendaClient({
   const [requestedFor, setRequestedFor] = useState(defaultDate);
   const defaultPoint =
     pickupPoints.find((p) => p.slug === defaultPointSlug) ?? null;
-  const initialMode: "PICKUP" | "DELIVERY" | "PONTO" = defaultPoint
-    ? "PONTO"
-    : pickupEnabled
-      ? "PICKUP"
-      : deliveryEnabled
-        ? "DELIVERY"
-        : "PICKUP";
+  // A modalidade PONTO só é OFERECIDA quando este catálogo tem o que vender por lá
+  // (RC3-A.1 §3). Desde que os congelados passaram a morar no Empório, o fluxo de
+  // assados não tem item elegível — e oferecer uma opção que leva a uma lista vazia é
+  // pior do que não oferecer. O suporte genérico continua aqui, intacto, para qualquer
+  // superfície cujo catálogo volte a ter itens de ponto.
+  const pontoDisponivel =
+    pickupPoints.length > 0 && catalog.some(elegivelParaPontoParceiro);
+  const initialMode: "PICKUP" | "DELIVERY" | "PONTO" =
+    defaultPoint && pontoDisponivel
+      ? "PONTO"
+      : pickupEnabled
+        ? "PICKUP"
+        : deliveryEnabled
+          ? "DELIVERY"
+          : "PICKUP";
   const [deliveryMode, setDeliveryMode] = useState<
     "PICKUP" | "DELIVERY" | "PONTO"
   >(initialMode);
@@ -161,12 +170,10 @@ export function EncomendaClient({
   // (empório tem fluxo próprio em /emporio/encomenda). Itens quentes já
   // selecionados saem do carrinho automaticamente ao trocar pra PONTO.
   const visibleCatalog = useMemo(
-    () =>
-      isPontoMode
-        ? catalog.filter((it) => it.category === "CONGELADOS")
-        : catalog,
+    () => (isPontoMode ? catalog.filter(elegivelParaPontoParceiro) : catalog),
     [catalog, isPontoMode],
   );
+
 
   // Acordeão das categorias: a primeira com itens começa aberta, o resto
   // recolhido — o usuário expande só o que interessa.
@@ -523,7 +530,7 @@ export function EncomendaClient({
                 onClick={() => setDeliveryMode("DELIVERY")}
               />
             )}
-            {pickupPoints.length > 0 && (
+            {pontoDisponivel && (
               <ModeButton
                 label="📍 Ponto parceiro"
                 active={isPonto}

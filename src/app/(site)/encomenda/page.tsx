@@ -35,10 +35,16 @@ export default async function EncomendaHubPage({
 }) {
   const sp = await searchParams;
 
-  // §13 — compatibilidade dura: `/encomenda?ponto=lencois` é link divulgado e NÃO pode
-  // cair no Hub genérico. Vai para o fluxo avançado preservando o valor como veio.
+  // Compatibilidade dura do link divulgado `/encomenda?ponto=lencois` (RC3-A.1 §1).
+  //
+  // O destino preserva a INTENÇÃO, não o formato antigo da rota: o modo PONTO sempre
+  // vendeu só CONGELADOS (provado contra o código anterior — era literalmente
+  // `catalog.filter(it => it.category === "CONGELADOS")`), e o RC2 mudou essa família
+  // de casa comercial para o Empório. Mandar o cliente para `/encomenda/assados` seria
+  // um pulo a mais até um catálogo inevitavelmente vazio; o fluxo que realmente atende
+  // um ponto parceiro é o do Empório.
   const ponto = typeof sp.ponto === "string" ? sp.ponto : null;
-  if (ponto) redirect(`/encomenda/assados?ponto=${encodeURIComponent(ponto)}`);
+  if (ponto) redirect(`/emporio/encomenda?ponto=${encodeURIComponent(ponto)}`);
 
   const [menu, settings, settingsRow] = await Promise.all([
     getPublicMenu(),
