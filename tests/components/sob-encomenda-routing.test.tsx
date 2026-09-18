@@ -164,6 +164,40 @@ describe("pronta entrega do Empório nunca fica indisponível (§14/§16)", () =
   });
 });
 
+describe("produto resolvido por montador (RC3-B §13)", () => {
+  const COXA4 = item({
+    name: "Coxa e Sobrecoxa — 4 un.",
+    category: "FRANGO" as never,
+    sobEncomenda: false,
+    requiresKitchen: true,
+  });
+
+  it("a URL direta leva ao montador, não ao carrinho", () => {
+    render(<MenuItemDetail item={COXA4} />);
+    expect(hrefs()).toContain("/encomenda/combos?combo=coxa");
+    expect(screen.getByText(/Montar combo/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Adicionar ao carrinho/i })).toBeNull();
+  });
+
+  it("NÃO diz 'preparado sob encomenda' — o item não é sob encomenda", () => {
+    render(<MenuItemDetail item={COXA4} />);
+    expect(screen.queryByText(/preparado sob encomenda/i)).toBeNull();
+    expect(screen.queryByText(/Faça seu pedido com/i)).toBeNull();
+  });
+
+  it("o SKU de 2 un mantém a compra normal", () => {
+    const COXA2 = item({
+      name: "Coxa e Sobrecoxa — 2 un.",
+      category: "FRANGO" as never,
+      sobEncomenda: false,
+      requiresKitchen: true,
+    });
+    render(<MenuItemCard item={COXA2} />);
+    expect(hrefs()).not.toContain("/encomenda/combos?combo=coxa");
+    expect(screen.getByRole("button", { name: /Adicionar ao carrinho/i })).toBeTruthy();
+  });
+});
+
 describe("a cozinha continua indo para os assados", () => {
   it("suíno sob encomenda (existem 9 no catálogo, fora da vitrine)", () => {
     render(

@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { getPublicMenu, getSiteSettings } from "@/server/services/public-menu.service";
 import { kitchenConfigFromSettings } from "@/lib/kitchen-schedule";
 import { MARMITA_PRODUTOS } from "@/domain/monte-sua-marmita";
+import { PRODUTOS_DE_MONTADOR } from "@/domain/montadores";
 import { avisoDeDias, diasDisponiveis } from "@/domain/kitchen-copy";
 import { encomendaAssadosCatalog } from "@/domain/merchandising";
 import { leadTimeMinimumText } from "@/domain/lead-time";
@@ -64,7 +65,7 @@ export default async function EncomendaHubPage({
     }),
   ]);
 
-  const catalogo = encomendaAssadosCatalog(menu, MARMITA_PRODUTOS);
+  const catalogo = encomendaAssadosCatalog(menu, PRODUTOS_DE_MONTADOR);
   const config = kitchenConfigFromSettings(settingsRow ?? {});
   const marmitas = catalogo.foraDoFluxo.montador.filter((i) =>
     (MARMITA_PRODUTOS as readonly string[]).includes(i.name),

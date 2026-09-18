@@ -7,7 +7,7 @@ import {
   kitchenConfigFromSettings,
   type DayKey,
 } from "@/lib/kitchen-schedule";
-import { MSC_CARNES, MSC_LADOS, type SideKey } from "@/domain/monte-seu-combo";
+import { MSC_CARNES, MSC_LADOS, carnesDaFamilia, type MscTipo, type SideKey } from "@/domain/monte-seu-combo";
 import { NOME_DIA, ORDEM_DIAS } from "@/domain/kitchen-copy";
 
 export const dynamic = "force-dynamic";
@@ -25,8 +25,9 @@ export const metadata: Metadata = {
  */
 
 // Carnes, acompanhamentos, sugestão e preço de combo: src/domain/monte-seu-combo.ts
-const COSTELAS = Object.keys(MSC_CARNES).filter((n) => MSC_CARNES[n].tipo === "costela");
-const FRANGOS = Object.keys(MSC_CARNES).filter((n) => MSC_CARNES[n].tipo === "frango");
+const COSTELAS = carnesDaFamilia("costela");
+const FRANGOS = carnesDaFamilia("frango");
+const COXAS = carnesDaFamilia("coxa");
 const MAIS_PEDIDO = "Costela 1kg";
 const LADOS = MSC_LADOS;
 
@@ -78,9 +79,11 @@ const ADDONS: Array<{
 ];
 
 /** Foto das "portas" da tela 01: a foto do cardápio do produto-carne (Bruno, 2026-09-15). */
-const PRODUTO_FOTO_PORTA = {
+const PRODUTO_FOTO_PORTA: Record<MscTipo, string> = {
   costela: "Costela 1kg",
   frango: "Frango Assado Inteiro",
+  // Foto real do próprio SKU — nada da recheada (RC3-B §9).
+  coxa: "Coxa e Sobrecoxa — 6 un.",
 };
 
 // NOME_DIA / ORDEM_DIAS: src/domain/kitchen-copy.ts
@@ -109,10 +112,10 @@ export type FunnelCarne = FunnelOption & {
 };
 export type FunnelAddon = FunnelOption & { key: string; icone: IconKey };
 export type FunnelData = {
-  carnes: { costela: FunnelCarne[]; frango: FunnelCarne[] };
+  carnes: Record<MscTipo, FunnelCarne[]>;
   lados: Record<SideKey, FunnelOption[]>;
   addons: Array<{ grupo: string; itens: FunnelAddon[] }>;
-  portas: { costela: { fotoUrl: string }; frango: { fotoUrl: string } };
+  portas: Record<MscTipo, { fotoUrl: string }>;
   kitchen: {
     days: Array<{ id: string; label: string; meta: string | null; slots: Array<{ value: string; label: string }> }>;
     /** "sábado das 07:00 às 14:00 e domingo das 07:00 às 13:00" */
@@ -178,6 +181,7 @@ export default async function MonteSeuComboPage() {
   const nomes = [
     ...COSTELAS,
     ...FRANGOS,
+    ...COXAS,
     ...Object.values(LADOS).flat(),
     ...ADDONS.flatMap((g) => g.itens.map((i) => i.produto)),
   ];
@@ -241,6 +245,7 @@ export default async function MonteSeuComboPage() {
     carnes: {
       costela: COSTELAS.map(carne).filter((c): c is FunnelCarne => c !== null),
       frango: FRANGOS.map(carne).filter((c): c is FunnelCarne => c !== null),
+      coxa: COXAS.map(carne).filter((c): c is FunnelCarne => c !== null),
     },
     lados,
     addons: ADDONS.map((g) => ({
@@ -255,6 +260,7 @@ export default async function MonteSeuComboPage() {
     portas: {
       costela: { fotoUrl: byName.get(PRODUTO_FOTO_PORTA.costela)?.imageUrl ?? "" },
       frango: { fotoUrl: byName.get(PRODUTO_FOTO_PORTA.frango)?.imageUrl ?? "" },
+      coxa: { fotoUrl: byName.get(PRODUTO_FOTO_PORTA.coxa)?.imageUrl ?? "" },
     },
     kitchen: {
       days,

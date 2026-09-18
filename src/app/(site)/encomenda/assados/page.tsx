@@ -5,7 +5,7 @@ import { EncomendaClient } from "@/components/public/encomenda/EncomendaClient";
 import { prisma } from "@/lib/prisma";
 import { leadTimeMinimumText } from "@/domain/lead-time";
 import { encomendaAssadosCatalog } from "@/domain/merchandising";
-import { MARMITA_PRODUTOS } from "@/domain/monte-sua-marmita";
+import { PRODUTOS_DE_MONTADOR } from "@/domain/montadores";
 import { getPublicMenu, getSiteSettings } from "@/server/services/public-menu.service";
 
 export const dynamic = "force-dynamic";
@@ -51,7 +51,7 @@ export default async function EncomendaAssadosPage({
     prisma.settings.findUnique({ where: { id: 1 }, select: { orderLeadTimeHours: true } }),
   ]);
 
-  const catalogo = encomendaAssadosCatalog(menu, MARMITA_PRODUTOS);
+  const catalogo = encomendaAssadosCatalog(menu, PRODUTOS_DE_MONTADOR);
   const catalog = catalogo.itens.map((i) => ({
     kind: i.kind,
     id: i.id,

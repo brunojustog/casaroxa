@@ -321,3 +321,94 @@ describe("comanda — 10. a comanda da venda segue o mesmo contrato", () => {
     expect(semEspaco).toContain("bempassadaecomorecheioseparado");
   });
 });
+
+describe("comanda — 11. rótulo curto da Coxa (RC3-B §19)", () => {
+  /**
+   * O nome comercial dos três SKUs começa igual — `Coxa e Sobreco` nos 14 caracteres
+   * que a cozinha lê em letra dobrada no papel de 58 mm. O rótulo curto existe para
+   * que família, variante e tamanho apareçam no primeiro segmento.
+   */
+  let idCoxa = "";
+  let produtos: string[] = [];
+
+  beforeAll(async () => {
+    const nomes = [
+      "Coxa e Sobrecoxa — 2 un.",
+      "Coxa e Sobrecoxa — 4 un.",
+      "Coxa e Sobrecoxa — 6 un.",
+    ];
+    const criados = [];
+    for (const n of nomes) {
+      // NOME REAL de propósito: o rótulo curto é resolvido por nome exato.
+      const p = await prisma.product.create({
+        data: {
+          name: n,
+          slug: `${PFX}${n.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+          category: "FRANGO" as never,
+          salePrice: "26.90",
+          totalCost: "9.0000",
+        },
+      });
+      criados.push(p.id);
+    }
+    produtos = criados;
+    const req = await prisma.orderRequest.create({
+      data: {
+        customerName: `${PFX}Cliente Coxa`,
+        customerPhone: "14999999999",
+        requestedFor: new Date("2026-09-20T13:00:00Z"),
+        deliveryMode: "PICKUP" as never,
+        items: {
+          create: criados.map((id, i) => ({
+            productId: id,
+            quantity: String(i + 1),
+            unitPriceSnapshot: "26.90",
+          })),
+        },
+      },
+      select: { id: true },
+    });
+    idCoxa = req.id;
+  });
+
+  afterAll(async () => {
+    await prisma.orderRequestItem.deleteMany({ where: { orderRequestId: idCoxa } });
+    await prisma.orderRequest.deleteMany({ where: { id: idCoxa } });
+    await prisma.product.deleteMany({ where: { id: { in: produtos } } });
+  });
+
+  const comandaCoxa = async (w: string) => {
+    const url = `http://localhost/api/pdv/comanda-encomenda/${idCoxa}?w=${w}`;
+    const res = await comandaEncomenda(new Request(url), { params: Promise.resolve({ id: idCoxa }) });
+    return await res.text();
+  };
+
+  for (const w of ["42", "32"]) {
+    it(`w=${w}: imprime família, TRAD e tamanho — e nenhuma linha estoura`, async () => {
+      const texto = await comandaCoxa(w);
+      const puro = semEscape(texto);
+      // o rótulo curto substitui o nome comercial na comanda
+      for (const r of ["COXA TRAD 2UN", "COXA TRAD 4UN", "COXA TRAD 6UN"]) {
+        expect(puro).toContain(r);
+      }
+      // o nome comercial longo NÃO vai para o papel
+      expect(puro).not.toContain("Coxa e Sobrecoxa —");
+      // quantidades preservadas
+      for (const q of ["1x", "2x", "3x"]) expect(puro).toContain(q);
+      // e nada estoura
+      const estouradas = larguras(texto).filter((l) => l.colunas > Number(w));
+      expect(estouradas, JSON.stringify(estouradas)).toEqual([]);
+    });
+  }
+
+  it("cada rótulo cabe inteiro no primeiro segmento em letra dobrada de 32 colunas", async () => {
+    const linhas = (await comandaCoxa("32"))
+      .split(String.fromCharCode(10))
+      .filter((l) => l.includes("COXA TRAD"));
+    expect(linhas).toHaveLength(3);
+    for (const l of linhas) {
+      // linha em letra dobrada: "Nx COXA TRAD Nun" cabe em 16 caracteres
+      expect(semEscape(l).length).toBeLessThanOrEqual(16);
+    }
+  });
+});

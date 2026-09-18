@@ -22,8 +22,11 @@ export const MSC_LADOS: Record<SideKey, string[]> = {
   maionese: ["Maionese 350g", "Maionese 500g"],
 };
 
+/** Famílias do montador de combo. */
+export type MscTipo = "costela" | "frango" | "coxa";
+
 export type MscCarne = {
-  tipo: "costela" | "frango";
+  tipo: MscTipo;
   /** Preço fechado do combo, em centavos. */
   comboCents: number;
   /** "1 kg de costela" — selo "Sugerido para …". */
@@ -57,7 +60,43 @@ export const MSC_CARNES: Record<string, MscCarne> = {
     label: "frango inteiro",
     padrao: { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 280g", maionese: "Maionese 350g" },
   },
+  // Coxa e Sobrecoxa (RC3-B). Só 4 e 6 unidades entram no montador: o SKU de 2 un é
+  // à-la-carte, porque os acompanhamentos padrão servem 2–3 pessoas e ele serve 1
+  // (RC3-B0 §5). Preços congelados no RC3-B0.1 — não recalcular aqui.
+  "Coxa e Sobrecoxa — 4 un.": {
+    tipo: "coxa",
+    comboCents: 5690,
+    label: "4 unidades",
+    padrao: { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 180g", maionese: "Maionese 350g" },
+  },
+  "Coxa e Sobrecoxa — 6 un.": {
+    tipo: "coxa",
+    comboCents: 6990,
+    label: "6 unidades",
+    padrao: { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 280g", maionese: "Maionese 350g" },
+  },
 };
+
+/**
+ * Produtos de Coxa que o MONTADOR resolve (RC3-B0.1 §10). Esta lista é o
+ * discriminador comercial: quem está aqui sai da vitrine à-la-carte e passa a ser
+ * vendido pelo combo. O SKU de **2 un fica FORA de propósito** — é justamente isso
+ * que o mantém como card à-la-carte no Cardápio e em `/encomenda/assados`.
+ */
+export const COXA_BUILDER_PRODUTOS = [
+  "Coxa e Sobrecoxa — 4 un.",
+  "Coxa e Sobrecoxa — 6 un.",
+] as const;
+
+/** Família do montador a que um produto pertence — null = não é carne de combo. */
+export function familiaDoProduto(nome: string): MscTipo | null {
+  return MSC_CARNES[nome]?.tipo ?? null;
+}
+
+/** Carnes de uma família, na ordem em que aparecem na configuração. */
+export function carnesDaFamilia(tipo: MscTipo): string[] {
+  return Object.keys(MSC_CARNES).filter((n) => MSC_CARNES[n].tipo === tipo);
+}
 
 export type PrecoComboInput = {
   carneName: string;

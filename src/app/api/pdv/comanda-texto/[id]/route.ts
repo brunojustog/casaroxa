@@ -9,6 +9,7 @@ import {
   quantidadeLabel,
   type ThermalLine,
 } from "@/domain/thermal-print";
+import { rotuloDeComanda } from "@/domain/print-label";
 
 export const dynamic = "force-dynamic";
 
@@ -74,7 +75,7 @@ export async function GET(
   }
   L.push(hr());
   for (const it of sale.items) {
-    const name = it.product?.name ?? it.combo?.name ?? "Item";
+    const name = rotuloDeComanda(it.product?.name ?? it.combo?.name ?? "Item");
     L.push(
       ...render(
         formatThermalItem({

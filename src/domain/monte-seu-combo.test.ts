@@ -13,6 +13,10 @@ const TABELA: Record<string, number> = {
   "Farofa da Casa 280g": 1000,
   "Maionese 350g": 1790,
   "Maionese 500g": 2000,
+  // Coxa tradicional (RC3-B) — preços de tabela em produção.
+  "Coxa e Sobrecoxa — 2 un.": 1390,
+  "Coxa e Sobrecoxa — 4 un.": 2690,
+  "Coxa e Sobrecoxa — 6 un.": 3990,
 };
 const precoDe = (n: string) => TABELA[n];
 const padrao = (farofa: string): Record<SideKey, string | null> => ({
@@ -28,6 +32,8 @@ describe("precoCombo — preço fechado por carne (combo completo com os sugerid
     ["Costela 1kg", "Farofa da Casa 180g", 13270, 11990],
     ["Costela 1,5kg", "Farofa da Casa 280g", 17570, 15990],
     ["Frango Assado Inteiro", "Farofa da Casa 280g", 11070, 9990],
+    ["Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g", 7970, 5690],
+    ["Coxa e Sobrecoxa — 6 un.", "Farofa da Casa 280g", 9570, 6990],
   ])("%s sai pelo preço de combo", (carne, farofa, avulso, combo) => {
     const p = precoCombo({ carneName: carne, lados: padrao(farofa), precoDe });
     expect(p.avulsoCents).toBe(avulso);
@@ -69,5 +75,61 @@ describe("distribuirDesconto", () => {
   it("desconto zero não mexe; desconto maior que o total zera", () => {
     expect(distribuirDesconto([100, 200], 0)).toEqual([100, 200]);
     expect(distribuirDesconto([100, 200], 999)).toEqual([0, 0]);
+  });
+});
+
+describe("Coxa no montador (RC3-B)", () => {
+  it("o preço de combo é o congelado no RC3-B0.1 — 56,90 e 69,90", () => {
+    expect(
+      precoCombo({ carneName: "Coxa e Sobrecoxa — 4 un.", lados: padrao("Farofa da Casa 180g"), precoDe }).totalCents,
+    ).toBe(5690);
+    expect(
+      precoCombo({ carneName: "Coxa e Sobrecoxa — 6 un.", lados: padrao("Farofa da Casa 280g"), precoDe }).totalCents,
+    ).toBe(6990);
+  });
+
+  it("tirar um acompanhamento derruba a elegibilidade — sem exceção para a Coxa", () => {
+    for (const [carne, farofa] of [
+      ["Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g"],
+      ["Coxa e Sobrecoxa — 6 un.", "Farofa da Casa 280g"],
+    ] as const) {
+      const p = precoCombo({ carneName: carne, lados: { ...padrao(farofa), maionese: null }, precoDe });
+      expect(p.elegivel).toBe(false);
+      expect(p.descontoCents).toBe(0);
+      // paga avulso: carne + 3 acompanhamentos
+      expect(p.totalCents).toBe(TABELA[carne] + 1200 + 1590 + TABELA[farofa]);
+    }
+  });
+
+  it("trocar o tamanho de um acompanhamento cobra a diferença (desconto é fixo)", () => {
+    const base = precoCombo({ carneName: "Coxa e Sobrecoxa — 4 un.", lados: padrao("Farofa da Casa 180g"), precoDe });
+    const maior = precoCombo({
+      carneName: "Coxa e Sobrecoxa — 4 un.",
+      lados: { ...padrao("Farofa da Casa 180g"), farofa: "Farofa da Casa 280g" },
+      precoDe,
+    });
+    expect(maior.descontoCents).toBe(base.descontoCents);
+    expect(maior.totalCents - base.totalCents).toBe(1000 - 700);
+  });
+
+  it("o SKU de 2 un NÃO é carne de combo — não tem preço de combo", () => {
+    const p = precoCombo({ carneName: "Coxa e Sobrecoxa — 2 un.", lados: padrao("Farofa da Casa 180g"), precoDe });
+    expect(p.comboCents).toBeNull();
+    expect(p.elegivel).toBe(false);
+    expect(p.descontoCents).toBe(0);
+  });
+
+  it("o desconto distribuído nas linhas soma exatamente o total autoritativo", () => {
+    for (const [carne, farofa, alvo] of [
+      ["Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g", 5690],
+      ["Coxa e Sobrecoxa — 6 un.", "Farofa da Casa 280g", 6990],
+    ] as const) {
+      const lados = padrao(farofa);
+      const p = precoCombo({ carneName: carne, lados, precoDe });
+      const linhas = [TABELA[carne], 1200, 1590, TABELA[farofa], 1790];
+      const finais = distribuirDesconto(linhas, p.descontoCents);
+      expect(finais.reduce((a, b) => a + b, 0)).toBe(alvo);
+      expect(finais.every((v) => v >= 0)).toBe(true);
+    }
   });
 });

@@ -7,6 +7,8 @@ import { CommerceEntryCard } from "@/components/public/CommerceEntryCard";
 import { cardapioMerchandising, tituloAcompanhamentos } from "@/domain/merchandising";
 import { MSC_CARNES } from "@/domain/monte-seu-combo";
 import { MARMITA_PRODUTOS } from "@/domain/monte-sua-marmita";
+import { PRODUTOS_DE_MONTADOR } from "@/domain/montadores";
+import type { MscTipo } from "@/domain/monte-seu-combo";
 import { avisoDeDias, diaLabel, diasDisponiveis } from "@/domain/kitchen-copy";
 import { kitchenConfigFromSettings } from "@/lib/kitchen-schedule";
 import { formatBRL } from "@/lib/format";
@@ -42,7 +44,7 @@ const FAMILIA_NO_EMPORIO: Record<string, string> = {
 
 export async function generateMetadata(): Promise<Metadata> {
   const [settings, menu] = await Promise.all([getSiteSettings(), getPublicMenu()]);
-  const m = cardapioMerchandising(menu, MARMITA_PRODUTOS);
+  const m = cardapioMerchandising(menu, PRODUTOS_DE_MONTADOR);
   const ogImage =
     [...m.combosProntos, ...m.assados].find((i) => i.imageUrl)?.imageUrl ??
     menu.find((c) => c.coverImageUrl)?.coverImageUrl ??
@@ -61,7 +63,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 /** Preço de entrada do montador de combo, derivado do catálogo real. */
-function aPartirDeCombo(itens: PublicMenuItem[], tipo: "costela" | "frango"): number | null {
+function aPartirDeCombo(itens: PublicMenuItem[], tipo: MscTipo): number | null {
   const cents = Object.entries(MSC_CARNES)
     .filter(([nome, cfg]) => cfg.tipo === tipo && itens.some((i) => i.name === nome))
     .map(([, cfg]) => cfg.comboCents);
@@ -94,13 +96,14 @@ export default async function CardapioPage({
     }),
   ]);
 
-  const m = cardapioMerchandising(menu, MARMITA_PRODUTOS);
+  const m = cardapioMerchandising(menu, PRODUTOS_DE_MONTADOR);
   const todosItens = menu.flatMap((c) => c.items);
   const fotoDe = (nome: string) => todosItens.find((i) => i.name === nome)?.imageUrl ?? null;
 
   // 1 — MONTE SEU COMBO (só Costela e Frango; Coxa/Sobrecoxa não é publicada ainda)
   const costelaCents = aPartirDeCombo(todosItens, "costela");
   const frangoCents = aPartirDeCombo(todosItens, "frango");
+  const coxaCents = aPartirDeCombo(todosItens, "coxa");
   const montadoresCombo = [
     costelaCents !== null && {
       href: "/encomenda/combos?combo=costela",
@@ -117,6 +120,14 @@ export default async function CardapioPage({
       descricao: "Frango inteiro assado + os acompanhamentos, do seu jeito.",
       preco: formatBRL(frangoCents / 100),
       imagem: fotoDe("Frango Assado Inteiro"),
+    },
+    coxaCents !== null && {
+      href: "/encomenda/combos?combo=coxa",
+      familia: "coxa",
+      titulo: "Combo Coxa e Sobrecoxa",
+      descricao: "Monte com 4 ou 6 unidades e escolha os acompanhamentos.",
+      preco: `A partir de ${formatBRL(coxaCents / 100)}`,
+      imagem: fotoDe("Coxa e Sobrecoxa — 6 un."),
     },
   ].filter(Boolean) as Array<{ href: string; familia: string; titulo: string; descricao: string; preco: string; imagem: string | null }>;
 

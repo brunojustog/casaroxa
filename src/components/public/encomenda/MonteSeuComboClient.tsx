@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { trackLead } from "@/lib/analytics-events";
-import { precoCombo } from "@/domain/monte-seu-combo";
+import { precoCombo, carnesDaFamilia, type MscTipo } from "@/domain/monte-seu-combo";
 import { COMBO_BUILDER } from "@/domain/builders";
 import {
   escolhaAnterior,
@@ -69,7 +69,12 @@ const META: Record<SideKey, { pergunta: string; pular: string; semLabel: string 
 /** Posição de cada acompanhamento na trilha (arroz = 2 … maionese = 5). */
 const IDX_LADO = (k: SideKey) => indiceProgresso(CONFIG, k);
 
-type Tipo = "costela" | "frango";
+/** As famílias vêm da configuração de preço — uma fonte só (src/domain/monte-seu-combo). */
+type Tipo = MscTipo;
+/** Ordem das portas na tela 01. */
+const FAMILIAS = ["costela", "frango", "coxa"] as const satisfies readonly Tipo[];
+/** Ícone de cada família. A coxa é frango: reusa o mesmo desenho de coxinha. */
+const ICONE_DA_FAMILIA: Record<Tipo, IconKey> = { costela: "costela", frango: "frango", coxa: "frango" };
 
 type Draft = {
   tipo: Tipo;
@@ -89,7 +94,7 @@ type Salvo = {
 };
 const VAZIO: Salvo = { v: 2, atual: null, combos: [], extras: {}, dayId: null, slot: null };
 
-const NOME_COMBO: Record<Tipo, string> = { costela: "Combo Costela", frango: "Combo Frango" };
+const NOME_COMBO: Record<Tipo, string> = { costela: "Combo Costela", frango: "Combo Frango", coxa: "Combo Coxa e Sobrecoxa" };
 
 /* ================================================================== */
 
@@ -103,7 +108,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   const submissionRef = useRef<{ sig: string; key: string } | null>(null);
 
   /* ---------- catálogo ---------- */
-  const todasCarnes = useMemo(() => [...data.carnes.costela, ...data.carnes.frango], [data]);
+  const todasCarnes = useMemo(() => FAMILIAS.flatMap((t) => data.carnes[t]), [data]);
   const addonsFlat = useMemo(() => data.addons.flatMap((g) => g.itens), [data]);
 
   const carneDe = (d: Draft): FunnelCarne | undefined => todasCarnes.find((x) => x.id === d.carneId);
@@ -189,7 +194,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   const familiaDoLink = params.get("combo");
   useEffect(() => {
     if (!hyd || etapa !== "inicio") return;
-    const tipo = familiaDoLink === "costela" || familiaDoLink === "frango" ? familiaDoLink : null;
+    const tipo = (FAMILIAS as readonly string[]).includes(familiaDoLink ?? "") ? (familiaDoLink as Tipo) : null;
     if (!tipo || !data.carnes[tipo].some((c) => c.available)) return;
     setSt((p) => ({
       ...p,
@@ -422,7 +427,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       return (
         <div className={c("porta")}>
           <div className={c("porta-foto")}>
-            <span className={c("porta-icone")} aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONES[tipo] }} />
+            <span className={c("porta-icone")} aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONES[ICONE_DA_FAMILIA[tipo]] }} />
             {data.portas[tipo].fotoUrl && <PortaFoto url={data.portas[tipo].fotoUrl} alt={`${NOME_COMBO[tipo]} da Casa Roxa`} />}
           </div>
           <div className={c("porta-corpo")}>
@@ -482,6 +487,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
         <div className={c("portas")}>
           {porta("costela", "Costela assada + arroz, mandioca, farofa e maionese", "serve de 1 a 6 pessoas")}
           {porta("frango", "Frango inteiro assado + os acompanhamentos", "serve de 3 a 4 pessoas")}
+          {porta("coxa", "Coxa e sobrecoxa assada + os acompanhamentos, do seu jeito", "monte com 4 ou 6 unidades")}
         </div>
       </div>
     );
@@ -490,13 +496,14 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   /* ---------------- TELA 02 — carne ---------------- */
   const telaCarne = (d: Draft) => {
     const frango = d.tipo === "frango";
+    const coxa = d.tipo === "coxa";
     const opcoes: OpcaoVM[] = data.carnes[d.tipo].map((o) => ({
       id: o.id,
       nome: o.name,
       meta: o.meta,
       precoTexto: fmt(o.priceCents),
       fotoUrl: o.imageUrl,
-      icone: frango ? "frango" : "costela",
+      icone: ICONE_DA_FAMILIA[d.tipo],
       selo: o.popular ? "Mais pedido" : null,
       indisponivel: !o.available,
     }));
@@ -511,8 +518,14 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       >
         <BuilderEscolha
           name="carne"
-          pergunta={frango ? "Seu frango" : "Qual o tamanho da costela?"}
-          sub={frango ? "Nosso frango vem inteirinho, assado na hora." : "Quanto maior a peça, mais gente serve."}
+          pergunta={frango ? "Seu frango" : coxa ? "Quantas unidades?" : "Qual o tamanho da costela?"}
+          sub={
+            frango
+              ? "Nosso frango vem inteirinho, assado na hora."
+              : coxa
+                ? "Coxa e sobrecoxa assada na brasa. Quanto maior, mais gente serve."
+                : "Quanto maior a peça, mais gente serve."
+          }
           opcoes={opcoes}
           valorSel={d.carneId}
           onSel={(id) => setAtual((x) => ({ ...x, carneId: id }))}
@@ -581,7 +594,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
     const carne = carneDe(d);
     const linhas: Array<{ key: string; step: string; nome: string; meta: string; preco: number | null; url: string | null; icon: IconKey }> = [];
     if (carne)
-      linhas.push({ key: "carne", step: "carne", nome: carne.name, meta: carne.meta ?? "", preco: carne.priceCents, url: carne.imageUrl, icon: d.tipo === "frango" ? "frango" : "costela" });
+      linhas.push({ key: "carne", step: "carne", nome: carne.name, meta: carne.meta ?? "", preco: carne.priceCents, url: carne.imageUrl, icon: ICONE_DA_FAMILIA[d.tipo] });
     for (const k of LADOS) {
       const o = opcaoDe(k, escolhaDe(completo, k));
       if (!o) linhas.push({ key: k, step: k, nome: META[k].semLabel, meta: "removido do combo", preco: null, url: null, icon: k });

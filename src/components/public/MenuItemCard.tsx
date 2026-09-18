@@ -5,7 +5,7 @@ import { formatBRL } from "@/lib/format";
 import { MenuItemActions } from "./cart/MenuItemActions";
 import type { PublicMenuItem } from "@/server/services/public-menu.service";
 import { publicItemPath } from "@/domain/public-urls";
-import { destinoDeItemSobEncomenda } from "@/domain/public-order-destination";
+import { destinoComercialDoItem } from "@/domain/public-order-destination";
 
 export function MenuItemCard({
   item,
@@ -20,7 +20,7 @@ export function MenuItemCard({
   viagemAberta?: boolean;
 }) {
   const detailHref = publicItemPath(item);
-  const destino = destinoDeItemSobEncomenda(item, { viagemAberta });
+  const destino = destinoComercialDoItem(item, { viagemAberta });
 
   // Aviso de disponibilidade: dia fixo próprio tem prioridade; senão, se depende
   // da cozinha, mostra os dias de funcionamento. Itens pronta-entrega: sem aviso.

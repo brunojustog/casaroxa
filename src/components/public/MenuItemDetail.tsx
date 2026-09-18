@@ -10,7 +10,7 @@ import { youtubeEmbedUrl } from "@/lib/youtube";
 import { MenuItemActions } from "./cart/MenuItemActions";
 import { ShareButton } from "./ShareButton";
 import type { PublicMenuItem } from "@/server/services/public-menu.service";
-import { destinoDeItemSobEncomenda } from "@/domain/public-order-destination";
+import { destinoComercialDoItem } from "@/domain/public-order-destination";
 
 export function MenuItemDetail({
   item,
@@ -20,7 +20,7 @@ export function MenuItemDetail({
   /** Existe SupplyTrip aberta? Decide se o Minas sob encomenda tem caminho hoje. */
   viagemAberta?: boolean;
 }) {
-  const destino = destinoDeItemSobEncomenda(item, { viagemAberta });
+  const destino = destinoComercialDoItem(item, { viagemAberta });
   // Galeria: foto principal + adicionais (sem duplicar)
   const allPhotos = [
     ...(item.imageUrl ? [item.imageUrl] : []),
@@ -243,7 +243,10 @@ export function MenuItemDetail({
           {/* O texto explicativo tem que combinar com o que o botão (ou a ausência dele)
               acabou de dizer: pedir "com antecedência" um item que não tem como ser
               pedido hoje é instrução que o cliente não consegue seguir. */}
-          {destino.tipo === "rota" && (
+          {/* A explicação é de SOB ENCOMENDA. Um item resolvido por montador também
+              devolve uma rota (o funil), mas não é sob encomenda — e mandar alguém
+              "pedir com antecedência" um combo comum é instrução errada. */}
+          {item.sobEncomenda && destino.tipo === "rota" && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               Este item é preparado sob encomenda. Faça seu pedido com
               antecedência e a Casa Roxa confirma a data de retirada ou entrega.

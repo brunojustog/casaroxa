@@ -17,6 +17,8 @@
  *   nenhum                quando não existe caminho honesto agora (ex.: Minas sem viagem)
  */
 
+import { destinoDeMontador } from "./montadores";
+
 /** Famílias que vivem no Empório mesmo sendo de prateleira (RC2). */
 const ANCORA_NO_EMPORIO: Record<string, string> = {
   CONGELADOS: "/emporio#congelados",
@@ -29,6 +31,25 @@ export type DestinoPedidoPublico =
   | { tipo: "indisponivel"; aviso: string }
   /** O item NÃO é sob encomenda: quem manda é o fluxo normal de compra (carrinho). */
   | { tipo: "compra_normal" };
+
+/**
+ * Destino comercial de um item público — o CTA do card e da página de detalhe.
+ *
+ * Ordem das regras (RC3-B §13):
+ *  1. o produto é resolvido por um MONTADOR → leva ao funil, não ao carrinho.
+ *     Sem isso, a URL direta de um SKU de combo criaria uma segunda oferta comercial
+ *     (compra avulsa) só porque a página técnica continua viva;
+ *  2. é sob encomenda → regra de casa comercial (`destinoDeItemSobEncomenda`);
+ *  3. o resto → compra normal.
+ */
+export function destinoComercialDoItem(
+  item: { name: string; category: string; requiresKitchen: boolean; sobEncomenda: boolean },
+  contexto: { viagemAberta: boolean } = { viagemAberta: false },
+): DestinoPedidoPublico {
+  const montador = destinoDeMontador(item.name);
+  if (montador) return { tipo: "rota", href: montador.href, rotulo: montador.rotulo };
+  return destinoDeItemSobEncomenda(item, contexto);
+}
 
 /**
  * Destino do CTA de um item **sob encomenda**.

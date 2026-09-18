@@ -44,10 +44,11 @@ function dados(over: Partial<FunnelData> = {}): FunnelData {
     carnes: {
       costela: [carne({ id: "c1", name: "Costela 1kg", popular: true }), carne({ id: "c2", name: "Costela 500g" })],
       frango: [carne({ id: "f1", name: "Frango Assado Inteiro", comboCents: 9990 })],
+      coxa: [],
     },
     lados: { arroz: [], mandioca: [], farofa: [], maionese: [] },
     addons: [],
-    portas: { costela: { fotoUrl: "" }, frango: { fotoUrl: "" } },
+    portas: { costela: { fotoUrl: "" }, frango: { fotoUrl: "" }, coxa: { fotoUrl: "" } },
     kitchen: { days: [], hoursText: null, foraDoHorario: false },
     deliveryFeeCents: 800,
     pickupEnabled: true,
@@ -109,7 +110,7 @@ describe("deep link ?combo= (cards da Home e do Cardápio)", () => {
   it("família indisponível no catálogo não abre o funil no vazio", async () => {
     window.history.replaceState(null, "", "/encomenda/combos?combo=frango");
     const semFrango = dados({
-      carnes: { costela: [carne({ id: "c1", name: "Costela 1kg" })], frango: [carne({ id: "f1", name: "Frango", available: false })] },
+      carnes: { costela: [carne({ id: "c1", name: "Costela 1kg" })], frango: [carne({ id: "f1", name: "Frango", available: false })], coxa: [] },
     });
     render(<MonteSeuComboClient data={semFrango} />);
     expect(await screen.findByText("Monte seu combo")).toBeTruthy();

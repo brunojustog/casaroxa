@@ -23,6 +23,8 @@ const menu = [
     items: [
       { id: "p1", slug: "costela-1kg", kind: "PRODUTO", name: "Costela 1kg" },
       { id: "p2", slug: null, kind: "PRODUTO", name: "Costela antiga sem slug" },
+      // resolvido pelo montador (RC3-B): sai da vitrine à-la-carte, mas a URL segue viva
+      { id: "p3", slug: "coxa-4-un", kind: "PRODUTO", name: "Coxa e Sobrecoxa — 4 un." },
     ],
   },
 ];
@@ -76,6 +78,11 @@ describe("sitemap.xml", () => {
   it("nenhuma URL duplicada", async () => {
     const locs = await locsDo();
     expect(new Set(locs).size).toBe(locs.length);
+  });
+
+  it("produto resolvido por montador continua no sitemap (RC3-B §33)", async () => {
+    const locs = await locsDo();
+    expect(locs).toContain("https://casaroxa.com.br/cardapio/produto/coxa-4-un");
   });
 
   it("fora do domínio público, devolve sitemap vazio", async () => {
