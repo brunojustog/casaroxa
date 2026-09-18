@@ -26,6 +26,10 @@ import {
   kitchenConfigFromSettings,
 } from "@/lib/kitchen-schedule";
 import { BusinessError } from "@/server/auth-helpers";
+import {
+  applyCouponInTransaction,
+  validateCouponForOrder,
+} from "./coupon.service";
 import { sendText } from "./whatsapp.service";
 import { concludeSaleCore, cancelSaleCore } from "./sales.service";
 import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.service";
@@ -120,7 +124,13 @@ export async function getOrderRequestById(id: string) {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       },
       customer: { select: { id: true, name: true, phone: true } },
-      sale: { select: { id: true, number: true, status: true, progress: true } },
+      sale: {
+        select: {
+          id: true, number: true, status: true, progress: true,
+          // UX-RC1 P3: fatos do cupom ficam na Sale (fonte de verdade depois da aprovação).
+          couponCode: true, couponDiscount: true,
+        },
+      },
       approvedBy: { select: { id: true, name: true } },
       createdBy: { select: { id: true, name: true } },
       pickupPoint: { select: { id: true, name: true, schedule: true } },
@@ -296,6 +306,15 @@ async function buildMonteSeuComboItems(
   return out;
 }
 
+/** Nome do produto que representa o frete (item automático em pedidos DELIVERY). */
+const TAXA_ENTREGA_PREFIX = "Taxa de Entrega";
+
+/** O frete fica FORA da base do cupom — mesma regra do checkout imediato
+ *  (`public-order.service`: couponBase = total dos itens, sem a taxa). */
+function ehTaxaDeEntrega(nome: string | null | undefined): boolean {
+  return (nome ?? "").startsWith(TAXA_ENTREGA_PREFIX);
+}
+
 /**
  * Anexa o produto "Taxa de Entrega" como item quando a encomenda é DELIVERY.
  * Não duplica se o item já foi incluído manualmente; silencioso se o produto
@@ -313,7 +332,7 @@ async function appendDeliveryFeeItem<
   if (deliveryMode !== "DELIVERY") return items;
   const feeProduct = await prisma.product.findFirst({
     where: {
-      name: { startsWith: "Taxa de Entrega" },
+      name: { startsWith: TAXA_ENTREGA_PREFIX },
       active: true,
       salePrice: { gt: 0 },
     },
@@ -454,6 +473,22 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
   const totalCents = Math.round(
     items.reduce((acc, it) => acc + it.unitPriceCents * it.quantity, 0),
   );
+
+  // UX-RC1 P3 — INTENÇÃO de cupom: o código é validado aqui (sem consumir uso) só
+  // pra não aceitar um cupom que já nasce morto; quem valida DE VERDADE e consome
+  // é a aprovação (applyCouponInTransaction, na mesma transação que cria a Sale).
+  // Snapshot canônico (MAIÚSCULO) mesmo quando o service é chamado direto —
+  // o cupom é resolvido por código na aprovação.
+  const requestedCouponCode = input.couponCode ? input.couponCode.trim().toUpperCase() : null;
+  if (requestedCouponCode) {
+    const baseCents = items
+      .filter((it) => !ehTaxaDeEntrega(it.name))
+      .reduce((acc, it) => acc + it.unitPriceCents * it.quantity, 0);
+    const preview = await validateCouponForOrder(requestedCouponCode, baseCents / 100);
+    if (!preview.valid) {
+      throw new BusinessError(`Cupom ${requestedCouponCode}: ${preview.error.replace(/^Cupom /, "")}`);
+    }
+  }
   let capabilityId: string | null = null;
   let created!: { id: string; number: number };
   try {
@@ -496,6 +531,7 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
           input.deliveryMode === "DELIVERY" ? input.neighborhood : null,
         reference: input.deliveryMode === "DELIVERY" ? input.reference : null,
         notes: input.notes,
+        requestedCouponCode,
         source: "SITE",
         status: "PENDENTE",
         submissionId: input.submissionId ?? null,
@@ -735,7 +771,7 @@ export async function approveOrderRequest(
       include: {
         items: {
           include: {
-            product: { select: { totalCost: true } },
+            product: { select: { totalCost: true, name: true } },
             combo: { select: { totalCost: true } },
           },
         },
@@ -787,6 +823,8 @@ export async function approveOrderRequest(
     // Cria SaleItems com snapshots de preço E custo (custo vem do produto/combo atual)
     let totalRevenue = toDecimal(0);
     let totalCost = toDecimal(0);
+    /** Base do cupom = itens sem a taxa de entrega (igual ao checkout imediato). */
+    let couponBase = toDecimal(0);
     for (const item of req.items) {
       const unitCost = Number(
         item.product?.totalCost ?? item.combo?.totalCost ?? 0,
@@ -796,6 +834,7 @@ export async function approveOrderRequest(
       const itemCost = toDecimal(item.quantity).mul(unitCost);
       totalRevenue = totalRevenue.add(itemRevenue);
       totalCost = totalCost.add(itemCost);
+      if (!ehTaxaDeEntrega(item.product?.name)) couponBase = couponBase.add(itemRevenue);
       await tx.saleItem.create({
         data: {
           saleId: sale.id,
@@ -816,6 +855,36 @@ export async function approveOrderRequest(
         totalCost: totalCost.toFixed(4),
       },
     });
+
+    // UX-RC1 P3 — cupom informado pelo cliente na encomenda: validado e CONSUMIDO
+    // aqui, na mesma transação que cria a Sale. Reusa applyCouponInTransaction
+    // (DATA-005: claim atômico condicional), a mesma primitiva do checkout imediato —
+    // nunca uma segunda implementação. Se o cupom não vale mais, a aprovação FALHA:
+    // o operador decide (aprovar sem o cupom = ignoreCoupon, ou resolver com o cliente).
+    if (req.requestedCouponCode && !input.ignoreCoupon) {
+      try {
+        const applied = await applyCouponInTransaction(
+          tx,
+          req.requestedCouponCode,
+          couponBase.toNumber(),
+        );
+        await tx.sale.update({
+          where: { id: sale.id },
+          data: {
+            couponId: applied.couponId,
+            couponCode: applied.couponCode,
+            couponDiscount: applied.discount.toFixed(2),
+          },
+        });
+        const { attributeSaleToCampaign } = await import("./campaign.service");
+        await attributeSaleToCampaign(tx, sale.id, applied.couponId);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "inválido.";
+        throw new BusinessError(
+          `Cupom ${req.requestedCouponCode}: ${msg.replace(/^Cupom /, "")}`,
+        );
+      }
+    }
 
     // status/approvedAt/etc. já foram reivindicados atomicamente acima;
     // aqui só vinculamos a Sale recém-criada.

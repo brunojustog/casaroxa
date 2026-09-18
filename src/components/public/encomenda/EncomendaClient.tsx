@@ -484,7 +484,7 @@ export function EncomendaClient({
           <Field
             label="Data e hora desejada"
             required
-            hint={leadTimeNotice(leadHours)}
+            hint={leadTimeNotice(leadHours) ?? undefined}
           >
             <input
               type="datetime-local"

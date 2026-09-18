@@ -11,31 +11,14 @@
 export const NOTES_MAX = 500;
 
 /**
- * Cupom no caminho AGENDADO (P3).
+ * Cupom no caminho AGENDADO (P3 — estrutural no Slice 0.1).
  *
- * `OrderRequest` não tem colunas de cupom (só `Sale` tem: couponId/couponCode/
- * couponDiscount) — persistir o cupom na encomenda exigiria migration, fora do
- * escopo deste slice. Até lá, a INTENÇÃO do cliente viaja na observação, que sai
- * na fila de `/encomendas` e na comanda: quem aprova vê o cupom e lança o
- * desconto na venda. O desconto continua sendo decidido pelo servidor (validade,
- * aplicabilidade, uso) — nunca pelo client.
+ * O código do cupom viaja em campo próprio (`couponCode`) e é persistido em
+ * `OrderRequest.requestedCouponCode`. O desconto NÃO vem do navegador: o
+ * servidor valida e consome o cupom na aprovação (applyCouponInTransaction /
+ * DATA-005) e grava os fatos na Sale. A observação do cliente voltou a ser só
+ * a observação do cliente — nenhum fluxo lê cupom de `notes`.
  */
-export function appendCouponIntent(
-  notes: string,
-  couponCode: string | null | undefined,
-): string {
-  const code = (couponCode ?? "").trim().toUpperCase();
-  const base = (notes ?? "").trim();
-  if (!code) return base;
-  const marca = `[Cupom ${code}] cliente aplicou no site — conferir e lançar na confirmação.`;
-  if (!base) return marca.slice(0, NOTES_MAX);
-  // A marca do cupom é a parte que não pode sumir: se estourar o limite do
-  // schema, quem é truncada é a observação do cliente.
-  const sobra = NOTES_MAX - marca.length - 1;
-  const obs = sobra > 0 ? base.slice(0, sobra) : "";
-  return obs ? `${obs}
-${marca}` : marca.slice(0, NOTES_MAX);
-}
 
 export type CheckoutCartLine = {
   id: string;
@@ -79,7 +62,9 @@ export function buildScheduledOrderRequestPayload(input: ScheduledOrderRequestIn
     addressComplement: isDelivery ? input.addressComplement : undefined,
     neighborhood: isDelivery ? input.neighborhood : undefined,
     reference: isDelivery ? input.reference : undefined,
-    notes: appendCouponIntent(input.notes, input.couponCode),
+    notes: input.notes.trim(),
+    // Só o CÓDIGO: validade, aplicabilidade e desconto são decididos no servidor.
+    couponCode: input.couponCode ? input.couponCode.trim().toUpperCase() : undefined,
     items: input.items.map((i) => ({
       productId: i.kind === "PRODUTO" ? i.id : undefined,
       comboId: i.kind === "COMBO" ? i.id : undefined,

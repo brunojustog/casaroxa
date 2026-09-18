@@ -12,7 +12,7 @@ consultas em prod neste GO foram `SELECT` (configuração de antecedência e cen
 
 | | |
 |---|---|
-| Fase 0 (correções) | P1 ✅ · P2 ✅ · P3 ✅ (com ressalva) · P9 ✅ · P12 ✅ |
+| Fase 0 (correções) | P1 ✅ · P2 ⚠️ corrigido de novo no Slice 0.1 · P3 ⚠️ mitigação, substituída pela solução estrutural no Slice 0.1 · P9 ✅ · P12 ✅ |
 | Fase A (motor único) | `BuilderConfig` + `BuilderShell` entregues, visual preservado |
 | Linhas dos funis | 2.054 → 1.472 (−28%), com motor compartilhado de 1.057 linhas |
 | Terceira família (Coxa) | provada por teste, **não publicada** |
@@ -290,3 +290,25 @@ O RC1 dizia "82 itens visíveis, 89% levar pra casa". O número 82 está certo c
 
 SLICE B (Home, já com a emenda do §6 e o deploy do `815c904` incorporado) → C (Cardápio) →
 E (hub `/encomenda`) → D (Empório) → F (Coxa, que agora é config + página) → G (analytics).
+
+
+---
+
+## 9. Evolução depois do review (SLICE 0.1)
+
+Este documento registra o Slice 0 e o Slice A **como foram entregues**. O review do Bruno
+mudou duas classificações, e o SLICE 0.1 (`docs/ux/CASA-ROXA-COMMERCE-UX-RC1-SLICE0-1.md`)
+substituiu as soluções abaixo — a história fica aqui, o contrato vigente está lá:
+
+- **P2 (§2) — `NEEDS CORRECTION` → FIXED no Slice 0.1.** O piso de copy de 1 hora descrito
+  acima **foi revertido**: anunciar "pelo menos 1 hora" com `orderLeadTimeHours = 0` é
+  prometer uma restrição que o servidor não aplica. Regra vigente: a frase só aparece quando
+  `orderLeadTimeHours > 0`; com 0, nenhuma copy de antecedência é renderizada.
+- **P3 (§2) — `MITIGATED` → FIXED IN STAGING no Slice 0.1.** A marca `[Cupom X] …` na
+  observação era **mitigação**, não solução: dependia de leitura humana. O Slice 0.1 criou
+  `OrderRequest.requestedCouponCode` (migration aditiva) e passou a validar e consumir o
+  cupom na aprovação, dentro da transação que cria a Sale, reusando `applyCouponInTransaction`
+  (DATA-005). `appendCouponIntent` foi removido; nenhum fluxo lê cupom de `notes`.
+  A encomenda ER-22814 de staging permanece com a marca antiga no texto como evidência
+  desta fase.
+- O restante deste documento (P1, P9, P12, motor único, métricas, censo) continua válido.

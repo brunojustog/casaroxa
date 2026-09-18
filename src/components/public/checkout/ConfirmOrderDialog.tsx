@@ -23,6 +23,7 @@ export function ConfirmOrderDialog({
   deliveryFee = 0,
   couponCode,
   couponDiscount,
+  couponPending = false,
   total,
   deliveryMode,
   address,
@@ -45,6 +46,8 @@ export function ConfirmOrderDialog({
   deliveryFee?: number;
   couponCode: string | null;
   couponDiscount: number;
+  /** Encomenda agendada: o cupom ainda vai ser validado na confirmação (P3). */
+  couponPending?: boolean;
   total: number;
   deliveryMode: "PICKUP" | "DELIVERY";
   address: string;
@@ -114,14 +117,23 @@ export function ConfirmOrderDialog({
               )}
               {couponDiscount > 0 && (
                 <div className="flex justify-between text-green-700">
-                  <span>Cupom {couponCode}</span>
+                  <span>
+                    Cupom {couponCode}
+                    {couponPending && " (a confirmar)"}
+                  </span>
                   <span className="tabular-nums">−{fmt(couponDiscount)}</span>
                 </div>
               )}
               <div className="flex justify-between text-base font-semibold text-slate-900 pt-1">
-                <span>Total</span>
+                <span>{couponPending ? "Total estimado" : "Total"}</span>
                 <span className="tabular-nums">{fmt(total)}</span>
               </div>
+              {couponPending && (
+                <p className="text-[11px] text-slate-500">
+                  O cupom é conferido quando a Casa Roxa confirmar a encomenda; o
+                  valor final vem na confirmação.
+                </p>
+              )}
             </div>
           </section>
 

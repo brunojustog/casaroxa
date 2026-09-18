@@ -2218,6 +2218,15 @@ model OrderRequest {
   submissionId    String?            @unique
   adminNotes      String?
 
+  /// Cupom que o cliente informou ao montar a encomenda — INTENÇÃO, não uso.
+  /// Guarda só o CÓDIGO (snapshot), nunca o desconto: o cupom é validado e
+  /// consumido (usedCount) na APROVAÇÃO, dentro da mesma transação que cria a
+  /// Sale, via applyCouponInTransaction (DATA-005). Sem FK de propósito: o
+  /// cupom pode ser apagado/renomeado antes da aprovação e a encomenda não
+  /// pode travar por isso — a autoridade é a resolução por código na aprovação.
+  /// Os FATOS do cupom (id, código, desconto) ficam na Sale.
+  requestedCouponCode String?
+
   // Aprovação
   approvedAt   DateTime?
   approvedById String?

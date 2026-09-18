@@ -144,6 +144,12 @@ export default async function EncomendasPage() {
                       📍 {r.pickupPoint.name}
                     </span>
                   )}
+                  {/* UX-RC1 P3: campo estruturado, nunca leitura de notes. */}
+                  {r.requestedCouponCode && (
+                    <span className="ml-1.5 inline-block rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-bold text-green-800">
+                      🎟 {r.requestedCouponCode}
+                    </span>
+                  )}
                 </TD>
                 <TD className="text-center text-slate-700 tabular-nums">
                   {r._count.items}

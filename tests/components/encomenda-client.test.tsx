@@ -108,10 +108,20 @@ describe("EncomendaClient (P1) — CEP do delivery", () => {
 });
 
 describe("EncomendaClient (P2) — antecedência", () => {
-  it("leadHours=0 (valor de produção) nunca renderiza '0h'", () => {
+  it("leadHours=0 (valor de produção): não existe restrição → nenhuma copy de antecedência", () => {
     setup(0);
-    expect(screen.queryByText(/0h de antecedência/)).toBeNull();
+    expect(screen.queryByText(/antecedência/)).toBeNull();
+    expect(screen.queryByText(/0h/)).toBeNull();
+  });
+
+  it("leadHours=1 → 'pelo menos 1 hora'", () => {
+    setup(1);
     expect(screen.getAllByText(/pelo menos 1 hora de antecedência/).length).toBeGreaterThan(0);
+  });
+
+  it("leadHours=2 → 'pelo menos 2 horas'", () => {
+    setup(2);
+    expect(screen.getAllByText(/pelo menos 2 horas de antecedência/).length).toBeGreaterThan(0);
   });
 
   it("leadHours=48 continua mostrando o valor de negócio", () => {

@@ -26,31 +26,36 @@ function input(over: Partial<ScheduledOrderRequestInput> = {}): ScheduledOrderRe
 }
 
 describe("checkout agendado — payload (P3)", () => {
-  it("RED do bug: cupom aplicado no checkout sumia no caminho agendado", () => {
-    const payload = buildScheduledOrderRequestPayload(input({ couponCode: "VOLTA10" }));
-    // A intenção de cupom precisa chegar em quem aprova a encomenda.
-    expect(JSON.stringify(payload)).toContain("VOLTA10");
-  });
-
-  it("sem cupom, as observações do cliente vão intactas", () => {
-    const payload = buildScheduledOrderRequestPayload(input({ notes: "Sem pimenta" }));
-    expect(payload.notes).toBe("Sem pimenta");
-  });
-
-  it("com cupom, preserva a observação do cliente e anexa a intenção", () => {
+  it("cupom viaja em campo estruturado — NUNCA na observação", () => {
     const payload = buildScheduledOrderRequestPayload(
       input({ notes: "Sem pimenta", couponCode: "volta10" }),
     );
-    expect(payload.notes).toContain("Sem pimenta");
-    expect(payload.notes).toContain("VOLTA10");
+    expect(payload.couponCode).toBe("VOLTA10");
+    // a observação do cliente é só dele: nenhum fluxo lê cupom de notes
+    expect(payload.notes).toBe("Sem pimenta");
+    expect(payload.notes).not.toMatch(/cupom/i);
   });
 
-  it("respeita o limite de 500 chars do schema mantendo a intenção de cupom", () => {
+  it("sem cupom, não manda o campo", () => {
+    const payload = buildScheduledOrderRequestPayload(input({ notes: "Sem pimenta" }));
+    expect(payload.couponCode).toBeUndefined();
+    expect(payload.notes).toBe("Sem pimenta");
+  });
+
+  it("o navegador NUNCA manda desconto, total ou validade", () => {
+    const payload = buildScheduledOrderRequestPayload(input({ couponCode: "VOLTA10" }));
+    const chaves = Object.keys(payload);
+    expect(chaves).not.toContain("couponDiscount");
+    expect(chaves).not.toContain("discount");
+    expect(chaves).not.toContain("total");
+    expect(JSON.stringify(payload)).not.toMatch(/discount|desconto|payable/i);
+  });
+
+  it("observação longa continua respeitando o limite do schema", () => {
     const payload = buildScheduledOrderRequestPayload(
-      input({ notes: "x".repeat(600), couponCode: "VOLTA10" }),
+      input({ notes: "x".repeat(400), couponCode: "VOLTA10" }),
     );
     expect(payload.notes!.length).toBeLessThanOrEqual(NOTES_MAX);
-    expect(payload.notes).toContain("VOLTA10");
   });
 
   it("PICKUP não manda endereço; DELIVERY manda CEP e endereço", () => {

@@ -1130,6 +1130,9 @@ export function CheckoutClient({
                 <span className="inline-flex items-center gap-1">
                   <Tag className="h-3.5 w-3.5" />
                   Cupom {couponApplied.code}
+                  {needsKitchen && (
+                    <span className="text-[11px] text-slate-500">(a confirmar)</span>
+                  )}
                 </span>
                 <span className="tabular-nums">−{fmt(couponDiscount)}</span>
               </div>
@@ -1143,7 +1146,7 @@ export function CheckoutClient({
               </div>
             )}
             <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-semibold text-slate-900">
-              <span>Total</span>
+              <span>{needsKitchen && couponApplied ? "Total estimado" : "Total"}</span>
               <span className="tabular-nums">{fmt(finalTotal)}</span>
             </div>
           </div>
@@ -1168,8 +1171,9 @@ export function CheckoutClient({
               </div>
               {needsKitchen && (
                 <p className="mt-1.5 text-[11px] text-slate-500">
-                  Como é uma encomenda agendada, o desconto do cupom entra quando
-                  a Casa Roxa confirmar o pedido.
+                  Como é uma encomenda agendada, o cupom é conferido e aplicado
+                  quando a Casa Roxa confirmar o pedido — o valor final vem na
+                  confirmação.
                 </p>
               )}
               </>
@@ -1293,6 +1297,7 @@ export function CheckoutClient({
         deliveryFee={deliveryFee}
         couponCode={couponApplied?.code ?? null}
         couponDiscount={couponDiscount}
+        couponPending={needsKitchen && !!couponApplied}
         total={finalTotal}
         deliveryMode={deliveryMode}
         address={address}

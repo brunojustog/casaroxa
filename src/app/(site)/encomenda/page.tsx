@@ -104,11 +104,13 @@ export default async function EncomendaPage({
           Aniversário, almoço de família, evento — escolha o que quer e
           combinamos a retirada ou entrega na data certa.
         </p>
-        <p className="inline-flex items-center gap-1 text-xs text-roxa-800">
-          <Clock className="h-3 w-3" />
-          Pedido com <strong>{leadTimeMinimumText(leadHours)}</strong> de
-          antecedência.
-        </p>
+        {leadTimeMinimumText(leadHours) && (
+          <p className="inline-flex items-center gap-1 text-xs text-roxa-800">
+            <Clock className="h-3 w-3" />
+            Pedido com <strong>{leadTimeMinimumText(leadHours)}</strong> de
+            antecedência.
+          </p>
+        )}
       </header>
 
       <EncomendaClient

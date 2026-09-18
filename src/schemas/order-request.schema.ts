@@ -18,6 +18,14 @@ const optionalString = (max = 500) =>
     z.string().max(max).nullable(),
   );
 
+/** Código de cupom: sempre MAIÚSCULO, vazio vira null. Nunca aceita valor/desconto. */
+const optionalCouponCode = () =>
+  z.preprocess((v) => {
+    if (v == null) return null;
+    const t = String(v).trim().toUpperCase();
+    return t.length > 0 ? t : null;
+  }, z.string().max(40).nullable());
+
 export const orderRequestItemSchema = z.object({
   productId: z.string().min(1).optional().nullable(),
   comboId: z.string().min(1).optional().nullable(),
@@ -58,6 +66,9 @@ const baseSchema = z
     neighborhood: optionalString(120),
     reference: optionalString(200),
     notes: optionalString(500),
+    /** UX-RC1 P3 — INTENÇÃO de cupom (só o código). O desconto é decidido pelo
+     *  servidor na aprovação; o cliente nunca manda valor. */
+    couponCode: optionalCouponCode().optional(),
     items: z.array(orderRequestItemSchema).max(200).default([]),
     /** Monte seu Combo: combos montados no funil. O SERVIDOR monta as linhas e o preço
      *  (preço de combo) a partir daqui — o cliente não manda preço. */
@@ -150,6 +161,9 @@ export const approveOrderRequestSchema = z.object({
     .optional()
     .nullable(),
   adminNotes: optionalString(500),
+  /** Aprovar SEM aplicar o cupom informado pelo cliente — decisão consciente do
+   *  operador quando o cupom não vale mais (expirado, esgotado, inativo). */
+  ignoreCoupon: z.boolean().optional(),
 });
 export type ApproveOrderRequestData = z.output<typeof approveOrderRequestSchema>;
 

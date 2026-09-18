@@ -25,11 +25,14 @@ export function OrderRequestActions({
   status,
   hasDeposit,
   depositPaid,
+  requestedCouponCode = null,
 }: {
   id: string;
   status: OrderRequestStatus;
   hasDeposit: boolean;
   depositPaid: boolean;
+  /** Cupom informado pelo cliente (UX-RC1 P3) — aplicado na aprovação. */
+  requestedCouponCode?: string | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -50,6 +53,29 @@ export function OrderRequestActions({
         adminNotes,
       });
       if (!res.ok) {
+        // UX-RC1 P3: cupom inválido na hora da aprovação NÃO é ignorado em
+        // silêncio — a aprovação falha e quem decide é o operador (aplicar não
+        // dá mais; aprovar sem o cupom ou combinar outra coisa com o cliente).
+        if (requestedCouponCode && res.error.startsWith("Cupom ")) {
+          const semCupom = window.confirm(
+            `${res.error}
+
+Aprovar a encomenda SEM aplicar o cupom ${requestedCouponCode}?
+(Cancelar = não aprovar agora e falar com o cliente.)`,
+          );
+          if (!semCupom) return;
+          const retry = await approveOrderRequestAction(id, {
+            depositRequiredCents: null,
+            adminNotes,
+            ignoreCoupon: true,
+          });
+          if (!retry.ok) {
+            window.alert(retry.error);
+            return;
+          }
+          router.refresh();
+          return;
+        }
         window.alert(res.error);
         return;
       }

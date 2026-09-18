@@ -9,6 +9,7 @@ import {
   FileText,
   ShoppingBag,
   Pencil,
+  Tag,
 } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
@@ -101,6 +102,7 @@ export default async function EncomendaDetailPage({
         <OrderRequestActions
           id={req.id}
           status={req.status}
+          requestedCouponCode={req.requestedCouponCode}
           hasDeposit={!!req.depositRequiredCents && req.depositRequiredCents > 0}
           depositPaid={!!req.depositPaidAt}
         />
@@ -236,6 +238,19 @@ export default async function EncomendaDetailPage({
               <span className="tabular-nums">{fmtCurrency(itemsTotal)}</span>
             </li>
           </ul>
+          {/* UX-RC1 P3: cupom vem de campo estruturado (requestedCouponCode),
+              nunca de leitura das observações. Só vira desconto na aprovação. */}
+          {req.requestedCouponCode && (
+            <p className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800">
+              <Tag className="h-3.5 w-3.5" />
+              Cupom informado pelo cliente: <strong>{req.requestedCouponCode}</strong>
+              {req.status === "PENDENTE"
+                ? " — será validado e aplicado na aprovação."
+                : req.sale?.couponCode
+                  ? ` — aplicado na venda (${fmtCurrency(Math.round(Number(req.sale.couponDiscount ?? 0) * 100))} de desconto).`
+                  : " — não foi aplicado nesta aprovação."}
+            </p>
+          )}
         </CardContent>
       </Card>
 
