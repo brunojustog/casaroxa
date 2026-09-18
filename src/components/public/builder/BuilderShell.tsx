@@ -1,0 +1,208 @@
+"use client";
+
+/**
+ * Chrome compartilhado dos funis guiados (SLICE A do UX-RC1): raiz, rodapé com
+ * total (e o "flash" do protótipo), cabeçalho com a trilha de progresso e o
+ * cartão de resumo do pedido. Mesmo DOM/classe de antes — o visual não muda,
+ * só deixou de existir em duas cópias.
+ */
+
+import { c, fmt, ICON, Svg, TotalVal } from "../encomenda/monte-ui";
+import type { IrPara } from "./useBuilder";
+
+export type BuilderFooter = {
+  /** Rótulo do total ("Total do combo", "Total (3 marmitas)"). */
+  rot: string;
+  cents: number;
+  label: string;
+  onClick: () => void;
+  /** Botão verde (envio da encomenda). */
+  verde?: boolean;
+  disabled?: boolean;
+};
+
+export function BuilderShell({
+  footer,
+  children,
+}: {
+  footer: BuilderFooter | null;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={c("root")}>
+      {children}
+      {footer && (
+        <div className={c("footer")}>
+          <div className={c("footer-inner")}>
+            <div className={c("footer-total")}>
+              <div className={c("rot")}>{footer.rot}</div>
+              <TotalVal cents={footer.cents} />
+            </div>
+            <button
+              type="button"
+              className={c("btn", footer.verde && "btn-whats")}
+              onClick={footer.onClick}
+              disabled={footer.disabled}
+            >
+              {footer.verde && <Svg html={ICON.whats} />}
+              {footer.label}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Placeholder enquanto o rascunho não hidratou (evita pulo de layout). */
+export function BuilderCarregando() {
+  return <div className={c("root")} style={{ minHeight: "70vh" }} />;
+}
+
+/** Topbar + trilha "Etapa X de Y". Segmentos já vencidos voltam pro passo. */
+export function BuilderCabecalho({
+  titulo,
+  idx,
+  total,
+  passos,
+  progressoLabel,
+  onVoltar,
+  ir,
+}: {
+  titulo: string;
+  /** Posição atual na trilha (1-based). */
+  idx: number;
+  total: number;
+  /** Ids dos passos de escolha, em ordem. */
+  passos: string[];
+  progressoLabel: string;
+  /** null = sem botão voltar (primeira etapa da marmita). */
+  onVoltar: (() => void) | null;
+  ir: IrPara;
+}) {
+  return (
+    <div className={c("cabecalho")}>
+      <div className={c("topbar")}>
+        {onVoltar && (
+          <button type="button" className={c("btn-voltar")} onClick={onVoltar} aria-label="Voltar">
+            <Svg html={ICON.voltar} />
+          </button>
+        )}
+        <span className={c("topbar-titulo")}>{titulo}</span>
+      </div>
+      <div className={c("progresso")}>
+        <div className={c("progresso-legenda")}>
+          Etapa {idx} de {total}
+        </div>
+        <div className={c("progresso-trilha")} role="group" aria-label={progressoLabel}>
+          {passos.map((p, i) => {
+            const sidx = i + 1;
+            const feito = sidx < idx;
+            return (
+              <button
+                key={p}
+                type="button"
+                className={c("progresso-seg", feito && "feito", sidx === idx && "atual")}
+                onClick={feito ? () => ir(p) : undefined}
+                tabIndex={feito ? 0 : -1}
+                aria-label={feito ? `Voltar para a etapa ${sidx}` : undefined}
+                aria-hidden={feito ? undefined : true}
+              />
+            );
+          })}
+          <button type="button" className={c("progresso-seg")} tabIndex={-1} aria-hidden="true" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Cartão "Resumo do pedido" / "Seu pedido": moldura + total. */
+export function BuilderResumoPedido({
+  titulo,
+  totalCents,
+  children,
+}: {
+  titulo: string;
+  totalCents: number;
+  /** Linhas do pedido (cada funil monta as suas). */
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={c("add-resumo")}>
+      <h3>{titulo}</h3>
+      <ul>
+        {children}
+        <li className={c("total")}>
+          <span>Total</span>
+          <span>{fmt(totalCents)}</span>
+        </li>
+      </ul>
+    </div>
+  );
+}
+
+/** Moldura de um passo de escolha: cabeçalho + conteúdo + resumo lateral. */
+export function BuilderPasso({
+  cabecalho,
+  aside,
+  children,
+}: {
+  cabecalho: React.ReactNode;
+  aside: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={c("tem-aside")}>
+      {cabecalho}
+      <div className={c("layout-wide")}>
+        <div className={c("shell")} style={{ padding: 0 }}>
+          {children}
+        </div>
+        {aside}
+      </div>
+    </div>
+  );
+}
+
+/** "Seu combo até agora" — resumo parcial recolhível (mobile). */
+export function BuilderResumoRecolhivel({
+  titulo,
+  children,
+}: {
+  titulo: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <details className={c("resumo")}>
+      <summary>
+        {titulo} <Svg html={ICON.chev} className={c("chev")} />
+      </summary>
+      <ul className={c("resumo-lista")}>{children}</ul>
+    </details>
+  );
+}
+
+/** Resumo parcial fixo na lateral (desktop). */
+export function BuilderAside({
+  titulo,
+  totalCents,
+  children,
+}: {
+  titulo: string;
+  totalCents: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <aside className={c("summary-aside")}>
+      <h3>{titulo}</h3>
+      <ul className={c("resumo-lista")}>
+        {children}
+        <li className={c("r-total")}>
+          <span className={c("r-nome")}>Total</span>
+          <span className={c("r-preco")}>{fmt(totalCents)}</span>
+        </li>
+      </ul>
+    </aside>
+  );
+}

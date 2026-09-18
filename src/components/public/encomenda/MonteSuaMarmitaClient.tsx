@@ -1,27 +1,52 @@
 "use client";
 
 /*
- * Monte a sua Marmita — mesmo motor e visual do Monte seu Combo (monte-ui + MonteSeuCombo.module.css).
+ * Monte a sua Marmita — mesmo motor e visual do Monte seu Combo (builder/ + monte-ui +
+ * MonteSeuCombo.module.css).
  * Telas: mistura → arroz → maionese → mandioca → farofa (Quero / Sem) → revisão (+ quantidade) →
  * marmita montada (bebidas) → dia/horário → dados + envio.
  * Preço FECHADO por marmita: tirar acompanhamento não muda o preço; o "sem X" vai na observação
  * (sai na comanda da cozinha). Vira ENCOMENDA pra aprovação. Estado em localStorage (sem dados pessoais).
  */
 
-import { useEffect, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { trackLead } from "@/lib/analytics-events";
-import { formatCep, isDeliverableCep, normalizeCep } from "@/lib/delivery-area";
+import { MARMITA_BUILDER } from "@/domain/builders";
+import {
+  escolhaAnterior,
+  indiceProgresso,
+  passosDeEscolha,
+  proximaEscolha,
+  totalEtapas,
+} from "@/domain/builder-config";
+import {
+  assinaturaEnvio,
+  buildBuilderOrderRequestPayload,
+  montarNotes,
+} from "@/domain/builder-payload";
+import {
+  BuilderAside,
+  BuilderCabecalho,
+  BuilderCarregando,
+  BuilderPasso,
+  BuilderResumoPedido,
+  BuilderResumoRecolhivel,
+  BuilderShell,
+  type BuilderFooter,
+} from "../builder/BuilderShell";
+import { BuilderEscolha, type OpcaoVM } from "../builder/BuilderEscolha";
+import { BuilderAgenda } from "../builder/BuilderAgenda";
+import { BuilderDados } from "../builder/BuilderDados";
+import { useBuilderDraft, useBuilderNav, useGuardaDeEtapa } from "../builder/useBuilder";
+import { useBuilderCliente } from "../builder/useBuilderCliente";
 import type { LadoKey, MarmitaData, MarmitaMistura } from "@/app/(site)/encomenda/marmitas/page";
-import { c, fmt, ICON, Lista, Svg, Tile, TotalVal } from "./monte-ui";
+import { c, fmt, ICON, Lista, Svg, Tile } from "./monte-ui";
 
-type Etapa = "mistura" | LadoKey | "revisao" | "adicionada" | "data" | "dados";
-const ETAPAS: Etapa[] = ["mistura", "arroz", "maionese", "mandioca", "farofa", "revisao", "adicionada", "data", "dados"];
-const PASSOS: Array<"mistura" | LadoKey> = ["mistura", "arroz", "maionese", "mandioca", "farofa"];
-const TOTAL_ETAPAS = 6; // 5 escolhas + revisão
-const IDX: Record<Etapa, number> = {
-  mistura: 1, arroz: 2, maionese: 3, mandioca: 4, farofa: 5, revisao: 6, adicionada: 6, data: 6, dados: 6,
-};
+const CONFIG = MARMITA_BUILDER;
+const PASSOS = passosDeEscolha(CONFIG).map((p) => p.id);
+const TOTAL_ETAPAS = totalEtapas(CONFIG);
+
 const PERGUNTA: Record<LadoKey, string> = {
   arroz: "Quer arroz?",
   maionese: "Quer maionese?",
@@ -45,31 +70,13 @@ type Salvo = {
   dayId: string | null;
   slot: string | null;
 };
-const KEY = "casaroxa_monte_marmita_v1";
 const VAZIO: Salvo = { v: 1, atual: null, marmitas: [], bebidas: {}, dayId: null, slot: null };
 
 export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
   const router = useRouter();
-  const sp = useSearchParams();
-  const etapaUrl = sp.get("etapa") as Etapa | null;
-  const etapa: Etapa = etapaUrl && ETAPAS.includes(etapaUrl) ? etapaUrl : "mistura";
-  const editando = sp.get("edit") === "1";
+  const { etapa, editando, ir, alcancada } = useBuilderNav(CONFIG);
 
-  const [hyd, setHyd] = useState(false);
-  const [st, setSt] = useState<Salvo>(VAZIO);
-
-  // Dados do cliente — só em memória.
-  const [nome, setNome] = useState("");
-  const [telefone, setTelefone] = useState("");
-  const [deliveryMode, setDeliveryMode] = useState<"PICKUP" | "DELIVERY">(data.pickupEnabled ? "PICKUP" : "DELIVERY");
-  const [cep, setCep] = useState("");
-  const [rua, setRua] = useState("");
-  const [numero, setNumero] = useState("");
-  const [bairro, setBairro] = useState("");
-  const [complemento, setComplemento] = useState("");
-  const [referencia, setReferencia] = useState("");
-  const [obs, setObs] = useState("");
-  const [erros, setErros] = useState<Record<string, string>>({});
+  const cliente = useBuilderCliente(data.pickupEnabled);
   const [erroEnvio, setErroEnvio] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const submissionRef = useRef<{ sig: string; key: string } | null>(null);
@@ -85,50 +92,24 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
     return sem.length ? sem.join(", ") : "completa";
   };
 
-  /* ---------- persistência ---------- */
-  useEffect(() => {
-    let salvo: Salvo = VAZIO;
-    try {
-      const raw = localStorage.getItem(KEY);
-      if (raw) {
-        const p = JSON.parse(raw) as Salvo;
-        if (p && p.v === 1) salvo = { ...VAZIO, ...p };
+  /* ---------- rascunho ---------- */
+  const sanitizar = useCallback(
+    (salvo: Salvo): Salvo => {
+      const valido = (d: Draft | null) => !!d && data.misturas.some((m) => m.id === d.misturaId && m.available);
+      const bebidas: Record<string, number> = {};
+      for (const [k, q] of Object.entries(salvo.bebidas ?? {})) {
+        if (data.bebidas.some((b) => b.key === k) && q > 0) bebidas[k] = Math.min(20, Math.floor(q));
       }
-    } catch {
-      /* sem storage */
-    }
-    const valido = (d: Draft | null) => !!d && data.misturas.some((m) => m.id === d.misturaId && m.available);
-    const bebidas: Record<string, number> = {};
-    for (const [k, q] of Object.entries(salvo.bebidas ?? {})) {
-      if (data.bebidas.some((b) => b.key === k) && q > 0) bebidas[k] = Math.min(20, Math.floor(q));
-    }
-    setSt({
-      ...salvo,
-      atual: valido(salvo.atual) ? salvo.atual : null,
-      marmitas: (salvo.marmitas ?? []).filter(valido),
-      bebidas,
-    });
-    setHyd(true);
-  }, [data]);
-
-  useEffect(() => {
-    if (!hyd) return;
-    try {
-      localStorage.setItem(KEY, JSON.stringify(st));
-    } catch {
-      /* ignora */
-    }
-  }, [st, hyd]);
-
-  const ir = (e: Etapa, opts: { edit?: boolean; replace?: boolean } = {}) => {
-    const q = new URLSearchParams();
-    if (e !== "mistura") q.set("etapa", e);
-    if (opts.edit) q.set("edit", "1");
-    const url = q.toString() ? `?${q}` : window.location.pathname;
-    if (opts.replace) window.history.replaceState(null, "", url);
-    else window.history.pushState(null, "", url);
-    window.scrollTo({ top: 0 });
-  };
+      return {
+        ...salvo,
+        atual: valido(salvo.atual) ? salvo.atual : null,
+        marmitas: (salvo.marmitas ?? []).filter(valido),
+        bebidas,
+      };
+    },
+    [data],
+  );
+  const { hyd, st, setSt, limpar } = useBuilderDraft<Salvo>(CONFIG, VAZIO, sanitizar);
 
   const temPedido = !!st.atual || st.marmitas.length > 0;
 
@@ -140,31 +121,23 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hyd, etapa, st.atual]);
 
-  // Guardas de navegação.
+  useGuardaDeEtapa(CONFIG, etapa, { hyd, temAtual: !!st.atual, temPedido }, ir);
+
   useEffect(() => {
-    if (!hyd) return;
-    const precisaAtual = ["arroz", "maionese", "mandioca", "farofa", "revisao"].includes(etapa);
-    const precisaPedido = ["adicionada", "data", "dados"].includes(etapa);
-    if ((precisaAtual && !st.atual) || (precisaPedido && !temPedido)) ir("mistura", { replace: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hyd, etapa, st.atual, temPedido]);
+    if (!hyd || !st.atual || alcancada <= st.atual.reached) return;
+    setSt((p) => (p.atual ? { ...p, atual: { ...p.atual, reached: Math.max(p.atual.reached, alcancada) } } : p));
+  }, [hyd, alcancada, st.atual, setSt]);
 
-  const idxEtapa = IDX[etapa];
-  useEffect(() => {
-    if (!hyd || !st.atual || idxEtapa <= st.atual.reached) return;
-    setSt((p) => (p.atual ? { ...p, atual: { ...p.atual, reached: Math.max(p.atual.reached, idxEtapa) } } : p));
-  }, [hyd, idxEtapa, st.atual]);
+  if (!hyd) return <BuilderCarregando />;
 
-  if (!hyd) return <div className={c("root")} style={{ minHeight: "70vh" }} />;
-
-  const atual: Draft | null = st.atual ? { ...st.atual, reached: Math.max(st.atual.reached, idxEtapa) } : null;
+  const atual: Draft | null = st.atual ? { ...st.atual, reached: Math.max(st.atual.reached, alcancada) } : null;
   const todas: Draft[] = [...st.marmitas, ...(atual ? [atual] : [])];
   const setAtual = (fn: (d: Draft) => Draft) => setSt((p) => (p.atual ? { ...p, atual: fn(p.atual) } : p));
 
   const valorMarmita = (d: Draft) => (misturaDe(d)?.priceCents ?? 0) * d.qtd;
   const bebidasCents = data.bebidas.reduce((a, b) => a + b.priceCents * (st.bebidas[b.key] ?? 0), 0);
   const pedidoCents = todas.reduce((a, d) => a + valorMarmita(d), 0) + bebidasCents;
-  const isDelivery = deliveryMode === "DELIVERY";
+  const isDelivery = cliente.isDelivery;
   const freteCents = isDelivery ? data.deliveryFeeCents : 0;
   const qtdMarmitas = todas.reduce((a, d) => a + d.qtd, 0);
 
@@ -184,16 +157,10 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
 
   /* ---------- envio ---------- */
   async function enviar() {
-    const e: Record<string, string> = {};
-    if (!nome.trim()) e.nome = "Informe seu nome.";
-    if (telefone.replace(/\D/g, "").length < 10) e.telefone = "Informe o WhatsApp com DDD.";
-    if (!slotSel) e.slot = `Escolha o ${data.kitchen.diaLabel} e o horário.`;
-    if (isDelivery) {
-      if (!isDeliverableCep(cep)) e.cep = "No momento entregamos só em Jaú. Informe um CEP de Jaú ou escolha retirar.";
-      if (!rua.trim()) e.rua = "Informe a rua.";
-      if (!bairro.trim()) e.bairro = "Informe o bairro.";
-    }
-    setErros(e);
+    const e = cliente.validar({
+      slot: slotSel,
+      mensagemSlot: `Escolha o ${data.kitchen.diaLabel} e o horário.`,
+    });
     if (Object.keys(e).length > 0) {
       setErroEnvio("Confira os campos destacados.");
       return;
@@ -219,16 +186,16 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
       .filter((b) => (st.bebidas[b.key] ?? 0) > 0)
       .map((b) => `${st.bebidas[b.key]}× ${b.name}`)
       .join(", ");
-    const notes = [
-      `[Monte sua Marmita] ${partes.join(" | ")}`,
-      bebidasTxt ? `Bebidas: ${bebidasTxt}` : null,
-      obs.trim() ? `Obs: ${obs.trim()}` : null,
-    ]
-      .filter(Boolean)
-      .join(" — ")
-      .slice(0, 500);
+    const notes = montarNotes({
+      prefixo: "Monte sua Marmita",
+      partes,
+      extrasLabel: "Bebidas",
+      extras: bebidasTxt,
+      obs: cliente.valores.obs,
+    });
 
-    const sig = JSON.stringify({ items, notes, nome, telefone, slotSel, deliveryMode, cep, rua, numero, bairro });
+    const base = { cliente: cliente.valores, slot: slotSel, notes, items };
+    const sig = assinaturaEnvio(base);
     if (!submissionRef.current || submissionRef.current.sig !== sig) {
       submissionRef.current = {
         sig,
@@ -243,23 +210,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
       const res = await fetch("/api/public/order-request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerName: nome,
-          customerPhone: telefone,
-          submissionId: submissionRef.current.key,
-          requestedFor: slotSel,
-          kind: "SEMANAL",
-          kitchenScheduled: true,
-          deliveryMode,
-          cep: isDelivery ? normalizeCep(cep) : undefined,
-          address: isDelivery ? rua : undefined,
-          addressNumber: isDelivery ? numero : undefined,
-          addressComplement: isDelivery ? complemento : undefined,
-          neighborhood: isDelivery ? bairro : undefined,
-          reference: isDelivery ? referencia : undefined,
-          notes,
-          items,
-        }),
+        body: JSON.stringify(buildBuilderOrderRequestPayload({ ...base, submissionId: submissionRef.current.key })),
       });
       const json = await res.json();
       if (!json.ok) {
@@ -268,11 +219,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
         return;
       }
       trackLead("encomenda", (pedidoCents + freteCents) / 100, json.id);
-      try {
-        localStorage.removeItem(KEY);
-      } catch {
-        /* ignora */
-      }
+      limpar();
       router.push(`/encomenda/${json.id}`);
     } catch {
       setErroEnvio("Falha de conexão. Tente novamente.");
@@ -282,47 +229,19 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
 
   /* ================================================================ */
 
-  const cabecalho = (step: "mistura" | LadoKey) => {
-    const idx = IDX[step];
-    const voltar = () => {
-      if (editando) ir("revisao");
-      else if (idx > 1) ir(PASSOS[idx - 2]);
-      else window.history.back();
-    };
+  const cabecalho = (step: string) => {
+    const idx = indiceProgresso(CONFIG, step);
+    const anterior = escolhaAnterior(CONFIG, step);
     return (
-      <div className={c("cabecalho")}>
-        <div className={c("topbar")}>
-          {idx > 1 || editando ? (
-            <button type="button" className={c("btn-voltar")} onClick={voltar} aria-label="Voltar">
-              <Svg html={ICON.voltar} />
-            </button>
-          ) : null}
-          <span className={c("topbar-titulo")}>Monte a sua marmita</span>
-        </div>
-        <div className={c("progresso")}>
-          <div className={c("progresso-legenda")}>
-            Etapa {idx} de {TOTAL_ETAPAS}
-          </div>
-          <div className={c("progresso-trilha")} role="group" aria-label="Progresso da marmita">
-            {PASSOS.map((p, i) => {
-              const sidx = i + 1;
-              const feito = sidx < idx;
-              return (
-                <button
-                  key={p}
-                  type="button"
-                  className={c("progresso-seg", feito && "feito", sidx === idx && "atual")}
-                  onClick={feito ? () => ir(p) : undefined}
-                  tabIndex={feito ? 0 : -1}
-                  aria-label={feito ? `Voltar para a etapa ${sidx}` : undefined}
-                  aria-hidden={feito ? undefined : true}
-                />
-              );
-            })}
-            <button type="button" className={c("progresso-seg")} tabIndex={-1} aria-hidden="true" />
-          </div>
-        </div>
-      </div>
+      <BuilderCabecalho
+        titulo="Monte a sua marmita"
+        idx={idx}
+        total={TOTAL_ETAPAS}
+        passos={PASSOS}
+        progressoLabel="Progresso da marmita"
+        onVoltar={editando ? () => ir("revisao") : anterior ? () => ir(anterior) : null}
+        ir={ir}
+      />
     );
   };
 
@@ -342,199 +261,160 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
     ));
   };
 
-  const resumoLateral = (d: Draft) => (
-    <>
-      <details className={c("resumo")}>
-        <summary>
-          Sua marmita até agora <Svg html={ICON.chev} className={c("chev")} />
-        </summary>
-        <ul className={c("resumo-lista")}>{linhasParciais(d)}</ul>
-      </details>
-    </>
-  );
-  const aside = (d: Draft) => (
-    <aside className={c("summary-aside")}>
-      <h3>Sua marmita</h3>
-      <ul className={c("resumo-lista")}>
-        {linhasParciais(d)}
-        <li className={c("r-total")}>
-          <span className={c("r-nome")}>Total</span>
-          <span className={c("r-preco")}>{fmt(misturaDe(d)?.priceCents ?? 0)}</span>
-        </li>
-      </ul>
-    </aside>
-  );
-
   const resumoPedido = (titulo: string, opts: { comAcoes?: boolean; extraLinhas?: React.ReactNode } = {}) => (
-    <div className={c("add-resumo")}>
-      <h3>{titulo}</h3>
-      <ul>
-        {todas.map((d, i) => {
-          const ehAtual = atual !== null && i === todas.length - 1;
-          return (
-            <Lista key={i}>
-              <li className={c("combo-titulo")}>
-                <span>
-                  {d.qtd}× {misturaDe(d)?.name ?? "Marmita"}
-                </span>
-                {opts.comAcoes ? (
-                  ehAtual ? (
-                    <button type="button" className={c("link-mini")} onClick={() => ir("revisao")}>
-                      Alterar
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className={c("link-mini")}
-                      onClick={() => setSt((p) => ({ ...p, marmitas: p.marmitas.filter((_, j) => j !== i) }))}
-                    >
-                      Remover
-                    </button>
-                  )
+    <BuilderResumoPedido titulo={titulo} totalCents={pedidoCents + (opts.extraLinhas ? freteCents : 0)}>
+      {todas.map((d, i) => {
+        const ehAtual = atual !== null && i === todas.length - 1;
+        return (
+          <Lista key={i}>
+            <li className={c("combo-titulo")}>
+              <span>
+                {d.qtd}× {misturaDe(d)?.name ?? "Marmita"}
+              </span>
+              {opts.comAcoes ? (
+                ehAtual ? (
+                  <button type="button" className={c("link-mini")} onClick={() => ir("revisao")}>
+                    Alterar
+                  </button>
                 ) : (
-                  <span />
-                )}
-              </li>
-              <li className={c(Object.values(d.sem).some(Boolean) && "vazio")}>
-                <span>{composicao(d) === "completa" ? "Completa" : composicao(d)}</span>
-                <span>{fmt(valorMarmita(d))}</span>
-              </li>
-            </Lista>
+                  <button
+                    type="button"
+                    className={c("link-mini")}
+                    onClick={() => setSt((p) => ({ ...p, marmitas: p.marmitas.filter((_, j) => j !== i) }))}
+                  >
+                    Remover
+                  </button>
+                )
+              ) : (
+                <span />
+              )}
+            </li>
+            <li className={c(Object.values(d.sem).some(Boolean) && "vazio")}>
+              <span>{composicao(d) === "completa" ? "Completa" : composicao(d)}</span>
+              <span>{fmt(valorMarmita(d))}</span>
+            </li>
+          </Lista>
+        );
+      })}
+      {data.bebidas
+        .filter((b) => (st.bebidas[b.key] ?? 0) > 0)
+        .map((b) => {
+          const q = st.bebidas[b.key];
+          return (
+            <li key={b.key} className={c("extra")}>
+              <span>
+                {q > 1 ? `${q}× ` : ""}
+                {b.name}
+              </span>
+              <span>{fmt(b.priceCents * q)}</span>
+            </li>
           );
         })}
-        {data.bebidas
-          .filter((b) => (st.bebidas[b.key] ?? 0) > 0)
-          .map((b) => {
-            const q = st.bebidas[b.key];
-            return (
-              <li key={b.key} className={c("extra")}>
-                <span>
-                  {q > 1 ? `${q}× ` : ""}
-                  {b.name}
-                </span>
-                <span>{fmt(b.priceCents * q)}</span>
-              </li>
-            );
-          })}
-        {opts.extraLinhas}
-        <li className={c("total")}>
-          <span>Total</span>
-          <span>{fmt(pedidoCents + (opts.extraLinhas ? freteCents : 0))}</span>
-        </li>
-      </ul>
-    </div>
+      {opts.extraLinhas}
+    </BuilderResumoPedido>
   );
 
   /* ---------------- 1 — mistura ---------------- */
-  const telaMistura = (d: Draft | null) => (
-    <div className={c("tem-aside")}>
-      {cabecalho("mistura")}
-      <div className={c("layout-wide")}>
-        <div className={c("shell")} style={{ padding: 0 }}>
-          <h1 className={c("pergunta")}>Escolha sua mistura</h1>
-          <p className={c("pergunta-sub")}>Marmita caprichada com arroz, maionese, mandioca com bacon e farofa.</p>
-          {st.marmitas.length > 0 && (
-            <div className={c("banner-pedido")} style={{ margin: "0 0 12px" }}>
-              <span>
-                Você já tem {st.marmitas.reduce((a, m) => a + m.qtd, 0)} marmita
-                {st.marmitas.reduce((a, m) => a + m.qtd, 0) > 1 ? "s" : ""} no pedido
-              </span>
-              <button type="button" className={c("link-mini")} onClick={() => ir("adicionada")}>
-                Ver pedido
-              </button>
-            </div>
-          )}
-          {data.kitchen.hoursText && (
-            <div className={c("aviso-horario")} style={{ margin: "0 0 14px" }}>
-              <Svg html={ICON.relogio} />
-              <div>
-                As marmitas saem só no <b>{data.kitchen.hoursText}</b>. Monte agora e já agende.
-              </div>
-            </div>
-          )}
-          <ul className={c("opcoes")}>
-            {data.misturas.map((m) => (
-              <li key={m.id} className={c("opcao", !m.available && "esgotado")}>
-                <input
-                  type="radio"
-                  name="mistura"
-                  id={`mm-${m.id}`}
-                  checked={m.available && d?.misturaId === m.id}
-                  disabled={!m.available}
-                  onChange={() => setAtual((x) => ({ ...x, misturaId: m.id }))}
-                />
-                <label htmlFor={`mm-${m.id}`}>
-                  <Tile url={m.imageUrl} icon={m.tipo} />
-                  <span className={c("op-corpo")}>
-                    {m.popular && (
-                      <span className={c("selo", "selo-ambar")}>
-                        <Svg html={ICON.estrela} /> Mais pedida
-                      </span>
-                    )}
-                    <span className={c("op-nome")}>{m.label}</span>
-                    <span className={c("op-meta")}>{m.meta}</span>
-                    <span className={c("op-preco")}>{fmt(m.priceCents)}</span>
-                    {!m.available && <span className={c("tag-esgotado")}>Indisponível no momento</span>}
+  const telaMistura = (d: Draft | null) => {
+    const opcoes: OpcaoVM[] = data.misturas.map((m) => ({
+      id: m.id,
+      nome: m.label,
+      meta: m.meta,
+      precoTexto: fmt(m.priceCents),
+      fotoUrl: m.imageUrl,
+      icone: m.tipo,
+      selo: m.popular ? "Mais pedida" : null,
+      indisponivel: !m.available,
+    }));
+    return (
+      <BuilderPasso
+        cabecalho={cabecalho("mistura")}
+        aside={
+          d ? (
+            <BuilderAside titulo="Sua marmita" totalCents={misturaDe(d)?.priceCents ?? 0}>
+              {linhasParciais(d)}
+            </BuilderAside>
+          ) : null
+        }
+      >
+        <BuilderEscolha
+          name="mistura"
+          pergunta="Escolha sua mistura"
+          sub="Marmita caprichada com arroz, maionese, mandioca com bacon e farofa."
+          aviso={
+            <>
+              {st.marmitas.length > 0 && (
+                <div className={c("banner-pedido")} style={{ margin: "0 0 12px" }}>
+                  <span>
+                    Você já tem {st.marmitas.reduce((a, m) => a + m.qtd, 0)} marmita
+                    {st.marmitas.reduce((a, m) => a + m.qtd, 0) > 1 ? "s" : ""} no pedido
                   </span>
-                  <span className={c("op-check")}>
-                    <Svg html={ICON.check} />
-                  </span>
-                </label>
-              </li>
-            ))}
-          </ul>
-          {d && resumoLateral(d)}
-        </div>
-        {d && aside(d)}
-      </div>
-    </div>
-  );
+                  <button type="button" className={c("link-mini")} onClick={() => ir("adicionada")}>
+                    Ver pedido
+                  </button>
+                </div>
+              )}
+              {data.kitchen.hoursText && (
+                <div className={c("aviso-horario")} style={{ margin: "0 0 14px" }}>
+                  <Svg html={ICON.relogio} />
+                  <div>
+                    As marmitas saem só no <b>{data.kitchen.hoursText}</b>. Monte agora e já agende.
+                  </div>
+                </div>
+              )}
+            </>
+          }
+          opcoes={opcoes}
+          valorSel={d?.misturaId ?? null}
+          onSel={(id) => setAtual((x) => ({ ...x, misturaId: id }))}
+        >
+          {d && <BuilderResumoRecolhivel titulo="Sua marmita até agora">{linhasParciais(d)}</BuilderResumoRecolhivel>}
+        </BuilderEscolha>
+      </BuilderPasso>
+    );
+  };
 
   /* ---------------- 2–5 — acompanhamentos (Quero / Sem) ---------------- */
   const telaLado = (d: Draft, k: LadoKey) => {
     const lado = data.lados.find((l) => l.key === k)!;
     const sem = !!d.sem[k];
     const nomeMin = lado.nome.toLowerCase();
+    const opcoes: OpcaoVM[] = [
+      {
+        id: "quero",
+        nome: `Quero ${nomeMin}`,
+        meta: "Incluso na marmita",
+        fotoUrl: lado.fotoUrl,
+        icone: lado.icone,
+      },
+      {
+        id: "sem",
+        nome: `Sem ${nomeMin}`,
+        meta: `A marmita vem sem ${nomeMin}`,
+        fotoUrl: data.fotoPoteVazio,
+        icone: lado.icone,
+      },
+    ];
     return (
-      <div className={c("tem-aside")}>
-        {cabecalho(k)}
-        <div className={c("layout-wide")}>
-          <div className={c("shell")} style={{ padding: 0 }}>
-            <h1 className={c("pergunta")}>{PERGUNTA[k]}</h1>
-            <p className={c("pergunta-sub")}>Já vem na marmita, sem custo a mais. Se não quiser, é só marcar.</p>
-            <ul className={c("opcoes")}>
-              <li className={c("opcao")}>
-                <input type="radio" name={`lado-${k}`} id={`lado-${k}-sim`} checked={!sem} onChange={() => setAtual((x) => ({ ...x, sem: { ...x.sem, [k]: false } }))} />
-                <label htmlFor={`lado-${k}-sim`}>
-                  <Tile url={lado.fotoUrl} icon={lado.icone} />
-                  <span className={c("op-corpo")}>
-                    <span className={c("op-nome")}>Quero {nomeMin}</span>
-                    <span className={c("op-meta")}>Incluso na marmita</span>
-                  </span>
-                  <span className={c("op-check")}>
-                    <Svg html={ICON.check} />
-                  </span>
-                </label>
-              </li>
-              <li className={c("opcao")}>
-                <input type="radio" name={`lado-${k}`} id={`lado-${k}-nao`} checked={sem} onChange={() => setAtual((x) => ({ ...x, sem: { ...x.sem, [k]: true } }))} />
-                <label htmlFor={`lado-${k}-nao`}>
-                  <Tile url={data.fotoPoteVazio} icon={lado.icone} />
-                  <span className={c("op-corpo")}>
-                    <span className={c("op-nome")}>Sem {nomeMin}</span>
-                    <span className={c("op-meta")}>A marmita vem sem {nomeMin}</span>
-                  </span>
-                  <span className={c("op-check")}>
-                    <Svg html={ICON.check} />
-                  </span>
-                </label>
-              </li>
-            </ul>
-            {resumoLateral(d)}
-          </div>
-          {aside(d)}
-        </div>
-      </div>
+      <BuilderPasso
+        cabecalho={cabecalho(k)}
+        aside={
+          <BuilderAside titulo="Sua marmita" totalCents={misturaDe(d)?.priceCents ?? 0}>
+            {linhasParciais(d)}
+          </BuilderAside>
+        }
+      >
+        <BuilderEscolha
+          name={`lado-${k}`}
+          pergunta={PERGUNTA[k]}
+          sub="Já vem na marmita, sem custo a mais. Se não quiser, é só marcar."
+          opcoes={opcoes}
+          valorSel={sem ? "sem" : "quero"}
+          onSel={(id) => setAtual((x) => ({ ...x, sem: { ...x.sem, [k]: id === "sem" } }))}
+        >
+          <BuilderResumoRecolhivel titulo="Sua marmita até agora">{linhasParciais(d)}</BuilderResumoRecolhivel>
+        </BuilderEscolha>
+      </BuilderPasso>
     );
   };
 
@@ -547,7 +427,9 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
           <button type="button" className={c("btn-voltar")} onClick={() => ir("farofa")} aria-label="Voltar">
             <Svg html={ICON.voltar} />
           </button>
-          <span className={c("topbar-titulo")}>Monte a sua marmita · Etapa 6 de 6</span>
+          <span className={c("topbar-titulo")}>
+            Monte a sua marmita · Etapa {TOTAL_ETAPAS} de {TOTAL_ETAPAS}
+          </span>
         </div>
         <h1 className={c("pergunta")}>Confira sua marmita</h1>
         <p className={c("pergunta-sub")}>Toque em “Alterar” pra ajustar qualquer item.</p>
@@ -658,7 +540,7 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
           type="button"
           className={c("btn", "btn-sec", "full")}
           onClick={() => {
-            setSt((p) => ({ ...p, marmitas: p.atual ? [...p.marmitas, { ...p.atual, reached: 6 }] : p.marmitas, atual: null }));
+            setSt((p) => ({ ...p, marmitas: p.atual ? [...p.marmitas, { ...p.atual, reached: TOTAL_ETAPAS }] : p.marmitas, atual: null }));
             ir("mistura");
           }}
         >
@@ -670,168 +552,33 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
 
   /* ---------------- dia e horário ---------------- */
   const telaData = () => (
-    <div className={c("shell")}>
-      <div className={c("topbar")}>
-        <button type="button" className={c("btn-voltar")} onClick={() => ir("adicionada")} aria-label="Voltar">
-          <Svg html={ICON.voltar} />
-        </button>
-        <span className={c("topbar-titulo")}>Encomenda · data e horário</span>
-      </div>
-      <h1 className={c("pergunta")}>Pra qual {data.kitchen.diaLabel}?</h1>
-      <p className={c("pergunta-sub")}>
-        {data.kitchen.hoursText ? `As marmitas saem no ${data.kitchen.hoursText}. ` : ""}Escolha o dia e o horário.
-      </p>
-      {dias.length === 0 ? (
-        <div className={c("removido-aviso")}>
-          <b>Sem horários disponíveis agora.</b>
-          <br />
-          Fale com a gente pelo WhatsApp que a gente encaixa sua encomenda.
-        </div>
-      ) : (
-        <>
-          <ul className={c("opcoes")}>
-            {dias.map((dia) => (
-              <li key={dia.id} className={c("opcao")}>
-                <input
-                  type="radio"
-                  name="data"
-                  id={`dt-${dia.id}`}
-                  checked={diaSel?.id === dia.id}
-                  onChange={() => setSt((p) => ({ ...p, dayId: dia.id, slot: dia.slots[0]?.value ?? null }))}
-                />
-                <label htmlFor={`dt-${dia.id}`}>
-                  <span className={c("op-corpo")}>
-                    <span className={c("op-nome")}>{dia.label}</span>
-                    {dia.meta && <span className={c("op-meta")}>{dia.meta}</span>}
-                  </span>
-                  <span className={c("op-check")}>
-                    <Svg html={ICON.check} />
-                  </span>
-                </label>
-              </li>
-            ))}
-          </ul>
-          <div className={c("campo")}>
-            <label htmlFor="hora">Horário</label>
-            <select
-              id="hora"
-              className={c("campo-select")}
-              value={slotSel ?? ""}
-              onChange={(ev) => {
-                const v = ev.target.value;
-                setSt((p) => ({ ...p, dayId: diaSel?.id ?? null, slot: v }));
-              }}
-            >
-              {diaSel?.slots.map((x) => (
-                <option key={x.value} value={x.value}>
-                  {x.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </>
-      )}
+    <BuilderAgenda
+      tituloTopbar="Encomenda · data e horário"
+      pergunta={`Pra qual ${data.kitchen.diaLabel}?`}
+      sub={`${data.kitchen.hoursText ? `As marmitas saem no ${data.kitchen.hoursText}. ` : ""}Escolha o dia e o horário.`}
+      dias={dias}
+      diaSel={diaSel}
+      slotSel={slotSel}
+      onDia={(dia) => setSt((p) => ({ ...p, dayId: dia.id, slot: dia.slots[0]?.value ?? null }))}
+      onSlot={(v) => setSt((p) => ({ ...p, dayId: diaSel?.id ?? null, slot: v }))}
+      onVoltar={() => ir("adicionada")}
+    >
       {resumoPedido("Seu pedido")}
-    </div>
+    </BuilderAgenda>
   );
 
   /* ---------------- dados + envio ---------------- */
   const telaDados = () => (
-    <div className={c("shell")}>
-      <div className={c("topbar")}>
-        <button type="button" className={c("btn-voltar")} onClick={() => ir("data")} aria-label="Voltar">
-          <Svg html={ICON.voltar} />
-        </button>
-        <span className={c("topbar-titulo")}>Encomenda · última etapa</span>
-      </div>
-      <h1 className={c("pergunta")}>Seus dados</h1>
-      <p className={c("pergunta-sub")}>Pra gente confirmar sua encomenda pelo WhatsApp.</p>
-
-      <div className={c("campo")}>
-        <label htmlFor="mm-nome">Seu nome</label>
-        <input id="mm-nome" className={c("campo-input")} autoComplete="name" value={nome} onChange={(ev) => setNome(ev.target.value)} placeholder="João da Silva" />
-        {erros.nome && <span className={c("campo-erro")}>{erros.nome}</span>}
-      </div>
-      <div className={c("campo")}>
-        <label htmlFor="mm-tel">WhatsApp (com DDD)</label>
-        <input id="mm-tel" className={c("campo-input")} type="tel" inputMode="tel" autoComplete="tel" value={telefone} onChange={(ev) => setTelefone(ev.target.value)} placeholder="(14) 99999-9999" />
-        {erros.telefone && <span className={c("campo-erro")}>{erros.telefone}</span>}
-      </div>
-
-      <h2 className={c("upsell-titulo")} style={{ marginTop: 24, marginBottom: 12 }}>
-        Como você quer receber?
-      </h2>
-      <ul className={c("opcoes")}>
-        {data.pickupEnabled && (
-          <li className={c("opcao")}>
-            <input type="radio" name="modo" id="mm-modo-pickup" checked={!isDelivery} onChange={() => setDeliveryMode("PICKUP")} />
-            <label htmlFor="mm-modo-pickup">
-              <span className={c("op-corpo")}>
-                <span className={c("op-nome")}>Retirar na Casa Roxa</span>
-                <span className={c("op-meta")}>Sem custo</span>
-              </span>
-              <span className={c("op-check")}>
-                <Svg html={ICON.check} />
-              </span>
-            </label>
-          </li>
-        )}
-        {data.deliveryEnabled && (
-          <li className={c("opcao")}>
-            <input type="radio" name="modo" id="mm-modo-delivery" checked={isDelivery} onChange={() => setDeliveryMode("DELIVERY")} />
-            <label htmlFor="mm-modo-delivery">
-              <span className={c("op-corpo")}>
-                <span className={c("op-nome")}>Entrega em Jaú</span>
-                <span className={c("op-meta")}>Só para endereços de Jaú</span>
-                {data.deliveryFeeCents > 0 && <span className={c("op-preco")}>+ {fmt(data.deliveryFeeCents)}</span>}
-              </span>
-              <span className={c("op-check")}>
-                <Svg html={ICON.check} />
-              </span>
-            </label>
-          </li>
-        )}
-      </ul>
-
-      {isDelivery && (
-        <>
-          <div className={c("campo")}>
-            <label htmlFor="mm-cep">CEP</label>
-            <input id="mm-cep" className={c("campo-input")} inputMode="numeric" autoComplete="postal-code" value={cep} onChange={(ev) => setCep(formatCep(ev.target.value))} placeholder="17200-000" />
-            {erros.cep && <span className={c("campo-erro")}>{erros.cep}</span>}
-          </div>
-          <div className={c("campo")}>
-            <label htmlFor="mm-rua">Rua</label>
-            <input id="mm-rua" className={c("campo-input")} autoComplete="address-line1" value={rua} onChange={(ev) => setRua(ev.target.value)} />
-            {erros.rua && <span className={c("campo-erro")}>{erros.rua}</span>}
-          </div>
-          <div className={c("campos-linha")}>
-            <div className={c("campo")}>
-              <label htmlFor="mm-num">Número</label>
-              <input id="mm-num" className={c("campo-input")} value={numero} onChange={(ev) => setNumero(ev.target.value)} />
-            </div>
-            <div className={c("campo")}>
-              <label htmlFor="mm-bairro">Bairro</label>
-              <input id="mm-bairro" className={c("campo-input")} value={bairro} onChange={(ev) => setBairro(ev.target.value)} />
-              {erros.bairro && <span className={c("campo-erro")}>{erros.bairro}</span>}
-            </div>
-          </div>
-          <div className={c("campo")}>
-            <label htmlFor="mm-comp">Complemento (opcional)</label>
-            <input id="mm-comp" className={c("campo-input")} value={complemento} onChange={(ev) => setComplemento(ev.target.value)} />
-          </div>
-          <div className={c("campo")}>
-            <label htmlFor="mm-ref">Ponto de referência (opcional)</label>
-            <input id="mm-ref" className={c("campo-input")} value={referencia} onChange={(ev) => setReferencia(ev.target.value)} />
-          </div>
-        </>
-      )}
-
-      <div className={c("campo")}>
-        <label htmlFor="mm-obs">Observações (opcional)</label>
-        <textarea id="mm-obs" className={c("campo-textarea")} value={obs} maxLength={200} onChange={(ev) => setObs(ev.target.value)} placeholder="Algum pedido especial…" />
-      </div>
-
+    <BuilderDados
+      idPrefix="mm"
+      cliente={cliente}
+      pickupEnabled={data.pickupEnabled}
+      deliveryEnabled={data.deliveryEnabled}
+      deliveryFeeCents={data.deliveryFeeCents}
+      obsPlaceholder="Algum pedido especial…"
+      onVoltar={() => ir("data")}
+      erroEnvio={erroEnvio}
+    >
       {resumoPedido("Seu pedido", {
         extraLinhas: (
           <>
@@ -850,30 +597,19 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
           </>
         ),
       })}
-      {erros.slot && <span className={c("campo-erro")}>{erros.slot}</span>}
-
-      <div className={c("aviso-pendente")}>
-        <Svg html={ICON.relogio} />
-        <div>
-          Sua encomenda fica <b>pendente</b> até a Casa Roxa confirmar pelo WhatsApp. Pagamento combinado na retirada ou entrega.
-        </div>
-      </div>
-      {erroEnvio && <div className={c("erro-envio")}>{erroEnvio}</div>}
-    </div>
+    </BuilderDados>
   );
 
   /* ---------------- rodapé ---------------- */
-  let footer: { rot: string; cents: number; label: string; onClick: () => void; verde?: boolean; disabled?: boolean } | null = null;
-  if (atual && (etapa === "mistura" || PASSOS.includes(etapa as LadoKey))) {
-    const p = etapa as "mistura" | LadoKey;
+  let footer: BuilderFooter | null = null;
+  if (atual && PASSOS.includes(etapa)) {
     footer = {
       rot: "Total da marmita",
       cents: misturaDe(atual)?.priceCents ?? 0,
       label: editando ? "Salvar e voltar para a revisão" : "Continuar",
       onClick: () => {
         if (editando) return ir("revisao");
-        const i = PASSOS.indexOf(p);
-        ir(i < PASSOS.length - 1 ? PASSOS[i + 1] : "revisao");
+        ir(proximaEscolha(CONFIG, etapa) ?? "revisao");
       },
     };
   } else if (atual && etapa === "revisao") {
@@ -891,29 +627,11 @@ export function MonteSuaMarmitaClient({ data }: { data: MarmitaData }) {
 
   let tela: React.ReactNode = null;
   if (etapa === "mistura") tela = telaMistura(atual);
-  else if (PASSOS.includes(etapa as LadoKey) && atual) tela = telaLado(atual, etapa as LadoKey);
+  else if (PASSOS.includes(etapa) && atual) tela = telaLado(atual, etapa as LadoKey);
   else if (etapa === "revisao" && atual) tela = telaRevisao(atual);
   else if (etapa === "adicionada" && temPedido) tela = telaAdicionada();
   else if (etapa === "data" && temPedido) tela = telaData();
   else if (etapa === "dados" && temPedido) tela = telaDados();
 
-  return (
-    <div className={c("root")}>
-      {tela}
-      {footer && (
-        <div className={c("footer")}>
-          <div className={c("footer-inner")}>
-            <div className={c("footer-total")}>
-              <div className={c("rot")}>{footer.rot}</div>
-              <TotalVal cents={footer.cents} />
-            </div>
-            <button type="button" className={c("btn", footer.verde && "btn-whats")} onClick={footer.onClick} disabled={footer.disabled}>
-              {footer.verde && <Svg html={ICON.whats} />}
-              {footer.label}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  return <BuilderShell footer={footer}>{tela}</BuilderShell>;
 }

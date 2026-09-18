@@ -6,13 +6,44 @@
  * 06 maionese → 07 revisão → 08 combo montado (extras) → 09 data → dados + envio.
  * No fim vira ENCOMENDA (fila de aprovação), com cada item como linha de produto
  * (cupom da cozinha itemizado). Estado do combo em localStorage (sem dados pessoais).
+ *
+ * SLICE A (UX-RC1): a máquina do funil (etapas, URL, rascunho, guardas) e as telas
+ * comuns (escolha, agenda, dados, rodapé) moram no motor `components/public/builder`;
+ * aqui fica só o que é do combo — preço de combo, sugestões, extras e a revisão.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { trackLead } from "@/lib/analytics-events";
-import { formatCep, isDeliverableCep, normalizeCep } from "@/lib/delivery-area";
 import { precoCombo } from "@/domain/monte-seu-combo";
+import { COMBO_BUILDER } from "@/domain/builders";
+import {
+  escolhaAnterior,
+  indiceProgresso,
+  passosDeEscolha,
+  proximaEscolha,
+  totalEtapas,
+} from "@/domain/builder-config";
+import {
+  assinaturaEnvio,
+  buildBuilderOrderRequestPayload,
+  montarNotes,
+} from "@/domain/builder-payload";
+import {
+  BuilderAside,
+  BuilderCabecalho,
+  BuilderCarregando,
+  BuilderPasso,
+  BuilderResumoPedido,
+  BuilderResumoRecolhivel,
+  BuilderShell,
+  type BuilderFooter,
+} from "../builder/BuilderShell";
+import { BuilderEscolha, type OpcaoVM } from "../builder/BuilderEscolha";
+import { BuilderAgenda } from "../builder/BuilderAgenda";
+import { BuilderDados } from "../builder/BuilderDados";
+import { useBuilderDraft, useBuilderNav, useGuardaDeEtapa } from "../builder/useBuilder";
+import { useBuilderCliente } from "../builder/useBuilderCliente";
 import type {
   FunnelAddon,
   FunnelCarne,
@@ -20,26 +51,25 @@ import type {
   FunnelOption,
   SideKey,
 } from "@/app/(site)/encomenda/combos/page";
-import { c, fmt, ICON, ICONES, Lista, PortaFoto, Svg, Tile, TotalVal, type IconKey } from "./monte-ui";
-
+import { c, fmt, ICON, ICONES, Lista, PortaFoto, Svg, Tile, type IconKey } from "./monte-ui";
 
 /* ---------------- Constantes do protótipo ---------------- */
 
+const CONFIG = COMBO_BUILDER;
+const ESCOLHAS = passosDeEscolha(CONFIG).map((p) => p.id);
+const TOTAL_ETAPAS = totalEtapas(CONFIG);
+
 const LADOS: SideKey[] = ["arroz", "mandioca", "farofa", "maionese"];
-const META: Record<SideKey, { idx: number; pergunta: string; pular: string; semLabel: string }> = {
-  arroz: { idx: 2, pergunta: "Quanto de arroz?", pular: "Não quero arroz", semLabel: "Sem arroz" },
-  mandioca: { idx: 3, pergunta: "Quanto de mandioca?", pular: "Não quero mandioca", semLabel: "Sem mandioca" },
-  farofa: { idx: 4, pergunta: "Quanto de farofa?", pular: "Não quero farofa", semLabel: "Sem farofa" },
-  maionese: { idx: 5, pergunta: "Quanto de maionese?", pular: "Não quero maionese", semLabel: "Sem maionese" },
+const META: Record<SideKey, { pergunta: string; pular: string; semLabel: string }> = {
+  arroz: { pergunta: "Quanto de arroz?", pular: "Não quero arroz", semLabel: "Sem arroz" },
+  mandioca: { pergunta: "Quanto de mandioca?", pular: "Não quero mandioca", semLabel: "Sem mandioca" },
+  farofa: { pergunta: "Quanto de farofa?", pular: "Não quero farofa", semLabel: "Sem farofa" },
+  maionese: { pergunta: "Quanto de maionese?", pular: "Não quero maionese", semLabel: "Sem maionese" },
 };
-const TOTAL_ETAPAS = 6; // 5 escolhas + revisão
+/** Posição de cada acompanhamento na trilha (arroz = 2 … maionese = 5). */
+const IDX_LADO = (k: SideKey) => indiceProgresso(CONFIG, k);
 
 type Tipo = "costela" | "frango";
-type Etapa = "inicio" | "carne" | SideKey | "revisao" | "adicionado" | "data" | "dados";
-const ETAPAS: Etapa[] = ["inicio", "carne", "arroz", "mandioca", "farofa", "maionese", "revisao", "adicionado", "data", "dados"];
-const IDX_ETAPA: Partial<Record<Etapa, number>> = {
-  carne: 1, arroz: 2, mandioca: 3, farofa: 4, maionese: 5, revisao: 5, adicionado: 5, data: 5, dados: 5,
-};
 
 type Draft = {
   tipo: Tipo;
@@ -57,7 +87,6 @@ type Salvo = {
   dayId: string | null;
   slot: string | null;
 };
-const KEY = "casaroxa_monte_combo_v2";
 const VAZIO: Salvo = { v: 2, atual: null, combos: [], extras: {}, dayId: null, slot: null };
 
 const NOME_COMBO: Record<Tipo, string> = { costela: "Combo Costela", frango: "Combo Frango" };
@@ -66,26 +95,9 @@ const NOME_COMBO: Record<Tipo, string> = { costela: "Combo Costela", frango: "Co
 
 export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   const router = useRouter();
-  const sp = useSearchParams();
-  const etapaUrl = sp.get("etapa") as Etapa | null;
-  const etapa: Etapa = etapaUrl && ETAPAS.includes(etapaUrl) ? etapaUrl : "inicio";
-  const editando = sp.get("edit") === "1";
+  const { etapa, editando, ir, alcancada } = useBuilderNav(CONFIG);
 
-  const [hyd, setHyd] = useState(false);
-  const [st, setSt] = useState<Salvo>(VAZIO);
-
-  // Dados do cliente — só em memória (não persiste nome/telefone no aparelho).
-  const [nome, setNome] = useState("");
-  const [telefone, setTelefone] = useState("");
-  const [deliveryMode, setDeliveryMode] = useState<"PICKUP" | "DELIVERY">(data.pickupEnabled ? "PICKUP" : "DELIVERY");
-  const [cep, setCep] = useState("");
-  const [rua, setRua] = useState("");
-  const [numero, setNumero] = useState("");
-  const [bairro, setBairro] = useState("");
-  const [complemento, setComplemento] = useState("");
-  const [referencia, setReferencia] = useState("");
-  const [obs, setObs] = useState("");
-  const [erros, setErros] = useState<Record<string, string>>({});
+  const cliente = useBuilderCliente(data.pickupEnabled);
   const [erroEnvio, setErroEnvio] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const submissionRef = useRef<{ sig: string; key: string } | null>(null);
@@ -105,7 +117,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
     if (v && opcaoDe(k, v)?.available) return v;
     return carneDe(d)?.sugestao[k] ?? "none";
   };
-  const contaStep = (d: Draft, k: SideKey) => META[k].idx <= d.reached;
+  const contaStep = (d: Draft, k: SideKey) => IDX_LADO(k) <= d.reached;
 
   const totalDraft = (d: Draft) => {
     let t = carneDe(d)?.priceCents ?? 0;
@@ -148,80 +160,44 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
     return (lista.find((x) => x.popular) ?? lista[0])?.id ?? "";
   };
 
-  /* ---------- persistência ---------- */
-  useEffect(() => {
-    let salvo: Salvo = VAZIO;
-    try {
-      const raw = localStorage.getItem(KEY);
-      if (raw) {
-        const p = JSON.parse(raw) as Salvo;
-        if (p && p.v === 2) salvo = { ...VAZIO, ...p };
+  /* ---------- rascunho ---------- */
+  // Descarta combos cuja carne sumiu/ficou indisponível; extras que não existem mais.
+  const sanitizar = useCallback(
+    (salvo: Salvo): Salvo => {
+      const valido = (d: Draft | null) => !!d && todasCarnes.some((x) => x.id === d.carneId && x.available);
+      const extras: Record<string, number> = {};
+      for (const [k, q] of Object.entries(salvo.extras ?? {})) {
+        if (addonsFlat.some((a) => a.key === k) && q > 0) extras[k] = Math.min(20, Math.floor(q));
       }
-    } catch {
-      /* sem storage: segue do zero */
-    }
-    // Descarta combos cuja carne sumiu/ficou indisponível; extras que não existem mais.
-    const valido = (d: Draft | null) => !!d && todasCarnes.some((x) => x.id === d.carneId && x.available);
-    const extras: Record<string, number> = {};
-    for (const [k, q] of Object.entries(salvo.extras ?? {})) {
-      if (addonsFlat.some((a) => a.key === k) && q > 0) extras[k] = Math.min(20, Math.floor(q));
-    }
-    setSt({
-      ...salvo,
-      atual: valido(salvo.atual) ? salvo.atual : null,
-      combos: (salvo.combos ?? []).filter(valido),
-      extras,
-    });
-    setHyd(true);
-  }, [todasCarnes, addonsFlat]);
-
-  useEffect(() => {
-    if (!hyd) return;
-    try {
-      localStorage.setItem(KEY, JSON.stringify(st));
-    } catch {
-      /* ignora */
-    }
-  }, [st, hyd]);
-
-  /* ---------- navegação (URL ?etapa=, o voltar do navegador funciona) ---------- */
-  const ir = (e: Etapa, opts: { edit?: boolean; replace?: boolean } = {}) => {
-    const q = new URLSearchParams();
-    if (e !== "inicio") q.set("etapa", e);
-    if (opts.edit) q.set("edit", "1");
-    const url = q.toString() ? `?${q}` : window.location.pathname;
-    if (opts.replace) window.history.replaceState(null, "", url);
-    else window.history.pushState(null, "", url);
-    window.scrollTo({ top: 0 });
-  };
+      return {
+        ...salvo,
+        atual: valido(salvo.atual) ? salvo.atual : null,
+        combos: (salvo.combos ?? []).filter(valido),
+        extras,
+      };
+    },
+    [todasCarnes, addonsFlat],
+  );
+  const { hyd, st, setSt, limpar } = useBuilderDraft<Salvo>(CONFIG, VAZIO, sanitizar);
 
   const temPedido = !!st.atual || st.combos.length > 0;
-
-  // Guardas: etapas do combo exigem um combo em montagem; o fechamento exige pedido.
-  useEffect(() => {
-    if (!hyd) return;
-    const precisaAtual = ["carne", "arroz", "mandioca", "farofa", "maionese", "revisao"].includes(etapa);
-    const precisaPedido = ["adicionado", "data", "dados"].includes(etapa);
-    if ((precisaAtual && !st.atual) || (precisaPedido && !temPedido)) ir("inicio", { replace: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hyd, etapa, st.atual, temPedido]);
+  useGuardaDeEtapa(CONFIG, etapa, { hyd, temAtual: !!st.atual, temPedido }, ir);
 
   // "Alcançado": ao chegar numa etapa, o total passa a somá-la.
-  const idxEtapa = IDX_ETAPA[etapa] ?? 0;
   useEffect(() => {
-    if (!hyd || !st.atual || idxEtapa <= st.atual.reached) return;
-    setSt((p) => (p.atual ? { ...p, atual: { ...p.atual, reached: Math.max(p.atual.reached, idxEtapa) } } : p));
-  }, [hyd, idxEtapa, st.atual]);
+    if (!hyd || !st.atual || alcancada <= st.atual.reached) return;
+    setSt((p) => (p.atual ? { ...p, atual: { ...p.atual, reached: Math.max(p.atual.reached, alcancada) } } : p));
+  }, [hyd, alcancada, st.atual, setSt]);
 
-  if (!hyd) return <div className={c("root")} style={{ minHeight: "70vh" }} />;
+  if (!hyd) return <BuilderCarregando />;
 
-  const atual: Draft | null = st.atual ? { ...st.atual, reached: Math.max(st.atual.reached, idxEtapa) } : null;
+  const atual: Draft | null = st.atual ? { ...st.atual, reached: Math.max(st.atual.reached, alcancada) } : null;
   const todosCombos: Draft[] = [...st.combos, ...(atual ? [atual] : [])];
   const setAtual = (fn: (d: Draft) => Draft) => setSt((p) => (p.atual ? { ...p, atual: fn(p.atual) } : p));
 
   const extrasCents = addonsFlat.reduce((acc, a) => acc + a.priceCents * (st.extras[a.key] ?? 0), 0);
   const pedidoCents = todosCombos.reduce((acc, d) => acc + precoFinal(d).totalCents, 0) + extrasCents;
-  const isDelivery = deliveryMode === "DELIVERY";
+  const isDelivery = cliente.isDelivery;
   const freteCents = isDelivery ? data.deliveryFeeCents : 0;
 
   const dias = data.kitchen.days;
@@ -242,16 +218,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
 
   /* ---------- envio ---------- */
   async function enviar() {
-    const e: Record<string, string> = {};
-    if (!nome.trim()) e.nome = "Informe seu nome.";
-    if (telefone.replace(/\D/g, "").length < 10) e.telefone = "Informe o WhatsApp com DDD.";
-    if (!slotSel) e.slot = "Escolha a data e o horário.";
-    if (isDelivery) {
-      if (!isDeliverableCep(cep)) e.cep = "No momento entregamos só em Jaú. Informe um CEP de Jaú ou escolha retirar.";
-      if (!rua.trim()) e.rua = "Informe a rua.";
-      if (!bairro.trim()) e.bairro = "Informe o bairro.";
-    }
-    setErros(e);
+    const e = cliente.validar({ slot: slotSel, mensagemSlot: "Escolha a data e o horário." });
     if (Object.keys(e).length > 0) {
       setErroEnvio("Confira os campos destacados.");
       return;
@@ -271,7 +238,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       const q = st.extras[a.key] ?? 0;
       if (q > 0) qtd.set(a.id, (qtd.get(a.id) ?? 0) + q);
     }
-    const items = [...qtd.entries()].map(([productId, quantity]) => ({ productId, comboId: null, quantity }));
+    const items = [...qtd.entries()].map(([productId, quantity]) => ({ productId, comboId: null as null, quantity }));
 
     // Observação pra cozinha: como montar cada combo (inclui o que o cliente tirou).
     const partes = todosCombos.map((d, i) => {
@@ -287,16 +254,15 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       .filter((a) => (st.extras[a.key] ?? 0) > 0)
       .map((a) => `${st.extras[a.key]}× ${a.name}`)
       .join(", ");
-    const notes = [
-      `[Monte seu Combo] ${partes.join(" | ")}`,
-      extrasTxt ? `Extras: ${extrasTxt}` : null,
-      obs.trim() ? `Obs: ${obs.trim()}` : null,
-    ]
-      .filter(Boolean)
-      .join(" — ")
-      .slice(0, 500);
+    const notes = montarNotes({
+      prefixo: "Monte seu Combo",
+      partes,
+      extras: extrasTxt,
+      obs: cliente.valores.obs,
+    });
 
-    const sig = JSON.stringify({ monteSeuCombo, items, nome, telefone, slotSel, deliveryMode, cep, rua, numero, bairro });
+    const base = { cliente: cliente.valores, slot: slotSel, notes, items, monteSeuCombo };
+    const sig = assinaturaEnvio(base);
     if (!submissionRef.current || submissionRef.current.sig !== sig) {
       submissionRef.current = {
         sig,
@@ -311,24 +277,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       const res = await fetch("/api/public/order-request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerName: nome,
-          customerPhone: telefone,
-          submissionId: submissionRef.current.key,
-          requestedFor: slotSel,
-          kind: "SEMANAL",
-          kitchenScheduled: true,
-          deliveryMode,
-          cep: isDelivery ? normalizeCep(cep) : undefined,
-          address: isDelivery ? rua : undefined,
-          addressNumber: isDelivery ? numero : undefined,
-          addressComplement: isDelivery ? complemento : undefined,
-          neighborhood: isDelivery ? bairro : undefined,
-          reference: isDelivery ? referencia : undefined,
-          notes,
-          monteSeuCombo,
-          items,
-        }),
+        body: JSON.stringify(buildBuilderOrderRequestPayload({ ...base, submissionId: submissionRef.current.key })),
       });
       const json = await res.json();
       if (!json.ok) {
@@ -337,11 +286,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
         return;
       }
       trackLead("encomenda", (pedidoCents + freteCents) / 100, json.id);
-      try {
-        localStorage.removeItem(KEY);
-      } catch {
-        /* ignora */
-      }
+      limpar();
       router.push(`/encomenda/${json.id}`);
     } catch {
       setErroEnvio("Falha de conexão. Tente novamente.");
@@ -353,46 +298,22 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   /*  Pedaços de tela (funções que devolvem JSX — sem remontar estado) */
   /* ================================================================ */
 
-  const cabecalho = (step: "carne" | SideKey) => {
-    const idx = step === "carne" ? 1 : META[step].idx;
-    const ordem: Array<"carne" | SideKey> = ["carne", ...LADOS];
+  const cabecalho = (step: string) => {
+    const idx = indiceProgresso(CONFIG, step);
     const voltar = () => {
       if (editando) ir("revisao");
-      else if (idx === 1) ir("inicio");
-      else ir(ordem[idx - 2]);
+      else ir(escolhaAnterior(CONFIG, step) ?? "inicio");
     };
     return (
-      <div className={c("cabecalho")}>
-        <div className={c("topbar")}>
-          <button type="button" className={c("btn-voltar")} onClick={voltar} aria-label="Voltar">
-            <Svg html={ICON.voltar} />
-          </button>
-          <span className={c("topbar-titulo")}>{atual ? NOME_COMBO[atual.tipo] : ""}</span>
-        </div>
-        <div className={c("progresso")}>
-          <div className={c("progresso-legenda")}>
-            Etapa {idx} de {TOTAL_ETAPAS}
-          </div>
-          <div className={c("progresso-trilha")} role="group" aria-label="Progresso do combo">
-            {ordem.map((sx, i) => {
-              const sidx = i + 1;
-              const feito = sidx < idx;
-              return (
-                <button
-                  key={sx}
-                  type="button"
-                  className={c("progresso-seg", feito && "feito", sidx === idx && "atual")}
-                  onClick={feito ? () => ir(sx) : undefined}
-                  tabIndex={feito ? 0 : -1}
-                  aria-label={feito ? `Voltar para a etapa ${sidx}` : undefined}
-                  aria-hidden={feito ? undefined : true}
-                />
-              );
-            })}
-            <button type="button" className={c("progresso-seg")} tabIndex={-1} aria-hidden="true" />
-          </div>
-        </div>
-      </div>
+      <BuilderCabecalho
+        titulo={atual ? NOME_COMBO[atual.tipo] : ""}
+        idx={idx}
+        total={TOTAL_ETAPAS}
+        passos={ESCOLHAS}
+        progressoLabel="Progresso do combo"
+        onVoltar={voltar}
+        ir={ir}
+      />
     );
   };
 
@@ -404,102 +325,73 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       </li>
     ));
 
-  const resumoRecolhivel = (d: Draft) => (
-    <details className={c("resumo")}>
-      <summary>
-        Seu combo até agora <Svg html={ICON.chev} className={c("chev")} />
-      </summary>
-      <ul className={c("resumo-lista")}>{itensResumo(d)}</ul>
-    </details>
-  );
-
-  const aside = (d: Draft) => (
-    <aside className={c("summary-aside")}>
-      <h3>Seu combo</h3>
-      <ul className={c("resumo-lista")}>
-        {itensResumo(d)}
-        <li className={c("r-total")}>
-          <span className={c("r-nome")}>Total</span>
-          <span className={c("r-preco")}>{fmt(totalDraft(d))}</span>
-        </li>
-      </ul>
-    </aside>
-  );
-
   const resumoPedido = (titulo: string, opts: { comAcoes?: boolean; extraLinhas?: React.ReactNode } = {}) => {
     const varios = todosCombos.length > 1;
     return (
-      <div className={c("add-resumo")}>
-        <h3>{titulo}</h3>
-        <ul>
-          {todosCombos.map((d, i) => {
-            const ehAtual = atual !== null && i === todosCombos.length - 1;
-            return (
-              <Lista key={i}>
-                {(varios || opts.comAcoes) && (
-                  <li className={c("combo-titulo")}>
-                    <span>
-                      {NOME_COMBO[d.tipo]}
-                      {varios ? ` ${i + 1}` : ""}
-                    </span>
-                    {opts.comAcoes ? (
-                      ehAtual ? (
-                        <button type="button" className={c("link-mini")} onClick={() => ir("revisao")}>
-                          Alterar
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className={c("link-mini")}
-                          onClick={() => setSt((p) => ({ ...p, combos: p.combos.filter((_, j) => j !== i) }))}
-                        >
-                          Remover
-                        </button>
-                      )
+      <BuilderResumoPedido titulo={titulo} totalCents={pedidoCents + (opts.extraLinhas ? freteCents : 0)}>
+        {todosCombos.map((d, i) => {
+          const ehAtual = atual !== null && i === todosCombos.length - 1;
+          return (
+            <Lista key={i}>
+              {(varios || opts.comAcoes) && (
+                <li className={c("combo-titulo")}>
+                  <span>
+                    {NOME_COMBO[d.tipo]}
+                    {varios ? ` ${i + 1}` : ""}
+                  </span>
+                  {opts.comAcoes ? (
+                    ehAtual ? (
+                      <button type="button" className={c("link-mini")} onClick={() => ir("revisao")}>
+                        Alterar
+                      </button>
                     ) : (
-                      <span />
-                    )}
+                      <button
+                        type="button"
+                        className={c("link-mini")}
+                        onClick={() => setSt((p) => ({ ...p, combos: p.combos.filter((_, j) => j !== i) }))}
+                      >
+                        Remover
+                      </button>
+                    )
+                  ) : (
+                    <span />
+                  )}
+                </li>
+              )}
+              {linhasResumo({ ...d, reached: 5 }).map((it, j) => (
+                <li key={j} className={c(it.vazio && "vazio")}>
+                  <span>{it.nome}</span>
+                  <span>{it.preco}</span>
+                </li>
+              ))}
+              {(() => {
+                const p = precoFinal(d);
+                return p.descontoCents > 0 ? (
+                  <li className={c("desconto")}>
+                    <span>Desconto do combo</span>
+                    <span>− {fmt(p.descontoCents)}</span>
                   </li>
-                )}
-                {linhasResumo({ ...d, reached: 5 }).map((it, j) => (
-                  <li key={j} className={c(it.vazio && "vazio")}>
-                    <span>{it.nome}</span>
-                    <span>{it.preco}</span>
-                  </li>
-                ))}
-                {(() => {
-                  const p = precoFinal(d);
-                  return p.descontoCents > 0 ? (
-                    <li className={c("desconto")}>
-                      <span>Desconto do combo</span>
-                      <span>− {fmt(p.descontoCents)}</span>
-                    </li>
-                  ) : null;
-                })()}
-              </Lista>
+                ) : null;
+              })()}
+            </Lista>
+          );
+        })}
+        {addonsFlat
+          .filter((a) => (st.extras[a.key] ?? 0) > 0)
+          .map((a) => {
+            const q = st.extras[a.key];
+            return (
+              <li key={a.key} className={c("extra")}>
+                <span>
+                  {q > 1 ? `${q}× ` : ""}
+                  {a.name}
+                </span>
+                <span>{fmt(a.priceCents * q)}</span>
+              </li>
             );
           })}
-          {addonsFlat
-            .filter((a) => (st.extras[a.key] ?? 0) > 0)
-            .map((a) => {
-              const q = st.extras[a.key];
-              return (
-                <li key={a.key} className={c("extra")}>
-                  <span>
-                    {q > 1 ? `${q}× ` : ""}
-                    {a.name}
-                  </span>
-                  <span>{fmt(a.priceCents * q)}</span>
-                </li>
-              );
-            })}
-          {opts.extraLinhas}
-          <li className={c("total")}>
-            <span>Total</span>
-            <span>{fmt(pedidoCents + (opts.extraLinhas ? freteCents : 0))}</span>
-          </li>
-        </ul>
-      </div>
+        {opts.extraLinhas}
+      </BuilderResumoPedido>
     );
   };
 
@@ -578,54 +470,37 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
 
   /* ---------------- TELA 02 — carne ---------------- */
   const telaCarne = (d: Draft) => {
-    const lista = data.carnes[d.tipo];
     const frango = d.tipo === "frango";
+    const opcoes: OpcaoVM[] = data.carnes[d.tipo].map((o) => ({
+      id: o.id,
+      nome: o.name,
+      meta: o.meta,
+      precoTexto: fmt(o.priceCents),
+      fotoUrl: o.imageUrl,
+      icone: frango ? "frango" : "costela",
+      selo: o.popular ? "Mais pedido" : null,
+      indisponivel: !o.available,
+    }));
     return (
-      <div className={c("tem-aside")}>
-        {cabecalho("carne")}
-        <div className={c("layout-wide")}>
-          <div className={c("shell")} style={{ padding: 0 }}>
-            <h1 className={c("pergunta")}>{frango ? "Seu frango" : "Qual o tamanho da costela?"}</h1>
-            <p className={c("pergunta-sub")}>
-              {frango ? "Nosso frango vem inteirinho, assado na hora." : "Quanto maior a peça, mais gente serve."}
-            </p>
-            <ul className={c("opcoes")}>
-              {lista.map((o) => (
-                <li key={o.id} className={c("opcao", !o.available && "esgotado")}>
-                  <input
-                    type="radio"
-                    name="carne"
-                    id={`c-${o.id}`}
-                    value={o.id}
-                    checked={o.available && d.carneId === o.id}
-                    disabled={!o.available}
-                    onChange={() => setAtual((x) => ({ ...x, carneId: o.id }))}
-                  />
-                  <label htmlFor={`c-${o.id}`}>
-                    <Tile url={o.imageUrl} icon={frango ? "frango" : "costela"} />
-                    <span className={c("op-corpo")}>
-                      {o.popular && (
-                        <span className={c("selo", "selo-ambar")}>
-                          <Svg html={ICON.estrela} /> Mais pedido
-                        </span>
-                      )}
-                      <span className={c("op-nome")}>{o.name}</span>
-                      {o.meta && <span className={c("op-meta")}>{o.meta}</span>}
-                      <span className={c("op-preco")}>{fmt(o.priceCents)}</span>
-                      {!o.available && <span className={c("tag-esgotado")}>Indisponível no momento</span>}
-                    </span>
-                    <span className={c("op-check")}>
-                      <Svg html={ICON.check} />
-                    </span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-            {resumoRecolhivel(d)}
-          </div>
-          {aside(d)}
-        </div>
-      </div>
+      <BuilderPasso
+        cabecalho={cabecalho("carne")}
+        aside={
+          <BuilderAside titulo="Seu combo" totalCents={totalDraft(d)}>
+            {itensResumo(d)}
+          </BuilderAside>
+        }
+      >
+        <BuilderEscolha
+          name="carne"
+          pergunta={frango ? "Seu frango" : "Qual o tamanho da costela?"}
+          sub={frango ? "Nosso frango vem inteirinho, assado na hora." : "Quanto maior a peça, mais gente serve."}
+          opcoes={opcoes}
+          valorSel={d.carneId}
+          onSel={(id) => setAtual((x) => ({ ...x, carneId: id }))}
+        >
+          <BuilderResumoRecolhivel titulo="Seu combo até agora">{itensResumo(d)}</BuilderResumoRecolhivel>
+        </BuilderEscolha>
+      </BuilderPasso>
     );
   };
 
@@ -635,62 +510,49 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
     const esc = escolhaDe(d, k);
     const carne = carneDe(d);
     const sug = carne?.sugestao[k];
+    const opcoes: OpcaoVM[] = data.lados[k].map((o) => ({
+      id: o.id,
+      nome: o.name,
+      meta: o.meta,
+      precoTexto: `+ ${fmt(o.priceCents)}`,
+      fotoUrl: o.imageUrl,
+      icone: k as IconKey,
+      selo: o.id === sug ? `Sugerido para ${carne?.label ?? ""}` : null,
+      indisponivel: !o.available,
+    }));
     return (
-      <div className={c("tem-aside")}>
-        {cabecalho(k)}
-        <div className={c("layout-wide")}>
-          <div className={c("shell")} style={{ padding: 0 }}>
-            <h1 className={c("pergunta")}>{m.pergunta}</h1>
-            <p className={c("pergunta-sub")}>Deixamos a sugestão marcada. É só conferir e continuar.</p>
-            {esc === "none" && (
+      <BuilderPasso
+        cabecalho={cabecalho(k)}
+        aside={
+          <BuilderAside titulo="Seu combo" totalCents={totalDraft(d)}>
+            {itensResumo(d)}
+          </BuilderAside>
+        }
+      >
+        <BuilderEscolha
+          name={`opt-${k}`}
+          pergunta={m.pergunta}
+          sub="Deixamos a sugestão marcada. É só conferir e continuar."
+          aviso={
+            esc === "none" ? (
               <div className={c("removido-aviso")}>
                 <b>{m.semLabel}</b>
                 <br />
                 Esse item não entra no seu combo. O total já foi ajustado.
               </div>
-            )}
-            <ul className={c("opcoes")}>
-              {data.lados[k].map((o) => (
-                <li key={o.id} className={c("opcao", !o.available && "esgotado")}>
-                  <input
-                    type="radio"
-                    name={`opt-${k}`}
-                    id={`o-${k}-${o.id}`}
-                    value={o.id}
-                    checked={o.available && esc === o.id}
-                    disabled={!o.available}
-                    onChange={() => setAtual((x) => ({ ...x, escolhas: { ...x.escolhas, [k]: o.id } }))}
-                  />
-                  <label htmlFor={`o-${k}-${o.id}`}>
-                    <Tile url={o.imageUrl} icon={k} />
-                    <span className={c("op-corpo")}>
-                      {o.id === sug && (
-                        <span className={c("selo", "selo-ambar")}>
-                          <Svg html={ICON.estrela} /> Sugerido para {carne?.label}
-                        </span>
-                      )}
-                      <span className={c("op-nome")}>{o.name}</span>
-                      {o.meta && <span className={c("op-meta")}>{o.meta}</span>}
-                      <span className={c("op-preco")}>+ {fmt(o.priceCents)}</span>
-                      {!o.available && <span className={c("tag-esgotado")}>Indisponível no momento</span>}
-                    </span>
-                    <span className={c("op-check")}>
-                      <Svg html={ICON.check} />
-                    </span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-            <div className={c("nao-quero")}>
-              <button type="button" onClick={() => setAtual((x) => ({ ...x, escolhas: { ...x.escolhas, [k]: "none" } }))}>
-                {m.pular}
-              </button>
-            </div>
-            {resumoRecolhivel(d)}
-          </div>
-          {aside(d)}
-        </div>
-      </div>
+            ) : null
+          }
+          opcoes={opcoes}
+          valorSel={esc}
+          onSel={(id) => setAtual((x) => ({ ...x, escolhas: { ...x.escolhas, [k]: id } }))}
+          pular={{
+            label: m.pular,
+            onClick: () => setAtual((x) => ({ ...x, escolhas: { ...x.escolhas, [k]: "none" } })),
+          }}
+        >
+          <BuilderResumoRecolhivel titulo="Seu combo até agora">{itensResumo(d)}</BuilderResumoRecolhivel>
+        </BuilderEscolha>
+      </BuilderPasso>
     );
   };
 
@@ -698,7 +560,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   const telaRevisao = (d: Draft) => {
     const completo = { ...d, reached: 5 };
     const carne = carneDe(d);
-    const linhas: Array<{ key: string; step: "carne" | SideKey; nome: string; meta: string; preco: number | null; url: string | null; icon: IconKey }> = [];
+    const linhas: Array<{ key: string; step: string; nome: string; meta: string; preco: number | null; url: string | null; icon: IconKey }> = [];
     if (carne)
       linhas.push({ key: "carne", step: "carne", nome: carne.name, meta: carne.meta ?? "", preco: carne.priceCents, url: carne.imageUrl, icon: d.tipo === "frango" ? "frango" : "costela" });
     for (const k of LADOS) {
@@ -712,7 +574,9 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
           <button type="button" className={c("btn-voltar")} onClick={() => ir("maionese")} aria-label="Voltar">
             <Svg html={ICON.voltar} />
           </button>
-          <span className={c("topbar-titulo")}>{NOME_COMBO[d.tipo]} · Etapa 6 de 6</span>
+          <span className={c("topbar-titulo")}>
+            {NOME_COMBO[d.tipo]} · Etapa {TOTAL_ETAPAS} de {TOTAL_ETAPAS}
+          </span>
         </div>
         <h1 className={c("pergunta")}>Confira seu combo</h1>
         <p className={c("pergunta-sub")}>Toque em “Alterar” pra ajustar qualquer item.</p>
@@ -883,169 +747,33 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
 
   /* ---------------- TELA 09 — data e horário ---------------- */
   const telaData = () => (
-    <div className={c("shell")}>
-      <div className={c("topbar")}>
-        <button type="button" className={c("btn-voltar")} onClick={() => ir("adicionado")} aria-label="Voltar">
-          <Svg html={ICON.voltar} />
-        </button>
-        <span className={c("topbar-titulo")}>Encomenda · data e horário</span>
-      </div>
-      <h1 className={c("pergunta")}>Quando você quer receber?</h1>
-      <p className={c("pergunta-sub")}>
-        {data.kitchen.hoursText ? `Os combos saem ${data.kitchen.hoursText}. ` : ""}Escolha o dia e o horário.
-      </p>
-      {dias.length === 0 ? (
-        <div className={c("removido-aviso")}>
-          <b>Sem horários disponíveis agora.</b>
-          <br />
-          Fale com a gente pelo WhatsApp que a gente encaixa sua encomenda.
-        </div>
-      ) : (
-        <>
-          <ul className={c("opcoes")}>
-            {dias.map((dia) => (
-              <li key={dia.id} className={c("opcao")}>
-                <input
-                  type="radio"
-                  name="data"
-                  id={`dt-${dia.id}`}
-                  value={dia.id}
-                  checked={diaSel?.id === dia.id}
-                  onChange={() => setSt((p) => ({ ...p, dayId: dia.id, slot: dia.slots[0]?.value ?? null }))}
-                />
-                <label htmlFor={`dt-${dia.id}`}>
-                  <span className={c("op-corpo")}>
-                    <span className={c("op-nome")}>{dia.label}</span>
-                    {dia.meta && <span className={c("op-meta")}>{dia.meta}</span>}
-                  </span>
-                  <span className={c("op-check")}>
-                    <Svg html={ICON.check} />
-                  </span>
-                </label>
-              </li>
-            ))}
-          </ul>
-          <div className={c("campo")}>
-            <label htmlFor="hora">Horário</label>
-            <select
-              id="hora"
-              className={c("campo-select")}
-              value={slotSel ?? ""}
-              onChange={(ev) => {
-                const v = ev.target.value;
-                setSt((p) => ({ ...p, dayId: diaSel?.id ?? null, slot: v }));
-              }}
-            >
-              {diaSel?.slots.map((x) => (
-                <option key={x.value} value={x.value}>
-                  {x.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </>
-      )}
+    <BuilderAgenda
+      tituloTopbar="Encomenda · data e horário"
+      pergunta="Quando você quer receber?"
+      sub={`${data.kitchen.hoursText ? `Os combos saem ${data.kitchen.hoursText}. ` : ""}Escolha o dia e o horário.`}
+      dias={dias}
+      diaSel={diaSel}
+      slotSel={slotSel}
+      onDia={(dia) => setSt((p) => ({ ...p, dayId: dia.id, slot: dia.slots[0]?.value ?? null }))}
+      onSlot={(v) => setSt((p) => ({ ...p, dayId: diaSel?.id ?? null, slot: v }))}
+      onVoltar={() => ir("adicionado")}
+    >
       {resumoPedido("Seu pedido")}
-    </div>
+    </BuilderAgenda>
   );
 
-  /* ---------------- DADOS + envio (no lugar do "Pedir pelo WhatsApp") ---------------- */
+  /* ---------------- DADOS + envio ---------------- */
   const telaDados = () => (
-    <div className={c("shell")}>
-      <div className={c("topbar")}>
-        <button type="button" className={c("btn-voltar")} onClick={() => ir("data")} aria-label="Voltar">
-          <Svg html={ICON.voltar} />
-        </button>
-        <span className={c("topbar-titulo")}>Encomenda · última etapa</span>
-      </div>
-      <h1 className={c("pergunta")}>Seus dados</h1>
-      <p className={c("pergunta-sub")}>Pra gente confirmar sua encomenda pelo WhatsApp.</p>
-
-      <div className={c("campo")}>
-        <label htmlFor="mc-nome">Seu nome</label>
-        <input id="mc-nome" className={c("campo-input")} autoComplete="name" value={nome} onChange={(ev) => setNome(ev.target.value)} placeholder="João da Silva" />
-        {erros.nome && <span className={c("campo-erro")}>{erros.nome}</span>}
-      </div>
-      <div className={c("campo")}>
-        <label htmlFor="mc-tel">WhatsApp (com DDD)</label>
-        <input id="mc-tel" className={c("campo-input")} type="tel" inputMode="tel" autoComplete="tel" value={telefone} onChange={(ev) => setTelefone(ev.target.value)} placeholder="(14) 99999-9999" />
-        {erros.telefone && <span className={c("campo-erro")}>{erros.telefone}</span>}
-      </div>
-
-      <h2 className={c("upsell-titulo")} style={{ marginTop: 24, marginBottom: 12 }}>
-        Como você quer receber?
-      </h2>
-      <ul className={c("opcoes")}>
-        {data.pickupEnabled && (
-          <li className={c("opcao")}>
-            <input type="radio" name="modo" id="modo-pickup" checked={!isDelivery} onChange={() => setDeliveryMode("PICKUP")} />
-            <label htmlFor="modo-pickup">
-              <span className={c("op-corpo")}>
-                <span className={c("op-nome")}>Retirar na Casa Roxa</span>
-                <span className={c("op-meta")}>Sem custo</span>
-              </span>
-              <span className={c("op-check")}>
-                <Svg html={ICON.check} />
-              </span>
-            </label>
-          </li>
-        )}
-        {data.deliveryEnabled && (
-          <li className={c("opcao")}>
-            <input type="radio" name="modo" id="modo-delivery" checked={isDelivery} onChange={() => setDeliveryMode("DELIVERY")} />
-            <label htmlFor="modo-delivery">
-              <span className={c("op-corpo")}>
-                <span className={c("op-nome")}>Entrega em Jaú</span>
-                <span className={c("op-meta")}>Só para endereços de Jaú</span>
-                {data.deliveryFeeCents > 0 && <span className={c("op-preco")}>+ {fmt(data.deliveryFeeCents)}</span>}
-              </span>
-              <span className={c("op-check")}>
-                <Svg html={ICON.check} />
-              </span>
-            </label>
-          </li>
-        )}
-      </ul>
-
-      {isDelivery && (
-        <>
-          <div className={c("campo")}>
-            <label htmlFor="mc-cep">CEP</label>
-            <input id="mc-cep" className={c("campo-input")} inputMode="numeric" autoComplete="postal-code" value={cep} onChange={(ev) => setCep(formatCep(ev.target.value))} placeholder="17200-000" />
-            {erros.cep && <span className={c("campo-erro")}>{erros.cep}</span>}
-          </div>
-          <div className={c("campo")}>
-            <label htmlFor="mc-rua">Rua</label>
-            <input id="mc-rua" className={c("campo-input")} autoComplete="address-line1" value={rua} onChange={(ev) => setRua(ev.target.value)} />
-            {erros.rua && <span className={c("campo-erro")}>{erros.rua}</span>}
-          </div>
-          <div className={c("campos-linha")}>
-            <div className={c("campo")}>
-              <label htmlFor="mc-num">Número</label>
-              <input id="mc-num" className={c("campo-input")} value={numero} onChange={(ev) => setNumero(ev.target.value)} />
-            </div>
-            <div className={c("campo")}>
-              <label htmlFor="mc-bairro">Bairro</label>
-              <input id="mc-bairro" className={c("campo-input")} value={bairro} onChange={(ev) => setBairro(ev.target.value)} />
-              {erros.bairro && <span className={c("campo-erro")}>{erros.bairro}</span>}
-            </div>
-          </div>
-          <div className={c("campo")}>
-            <label htmlFor="mc-comp">Complemento (opcional)</label>
-            <input id="mc-comp" className={c("campo-input")} value={complemento} onChange={(ev) => setComplemento(ev.target.value)} />
-          </div>
-          <div className={c("campo")}>
-            <label htmlFor="mc-ref">Ponto de referência (opcional)</label>
-            <input id="mc-ref" className={c("campo-input")} value={referencia} onChange={(ev) => setReferencia(ev.target.value)} />
-          </div>
-        </>
-      )}
-
-      <div className={c("campo")}>
-        <label htmlFor="mc-obs">Observações (opcional)</label>
-        <textarea id="mc-obs" className={c("campo-textarea")} value={obs} maxLength={200} onChange={(ev) => setObs(ev.target.value)} placeholder="Ocasião, restrições, algum pedido especial…" />
-      </div>
-
+    <BuilderDados
+      idPrefix="mc"
+      cliente={cliente}
+      pickupEnabled={data.pickupEnabled}
+      deliveryEnabled={data.deliveryEnabled}
+      deliveryFeeCents={data.deliveryFeeCents}
+      obsPlaceholder="Ocasião, restrições, algum pedido especial…"
+      onVoltar={() => ir("data")}
+      erroEnvio={erroEnvio}
+    >
       {resumoPedido("Seu pedido", {
         extraLinhas: (
           <>
@@ -1064,22 +792,13 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
           </>
         ),
       })}
-      {erros.slot && <span className={c("campo-erro")}>{erros.slot}</span>}
-
-      <div className={c("aviso-pendente")}>
-        <Svg html={ICON.relogio} />
-        <div>
-          Sua encomenda fica <b>pendente</b> até a Casa Roxa confirmar pelo WhatsApp. Pagamento combinado na retirada ou entrega.
-        </div>
-      </div>
-      {erroEnvio && <div className={c("erro-envio")}>{erroEnvio}</div>}
-    </div>
+    </BuilderDados>
   );
 
   /* ---------------- Rodapé (persistente → o "flash" funciona entre telas) ---------------- */
-  let footer: { rot: string; cents: number; label: string; onClick: () => void; verde?: boolean; disabled?: boolean } | null = null;
-  if (atual && (etapa === "carne" || LADOS.includes(etapa as SideKey))) {
-    const k = etapa as "carne" | SideKey;
+  let footer: BuilderFooter | null = null;
+  if (atual && ESCOLHAS.includes(etapa)) {
+    const k = etapa;
     footer = {
       rot: "Total do combo",
       cents: totalDraft(atual),
@@ -1087,13 +806,12 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       onClick: () => {
         if (k !== "carne") {
           // garante que a escolha efetiva fique persistida (não muda se a carne mudar depois)
-          const efetiva = escolhaDe(atual, k);
-          setAtual((x) => (x.escolhas[k] === undefined ? { ...x, escolhas: { ...x.escolhas, [k]: efetiva } } : x));
+          const lado = k as SideKey;
+          const efetiva = escolhaDe(atual, lado);
+          setAtual((x) => (x.escolhas[lado] === undefined ? { ...x, escolhas: { ...x.escolhas, [lado]: efetiva } } : x));
         }
         if (editando) return ir("revisao");
-        const ordem: Array<"carne" | SideKey> = ["carne", ...LADOS];
-        const i = ordem.indexOf(k);
-        ir(i < ordem.length - 1 ? ordem[i + 1] : "revisao");
+        ir(proximaEscolha(CONFIG, k) ?? "revisao");
       },
     };
   } else if (atual && etapa === "revisao") {
@@ -1113,23 +831,5 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   else if (etapa === "data" && temPedido) tela = telaData();
   else if (etapa === "dados" && temPedido) tela = telaDados();
 
-  return (
-    <div className={c("root")}>
-      {tela}
-      {footer && (
-        <div className={c("footer")}>
-          <div className={c("footer-inner")}>
-            <div className={c("footer-total")}>
-              <div className={c("rot")}>{footer.rot}</div>
-              <TotalVal cents={footer.cents} />
-            </div>
-            <button type="button" className={c("btn", footer.verde && "btn-whats")} onClick={footer.onClick} disabled={footer.disabled}>
-              {footer.verde && <Svg html={ICON.whats} />}
-              {footer.label}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  return <BuilderShell footer={footer}>{tela}</BuilderShell>;
 }
