@@ -1,0 +1,7 @@
+cmu8e4m9n0020s8s2kuwkwh2v|Costela 1,5kg||199.90|f|t|COSTELA|t||2026-09-19 12:55:40.567
+cmu8e4m9c001zs8s2owadbxwm|Costela 1kg||139.90|f|t|COSTELA|t||2026-09-19 12:55:40.514
+cmu8e4m91001ys8s2wuzh8xw4|Costela 500g||79.90|f|t|COSTELA|t||2026-09-19 12:55:40.463
+cmu8e4m83001vs8s2fq2dleat|Coxa e Sobrecoxa — 2 un.||24.90|f|t|FRANGO|t||2026-09-19 12:55:40.243
+cmu8e4m8f001ws8s2qpfppp8v|Coxa e Sobrecoxa — 4 un.||44.90|f|t|FRANGO|t||2026-09-19 12:55:40.294
+cmu8e4m8q001xs8s2p6b52rfs|Coxa e Sobrecoxa — 6 un.||64.90|f|t|FRANGO|t||2026-09-19 12:55:40.412
+cmu8e4m7i001us8s25qcx64iw|Frango Assado Inteiro||54.90|f|t|FRANGO|t||2026-09-19 12:55:40.184
