@@ -1,0 +1,12 @@
+Arroz Branco|arroz-branco|12.00|t|ACOMPANHAMENTOS|t||ATIVO
+Costela 1,5kg|costela-1-5kg|119.90|t|COSTELA|t||ATIVO
+Costela 1kg|costela-1kg|79.90|t|COSTELA|t||ATIVO
+Costela 500g|costela-500g|39.90|t|COSTELA|t||ATIVO
+Coxa e Sobrecoxa — 2 un.|coxa-e-sobrecoxa-2-un|13.90|t|FRANGO|t||ATIVO
+Coxa e Sobrecoxa — 4 un.|coxa-e-sobrecoxa-4-un|26.90|t|FRANGO|t||ATIVO
+Coxa e Sobrecoxa — 6 un.|coxa-e-sobrecoxa-6-un|39.90|t|FRANGO|t||ATIVO
+Farofa da Casa 180g|farofa-da-casa-180g|7.00|t|ACOMPANHAMENTOS|t||ATIVO
+Farofa da Casa 280g|farofa-da-casa-280g|10.00|t|ACOMPANHAMENTOS|t||ATIVO
+Frango Assado Inteiro|frango-assado-inteiro|54.90|t|FRANGO|t||ATIVO
+Maionese 350g|maionese-250g|17.90|t|ACOMPANHAMENTOS|t||ATIVO
+Mandioca Cozida com Bacon e Alho 500g|mandioca-cozida-com-bacon-e-alho-500g|15.90|t|ACOMPANHAMENTOS|t||ATIVO
