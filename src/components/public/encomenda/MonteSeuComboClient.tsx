@@ -124,15 +124,6 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   };
   const contaStep = (d: Draft, k: SideKey) => IDX_LADO(k) <= d.reached;
 
-  const totalDraft = (d: Draft) => {
-    let t = carneDe(d)?.priceCents ?? 0;
-    for (const k of LADOS) {
-      if (!contaStep(d, k)) continue;
-      const o = opcaoDe(k, escolhaDe(d, k));
-      if (o) t += o.priceCents;
-    }
-    return t;
-  };
   const linhasResumo = (d: Draft) => {
     const itens: Array<{ nome: string; preco: string; vazio?: boolean }> = [];
     const carne = carneDe(d);
@@ -158,6 +149,23 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       LADOS.map((k) => [k, opcaoDe(k, escolhaDe(d, k))?.name ?? null]),
     ) as Record<SideKey, string | null>;
     return precoCombo({ carneName: carne?.name ?? "", lados, precoDe });
+  };
+
+  /**
+   * O que mostrar como total durante a montagem (RC3-B.1 §2/§3).
+   *
+   * Antes: a soma de tabela do que já tinha sido decidido — o cliente via R$ 79,70
+   * montando um combo que ele pagaria R$ 56,90, e o desconto só aparecia na revisão.
+   * Agora o número grande é o EFETIVO da configuração atual, e o preço avulso vira
+   * referência secundária. A conta é a MESMA do servidor: `precoCombo`, uma primitiva só.
+   */
+  const totalVisivel = (d: Draft) => {
+    const p = precoFinal(d);
+    return {
+      cents: p.totalCents,
+      avulsoCents: p.avulsoCents,
+      economiaCents: p.descontoCents,
+    };
   };
 
   const carnePadrao = (tipo: Tipo): string => {
@@ -511,7 +519,12 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       <BuilderPasso
         cabecalho={cabecalho("carne")}
         aside={
-          <BuilderAside titulo="Seu combo" totalCents={totalDraft(d)}>
+          <BuilderAside
+            titulo="Seu combo"
+            totalCents={totalVisivel(d).cents}
+            avulsoCents={totalVisivel(d).avulsoCents}
+            economiaCents={totalVisivel(d).economiaCents}
+          >
             {itensResumo(d)}
           </BuilderAside>
         }
@@ -556,7 +569,12 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       <BuilderPasso
         cabecalho={cabecalho(k)}
         aside={
-          <BuilderAside titulo="Seu combo" totalCents={totalDraft(d)}>
+          <BuilderAside
+            titulo="Seu combo"
+            totalCents={totalVisivel(d).cents}
+            avulsoCents={totalVisivel(d).avulsoCents}
+            economiaCents={totalVisivel(d).economiaCents}
+          >
             {itensResumo(d)}
           </BuilderAside>
         }
@@ -831,9 +849,12 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
   let footer: BuilderFooter | null = null;
   if (atual && ESCOLHAS.includes(etapa)) {
     const k = etapa;
+    const vis = totalVisivel(atual);
     footer = {
       rot: "Total do combo",
-      cents: totalDraft(atual),
+      cents: vis.cents,
+      avulsoCents: vis.avulsoCents,
+      economiaCents: vis.economiaCents,
       label: editando ? "Salvar e voltar para a revisão" : "Continuar",
       onClick: () => {
         if (k !== "carne") {
@@ -847,7 +868,15 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       },
     };
   } else if (atual && etapa === "revisao") {
-    footer = { rot: "Total do combo", cents: precoFinal(atual).totalCents, label: "Adicionar ao pedido", onClick: () => ir("adicionado") };
+    const vis = totalVisivel(atual);
+    footer = {
+      rot: "Total do combo",
+      cents: vis.cents,
+      avulsoCents: vis.avulsoCents,
+      economiaCents: vis.economiaCents,
+      label: "Adicionar ao pedido",
+      onClick: () => ir("adicionado"),
+    };
   } else if (etapa === "data" && temPedido) {
     footer = { rot: "Total", cents: pedidoCents, label: "Continuar", onClick: () => ir("dados"), disabled: !slotSel };
   } else if (etapa === "dados" && temPedido) {

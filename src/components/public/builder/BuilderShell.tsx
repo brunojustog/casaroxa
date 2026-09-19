@@ -13,7 +13,12 @@ import type { IrPara } from "./useBuilder";
 export type BuilderFooter = {
   /** Rótulo do total ("Total do combo", "Total (3 marmitas)"). */
   rot: string;
+  /** O que o cliente pagaria AGORA na configuração atual (RC3-B.1 §2). */
   cents: number;
+  /** Soma a preço de tabela, quando há desconto de combo aplicado. */
+  avulsoCents?: number;
+  /** Quanto o desconto de combo está economizando agora. */
+  economiaCents?: number;
   label: string;
   onClick: () => void;
   /** Botão verde (envio da encomenda). */
@@ -37,6 +42,14 @@ export function BuilderShell({
             <div className={c("footer-total")}>
               <div className={c("rot")}>{footer.rot}</div>
               <TotalVal cents={footer.cents} />
+              {/* No rodapé (mobile-first, apertado) a prioridade é o preço final:
+                  só a economia acompanha. O preço avulso fica no resumo lateral e na
+                  revisão, onde há espaço (RC3-B.1 §14). */}
+              {footer.economiaCents !== undefined && footer.economiaCents > 0 && (
+                <div className={c("total-antes")}>
+                  <b>Economia {fmt(footer.economiaCents)}</b>
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -187,10 +200,15 @@ export function BuilderResumoRecolhivel({
 export function BuilderAside({
   titulo,
   totalCents,
+  avulsoCents,
+  economiaCents,
   children,
 }: {
   titulo: string;
+  /** O que o cliente pagaria AGORA na configuração atual (RC3-B.1 §2). */
   totalCents: number;
+  avulsoCents?: number;
+  economiaCents?: number;
   children: React.ReactNode;
 }) {
   return (
@@ -202,6 +220,12 @@ export function BuilderAside({
           <span className={c("r-nome")}>Total</span>
           <span className={c("r-preco")}>{fmt(totalCents)}</span>
         </li>
+        {economiaCents !== undefined && economiaCents > 0 && (
+          <li className={c("total-antes")}>
+            <span>Avulso {fmt(avulsoCents ?? 0)}</span>
+            <b>Economia {fmt(economiaCents)}</b>
+          </li>
+        )}
       </ul>
     </aside>
   );
