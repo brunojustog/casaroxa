@@ -165,6 +165,36 @@ function larguras(texto: string): Array<{ linha: string; colunas: number }> {
 
 const semEscape = (t: string) => t.replaceAll(GRANDE, "").replaceAll(NORMAL, "");
 
+/**
+ * Linhas de ITEM da comanda — o que a cozinha lê para montar o pedido.
+ *
+ * O contrato do rótulo curto vale para ESTAS linhas, não para a comanda inteira. O bloco
+ * `OBS:` é texto livre que o cliente/montador escreve, e pode legitimamente conter o nome
+ * comercial completo ("[Monte seu Combo] … Coxa e Sobrecoxa — 4 un., Arroz Branco, …").
+ * Afirmar que a palavra nunca aparece na saída inteira é amplo demais: ficaria vermelho
+ * num pedido real sem que nada estivesse errado (descoberto ao executar a rota contra o
+ * artefato do RC3-B).
+ *
+ * As duas rotas montam o mesmo esqueleto: cabeçalho, régua, itens, régua, [OBS], régua.
+ */
+function linhasDeItem(texto: string, largura: number): string[] {
+  const regua = "-".repeat(largura);
+  const linhas = semEscape(texto).split(String.fromCharCode(10));
+  const reguas = linhas.map((l, i) => (l.trim() === regua ? i : -1)).filter((i) => i >= 0);
+  if (reguas.length < 2) return [];
+  return linhas.slice(reguas[0] + 1, reguas[1]).filter((l) => l.trim() !== "");
+}
+
+/** Bloco OBS (texto livre), quando existe. */
+function blocoObs(texto: string, largura: number): string[] {
+  const regua = "-".repeat(largura);
+  const linhas = semEscape(texto).split(String.fromCharCode(10));
+  const i = linhas.findIndex((l) => l.trim() === "OBS:");
+  if (i < 0) return [];
+  const fim = linhas.findIndex((l, k) => k > i && l.trim() === regua);
+  return linhas.slice(i + 1, fim < 0 ? undefined : fim).filter((l) => l.trim() !== "");
+}
+
 describe("comanda — 1. w=42 (caixa, 80 mm)", () => {
   it("traz cabeçalho, número da encomenda, modalidade, cliente e régua de 42", async () => {
     const { status, texto } = await comanda("encomenda", "42");
@@ -329,7 +359,14 @@ describe("comanda — 11. rótulo curto da Coxa (RC3-B §19)", () => {
    * que família, variante e tamanho apareçam no primeiro segmento.
    */
   let idCoxa = "";
+  let saleCoxa = "";
   let produtos: string[] = [];
+  /** Só os produtos que ESTE arquivo criou — os pré-existentes não são apagados. */
+  const meus: string[] = [];
+
+  /** Texto livre igual ao que o montador gera — contém o nome comercial de propósito. */
+  const OBS_DO_MONTADOR =
+    "[Monte seu Combo] Combo Coxa e Sobrecoxa: Coxa e Sobrecoxa — 4 un., Arroz Branco, sem maionese";
 
   beforeAll(async () => {
     const nomes = [
@@ -337,9 +374,17 @@ describe("comanda — 11. rótulo curto da Coxa (RC3-B §19)", () => {
       "Coxa e Sobrecoxa — 4 un.",
       "Coxa e Sobrecoxa — 6 un.",
     ];
-    const criados = [];
+    // NOME REAL de propósito: `rotuloDeComanda` resolve por nome exato, então a fixture
+    // precisa usar o nome comercial de verdade. Como `Product.name` é UNIQUE, ela REUSA o
+    // produto quando ele já existe no banco (o catálogo do staging pode ou não tê-lo) e só
+    // remove no final o que ela mesma criou — senão o arquivo passa a depender do catálogo.
+    const criados: string[] = [];
     for (const n of nomes) {
-      // NOME REAL de propósito: o rótulo curto é resolvido por nome exato.
+      const existente = await prisma.product.findUnique({ where: { name: n }, select: { id: true } });
+      if (existente) {
+        criados.push(existente.id);
+        continue;
+      }
       const p = await prisma.product.create({
         data: {
           name: n,
@@ -350,6 +395,7 @@ describe("comanda — 11. rótulo curto da Coxa (RC3-B §19)", () => {
         },
       });
       criados.push(p.id);
+      meus.push(p.id);
     }
     produtos = criados;
     const req = await prisma.orderRequest.create({
@@ -358,6 +404,8 @@ describe("comanda — 11. rótulo curto da Coxa (RC3-B §19)", () => {
         customerPhone: "14999999999",
         requestedFor: new Date("2026-09-20T13:00:00Z"),
         deliveryMode: "PICKUP" as never,
+        // OBS como um pedido REAL do montador escreve: com o nome comercial inteiro.
+        notes: OBS_DO_MONTADOR,
         items: {
           create: criados.map((id, i) => ({
             productId: id,
@@ -369,35 +417,93 @@ describe("comanda — 11. rótulo curto da Coxa (RC3-B §19)", () => {
       select: { id: true },
     });
     idCoxa = req.id;
+
+    // A MESMA composição como VENDA: a comanda-texto imprime Sale, não OrderRequest.
+    const venda = await prisma.sale.create({
+      data: {
+        customerName: `${PFX}Cliente Coxa Venda`,
+        notes: OBS_DO_MONTADOR,
+        items: {
+          create: criados.map((id, i) => ({
+            productId: id,
+            quantity: String(i + 1),
+            unitPrice: "26.90",
+            unitCost: "9.0000",
+            totalPrice: String(26.9 * (i + 1)),
+            totalCost: String(9 * (i + 1)),
+          })),
+        },
+      },
+      select: { id: true },
+    });
+    saleCoxa = venda.id;
   });
 
   afterAll(async () => {
+    await prisma.saleItem.deleteMany({ where: { saleId: saleCoxa } });
+    await prisma.sale.deleteMany({ where: { id: saleCoxa } });
     await prisma.orderRequestItem.deleteMany({ where: { orderRequestId: idCoxa } });
     await prisma.orderRequest.deleteMany({ where: { id: idCoxa } });
-    await prisma.product.deleteMany({ where: { id: { in: produtos } } });
+    await prisma.product.deleteMany({ where: { id: { in: meus } } });
   });
 
-  const comandaCoxa = async (w: string) => {
-    const url = `http://localhost/api/pdv/comanda-encomenda/${idCoxa}?w=${w}`;
-    const res = await comandaEncomenda(new Request(url), { params: Promise.resolve({ id: idCoxa }) });
+  /** Executa a rota de verdade — as DUAS, com a MESMA composição de Coxa. */
+  const comandaCoxa = async (w: string, rota: Rota = "encomenda") => {
+    const id = rota === "encomenda" ? idCoxa : saleCoxa;
+    const nome = rota === "encomenda" ? "comanda-encomenda" : "comanda-texto";
+    const handler = rota === "encomenda" ? comandaEncomenda : comandaTexto;
+    const res = await handler(new Request(`http://localhost/api/pdv/${nome}/${id}?w=${w}`), {
+      params: Promise.resolve({ id }),
+    });
     return await res.text();
   };
 
-  for (const w of ["42", "32"]) {
-    it(`w=${w}: imprime família, TRAD e tamanho — e nenhuma linha estoura`, async () => {
-      const texto = await comandaCoxa(w);
-      const puro = semEscape(texto);
-      // o rótulo curto substitui o nome comercial na comanda
-      for (const r of ["COXA TRAD 2UN", "COXA TRAD 4UN", "COXA TRAD 6UN"]) {
-        expect(puro).toContain(r);
-      }
-      // o nome comercial longo NÃO vai para o papel
-      expect(puro).not.toContain("Coxa e Sobrecoxa —");
-      // quantidades preservadas
-      for (const q of ["1x", "2x", "3x"]) expect(puro).toContain(q);
-      // e nada estoura
-      const estouradas = larguras(texto).filter((l) => l.colunas > Number(w));
-      expect(estouradas, JSON.stringify(estouradas)).toEqual([]);
+  for (const rota of ["encomenda", "texto"] as Rota[]) {
+    for (const w of ["42", "32"]) {
+      it(`${rota} w=${w}: as LINHAS DE ITEM usam o rótulo curto — e nada estoura`, async () => {
+        const texto = await comandaCoxa(w, rota);
+        const itens = linhasDeItem(texto, Number(w));
+
+        // é nas linhas de item que a cozinha lê o produto
+        expect(itens.length, JSON.stringify(itens)).toBeGreaterThanOrEqual(3);
+        for (const r of ["COXA TRAD 2UN", "COXA TRAD 4UN", "COXA TRAD 6UN"]) {
+          expect(itens.some((l) => l.includes(r)), `faltou ${r} em ${JSON.stringify(itens)}`).toBe(true);
+        }
+        // O CONTRATO: nenhuma LINHA DE ITEM carrega o nome comercial longo.
+        // (a comanda inteira pode carregar — o OBS é texto livre; ver o caso abaixo)
+        const vazando = itens.filter((l) => l.includes("Coxa e Sobrecoxa —"));
+        expect(vazando, JSON.stringify(vazando)).toEqual([]);
+
+        // quantidades preservadas, nas próprias linhas de item
+        for (const q of ["1x", "2x", "3x"]) {
+          expect(itens.some((l) => l.trim().startsWith(q)), `faltou ${q}`).toBe(true);
+        }
+        // e nada estoura o papel
+        const estouradas = larguras(texto).filter((l) => l.colunas > Number(w));
+        expect(estouradas, JSON.stringify(estouradas)).toEqual([]);
+      });
+    }
+  }
+
+  for (const rota of ["encomenda", "texto"] as Rota[]) {
+    it(`${rota}: OBS com o nome comercial convive com o rótulo curto na linha de item`, async () => {
+      // Este é o caso que apareceu ao executar a rota contra o artefato do RC3-B e que a
+      // asserção antiga transformaria em falso vermelho.
+      const texto = await comandaCoxa("42", rota);
+      const itens = linhasDeItem(texto, 42);
+      const obs = blocoObs(texto, 42).join(" ");
+
+      // 1) a linha de item continua curta
+      expect(itens.some((l) => l.includes("COXA TRAD 4UN"))).toBe(true);
+      expect(itens.some((l) => l.includes("Coxa e Sobrecoxa —"))).toBe(false);
+
+      // 2) e o OBS chega íntegro, com o nome comercial que o montador escreveu
+      expect(obs).toContain("Coxa e Sobrecoxa — 4 un.");
+      expect(obs).toContain("Monte seu Combo");
+      expect(obs).toContain("sem maionese");
+
+      // 3) sem estourar o papel
+      expect(larguras(texto).filter((l) => l.colunas > 42)).toEqual([]);
     });
   }
 
