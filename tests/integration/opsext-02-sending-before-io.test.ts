@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { dispatchOutbound } from "@/server/services/outbound-notification.service";
+import { despacharOutbound } from "../helpers/outbound";
 
 /**
  * OPS/EXT-02 — micro-gate 2 (CRÍTICO): SENDING é persistido ANTES do I/O do provider.
@@ -53,6 +53,12 @@ afterAll(async () => {
 
 describe("OPS/EXT-02 — SENDING persistido antes do provider (micro-gate 2)", () => {
   it("no momento da chamada ao provider, outra conexão observa status=SENDING e sendStartedAt!=NULL", async () => {
+    // Este caso é dono da fila: o mock do provider dispara para CADA linha despachada e
+    // sempre lê a linha `n`. Uma intenção deixada por outro arquivo seria processada pelo
+    // mesmo `dispatchOutbound` (a fila é global, de propósito) e a última leitura veria `n`
+    // já em SENT — a sonda mediria o instante errado. Por isso a fila começa vazia.
+    await prisma.outboundNotification.deleteMany({});
+
     const n = await prisma.outboundNotification.create({
       data: {
         channel: "WHATSAPP", purpose: "ORDER_REQUEST_READY", aggregateType: "ORDER_REQUEST",
@@ -74,7 +80,7 @@ describe("OPS/EXT-02 — SENDING persistido antes do provider (micro-gate 2)", (
       return { ok: true, status: 200, json: async () => ({ id: "prov-xyz" }) } as unknown as Response;
     });
 
-    await dispatchOutbound({ limit: 100 });
+    await despacharOutbound();
 
     expect(probe.seenBy).toBe("probe"); // o provider foi realmente chamado
     expect(probe.status).toBe("SENDING"); // já commitado ANTES do I/O

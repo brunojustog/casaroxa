@@ -22,7 +22,7 @@ vi.mock("@/server/services/outbound-notification.service", async (orig) => {
 
 import { prisma } from "@/lib/prisma";
 import { concludeSale, cancelSale } from "@/server/services/sales.service";
-import { dispatchOutbound } from "@/server/services/outbound-notification.service";
+import { despacharOutbound } from "../helpers/outbound";
 
 const PFX = "d019inv-";
 let adminId: string; let productId: string; let customerId: string;
@@ -43,7 +43,12 @@ async function conclude(pre: number, unitPrice: string): Promise<string> {
 }
 async function balance() { return (await prisma.customer.findUniqueOrThrow({ where: { id: customerId }, select: { loyaltyPoints: true } })).loyaltyPoints; }
 async function clearAll() {
-  await prisma.outboundNotification.deleteMany({ where: { purpose: "LOYALTY_REVERSAL", recipient: { startsWith: "5514" } } }).catch(() => {});
+  // Posse da fila. O caso do worker afirma o desfecho TERMINAL da própria intenção depois de
+  // UM ciclo de `dispatchOutbound` — e o ciclo reivindica, de propósito, a fila inteira, das
+  // mais antigas para as mais novas, até `take: limit`. Com intenções de outro dono à frente,
+  // a intenção deste teste simplesmente não é alcançada na rodada e continua PENDING. Filtrar
+  // por prefixo não resolve: o que precisa estar vazio é a FILA, não o prefixo.
+  await prisma.outboundNotification.deleteMany({}).catch(() => {});
   await prisma.loyaltyTransaction.deleteMany({ where: { customer: { name: { startsWith: PFX } } } });
   await prisma.coupon.deleteMany({ where: { description: { contains: customerId ?? "__none__" } } });
   await prisma.stockMovement.deleteMany({ where: { ingredient: { name: { startsWith: PFX } } } });
@@ -126,7 +131,7 @@ describe("DATA-019 Feature — invariantes/atomicidade/notificação/toggle", ()
     await cancelSale(saleId, adminId, "x").catch(() => {});
     expect(await prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REVERSAL", aggregateId: revEarn.id } })).toBe(1);
     // worker processa
-    await dispatchOutbound({ limit: 100 });
+    await despacharOutbound();
     expect(["SENT", "SKIPPED"]).toContain((await prisma.outboundNotification.findFirstOrThrow({ where: { aggregateId: revEarn.id } })).status);
   });
 
@@ -139,7 +144,7 @@ describe("DATA-019 Feature — invariantes/atomicidade/notificação/toggle", ()
       expect(await prisma.loyaltyTransaction.count({ where: { saleId, type: "REVERSAL" } })).toBe(1); // reversão SEMPRE
       expect(await balance()).toBe(50); // saldo atualizado
       // intent existe; worker → SKIPPED (toggle off)
-      await dispatchOutbound({ limit: 100 });
+      await despacharOutbound();
       const revEarn = await prisma.loyaltyTransaction.findFirstOrThrow({ where: { saleId, type: "REVERSAL" }, select: { id: true } });
       const intent = await prisma.outboundNotification.findFirst({ where: { aggregateId: revEarn.id } });
       if (intent) expect(["SKIPPED", "SENT"]).toContain(intent.status);

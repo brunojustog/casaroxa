@@ -13,7 +13,7 @@ vi.mock("@/server/services/whatsapp.service", () => ({
 import { prisma } from "@/lib/prisma";
 import { concludeSale, cancelSale } from "@/server/services/sales.service";
 import { applyCouponInTransaction } from "@/server/services/coupon.service";
-import { dispatchOutbound } from "@/server/services/outbound-notification.service";
+import { despacharOutbound } from "../helpers/outbound";
 
 /**
  * DATA-019 (Regra D) — estorno prospectivo de fidelidade ao cancelar Sale CONCLUIDA.
@@ -60,7 +60,12 @@ async function reversalIntents(saleId: string) {
   return prisma.outboundNotification.count({ where: { purpose: "LOYALTY_REVERSAL", aggregateId: revEarn.id } });
 }
 async function clearAll() {
-  await prisma.outboundNotification.deleteMany({ where: { purpose: "LOYALTY_REVERSAL", recipient: { startsWith: "5514" } } }).catch(() => {});
+  // Posse da fila. O caso do worker afirma o desfecho TERMINAL da própria intenção depois de
+  // UM ciclo de `dispatchOutbound` — e o ciclo reivindica, de propósito, a fila inteira, das
+  // mais antigas para as mais novas, até `take: limit`. Com intenções de outro dono à frente,
+  // a intenção deste teste simplesmente não é alcançada na rodada e continua PENDING. Filtrar
+  // por prefixo não resolve: o que precisa estar vazio é a FILA, não o prefixo.
+  await prisma.outboundNotification.deleteMany({}).catch(() => {});
   // REVERSAL aponta EARN/REDEEM (FK SetNull) — deletar todos do customer de uma vez
   await prisma.loyaltyTransaction.deleteMany({ where: { customer: { name: { startsWith: PFX } } } });
   await prisma.coupon.deleteMany({ where: { description: { contains: customerId ?? "__none__" } } });
@@ -181,7 +186,7 @@ describe("DATA-019 Regra D — reversão de fidelidade no cancelamento", () => {
     const saleId = await concludeWith(50, "20.00");
     await cancelSale(saleId, adminId, "x");
     expect(await reversalIntents(saleId)).toBe(1);
-    await dispatchOutbound({ limit: 100 });
+    await despacharOutbound();
     const revEarn = await prisma.loyaltyTransaction.findFirstOrThrow({ where: { saleId, type: "REVERSAL", reverses: { type: "EARN" } }, select: { id: true } });
     const intent = await prisma.outboundNotification.findFirstOrThrow({ where: { purpose: "LOYALTY_REVERSAL", aggregateId: revEarn.id } });
     expect(["SENT", "SKIPPED"]).toContain(intent.status); // terminal (WhatsApp on→SENT / off→SKIPPED)
