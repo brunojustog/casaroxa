@@ -5,13 +5,14 @@ vi.mock("@/server/auth-helpers", () => {
   return { BusinessError };
 });
 // Provider mockado — controla o desfecho do envio (SENT/definitivo/ambíguo/SKIPPED).
-const wa = vi.hoisted(() => ({ sends: 0, mode: "sent" as "sent" | "definitive" | "ambiguous" | "skipped" }));
+const wa = vi.hoisted(() => ({ sends: 0, mode: "sent" as "sent" | "definitive" | "ambiguous" | "skipped", lastInput: null as any }));
 vi.mock("@/server/services/whatsapp.service", async (orig) => {
   const actual = await orig<typeof import("@/server/services/whatsapp.service")>();
   return {
     ...actual,
     sendText: vi.fn(async (_input: any) => {
       wa.sends++;
+      wa.lastInput = _input;
       if (wa.mode === "sent") return { ok: true, status: "SENT", logId: "x", externalId: "prov-123" };
       if (wa.mode === "skipped") return { ok: true, status: "SKIPPED", logId: "x", reason: "toggle off" };
       if (wa.mode === "definitive") return { ok: false, status: "FAILED", logId: "x", error: "HTTP 400", failureKind: "definitive" };
@@ -40,7 +41,7 @@ async function conns(): Promise<number> {
   const r = await prisma.$queryRawUnsafe<{ c: bigint }[]>("SELECT count(*)::int AS c FROM pg_stat_activity");
   return Number(r[0].c);
 }
-function resetWa() { wa.sends = 0; wa.mode = "sent"; }
+function resetWa() { wa.sends = 0; wa.mode = "sent"; wa.lastInput = null; }
 async function intents(purpose: string, aggregateId: string) {
   return prisma.outboundNotification.findMany({ where: { purpose, aggregateId } });
 }
@@ -161,9 +162,86 @@ describe("OPS/EXT-02 — LOYALTY_REDEEM centralizado em concludeSaleCore", () =>
 
 // ===================== worker =====================
 describe("OPS/EXT-02 — worker (claim, estados, recovery)", () => {
+  /**
+   * Precondição mínima e DECLARADA destes casos.
+   *
+   * `dispatchOutbound` é o worker de uma fila GLOBAL: ele reivindica toda linha PENDING
+   * elegível, não apenas as deste arquivo (é o mesmo que o cron faz em produção). Os casos
+   * abaixo afirmam (a) o desfecho de UMA linha e (b) a contagem EXATA de chamadas ao
+   * provider. Logo, a fila precisa conter só o que o próprio caso criou.
+   *
+   * Sem isso o arquivo depende de ordem: uma intenção deixada por outro arquivo — ou por um
+   * caso anterior deste mesmo arquivo — é reivindicada pelo mesmo `dispatchOutbound`, o que
+   * consome a janela `take: limit` (a linha do caso continua PENDING) e infla `wa.sends`.
+   * O `cleanup()` do arquivo só alcança o próprio prefixo, então não serve aqui.
+   *
+   * O contrato que isso preserva está fixado em "fila GLOBAL" e "janela `take: limit`" abaixo.
+   */
+  beforeEach(async () => {
+    await prisma.outboundNotification.deleteMany({});
+  });
+
+  /**
+   * Segunda precondição mínima e DECLARADA: a intenção já está VENCIDA.
+   *
+   * `nextAttemptAt` tem default `now()` do POSTGRES, mas o worker filtra
+   * `nextAttemptAt <= now` com um `now` do relógio do NODE. Os dois relógios não são o
+   * mesmo: medido nesta máquina, o Postgres está 4-5 ms À FRENTE do Node (60/60 amostras).
+   * Uma linha despachada no mesmo instante em que nasce pode, por isso, cair fora do filtro
+   * e continuar PENDING — medido: 2 em 30.
+   *
+   * Em produção isso é inofensivo (o cron roda de novo e a linha vence em milissegundos;
+   * o significado de `nextAttemptAt` é "não antes deste instante", e ele é respeitado).
+   * No teste, não: o caso quer uma linha ELEGÍVEL AGORA, então ele diz isso explicitamente
+   * em vez de depender de dois relógios concordarem.
+   */
+  const VENCIDA = () => new Date(Date.now() - 60_000);
   async function seedIntent(status: string = "PENDING", extra: any = {}) {
-    return prisma.outboundNotification.create({ data: { channel: "WHATSAPP", purpose: "ORDER_REQUEST_READY", aggregateType: "ORDER_REQUEST", aggregateId: `${PFX}${Math.random().toString(36).slice(2, 9)}`, recipient: "5591900000000", message: "m", status: status as any, ...extra }, select: { id: true } });
+    return prisma.outboundNotification.create({ data: { channel: "WHATSAPP", purpose: "ORDER_REQUEST_READY", aggregateType: "ORDER_REQUEST", aggregateId: `${PFX}${Math.random().toString(36).slice(2, 9)}`, recipient: "5591900000000", message: "m", status: status as any, nextAttemptAt: VENCIDA(), ...extra }, select: { id: true } });
   }
+  it("contrato: a fila é GLOBAL — intenção de outro dono é drenada junto, sem afetar o desfecho desta", async () => {
+    // Não é defeito: o cron chama exatamente este `dispatchOutbound` para a fila inteira.
+    const estranha = await prisma.outboundNotification.create({
+      data: { channel: "WHATSAPP", purpose: "SALE_READY", aggregateType: "SALE", aggregateId: `outro-dono-${Math.random().toString(36).slice(2, 8)}`, recipient: "5514988887777", message: "m", status: "PENDING", nextAttemptAt: VENCIDA() },
+      select: { id: true },
+    });
+    const n = await seedIntent("PENDING");
+    wa.mode = "sent"; wa.sends = 0;
+    await dispatchOutbound({ limit: 100 });
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("SENT");
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: estranha.id } })).status).toBe("SENT");
+    expect(wa.sends).toBe(2); // as duas — a fila e uma so
+  });
+
+  it("contrato: `take: limit` é uma JANELA — com backlog mais antigo a nova espera o próximo ciclo (atraso, nunca perda)", async () => {
+    // Este é o mecanismo que fazia o arquivo parecer instável quando outro arquivo deixava
+    // intenções para trás: as mais antigas ocupam a janela e a nova não é alcançada na rodada.
+    const antigo = new Date(Date.now() - 3600_000);
+    await prisma.outboundNotification.createMany({
+      data: [0, 1, 2].map((k) => ({ channel: "WHATSAPP" as any, purpose: "SALE_READY", aggregateType: "SALE", aggregateId: `backlog-${k}-${Math.random().toString(36).slice(2, 8)}`, recipient: "5514988887777", message: "m", status: "PENDING" as any, createdAt: new Date(antigo.getTime() + k), nextAttemptAt: new Date(antigo.getTime() + k) })),
+    });
+    const n = await seedIntent("PENDING");
+    wa.mode = "sent";
+
+    await dispatchOutbound({ limit: 2 }); // janela menor que o backlog
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("PENDING");
+
+    await dispatchOutbound({ limit: 100 }); // próximo ciclo entrega
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("SENT");
+  });
+
+  it("contrato: `nextAttemptAt` é agendamento — intenção futura não é reivindicada agora, e é entregue quando vence", async () => {
+    // Fixa o outro lado da precondição acima: o filtro do worker respeita o agendamento.
+    const n = await seedIntent("PENDING", { nextAttemptAt: new Date(Date.now() + 60_000) });
+    wa.mode = "sent"; wa.sends = 0;
+    await dispatchOutbound({ limit: 100 });
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("PENDING");
+    expect(wa.sends).toBe(0);
+
+    await dispatchOutbound({ limit: 100, now: new Date(Date.now() + 120_000) });
+    expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("SENT");
+  });
+
   it("11) dois workers → um claim (5 rodadas)", async () => {
     for (let r = 0; r < 5; r++) {
       const n = await seedIntent("PENDING");
@@ -195,10 +273,13 @@ describe("OPS/EXT-02 — worker (claim, estados, recovery)", () => {
     expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("NEEDS_REVIEW");
     await prisma.outboundNotification.delete({ where: { id: n.id } });
   });
-  it("SKIPPED (toggle off) → SKIPPED", async () => {
+  it("SKIPPED (toggle off) → SKIPPED, e o worker encaminha o toggle certo", async () => {
     const n = await seedIntent(); wa.mode = "skipped";
     await dispatchOutbound({ limit: 100 });
     expect((await prisma.outboundNotification.findUniqueOrThrow({ where: { id: n.id } })).status).toBe("SKIPPED");
+    // Quem decide SKIPPED é o `sendText` real, a partir do toggle. O worker só chega nesse
+    // desfecho se encaminhar o campo certo — é isto que o caso fixa.
+    expect(wa.lastInput?.toggleField).toBe("whatsappNotifyOrderRequestReady");
     await prisma.outboundNotification.delete({ where: { id: n.id } });
   });
   it("17) NEEDS_REVIEW não é reprocessado", async () => {

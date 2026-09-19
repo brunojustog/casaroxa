@@ -161,29 +161,27 @@ segurança          189 ✔ (22 arquivos)
 tsc 0 · lint 0 · npm audit 0 e 0 · expected failures 0 · waiver 0
 ```
 
-### O flake `opsext-02` — causa encontrada
+### O `opsext-02` — diagnóstico CORRIGIDO no RC3-B.2
 
-Ele reapareceu nesta rodada e, em vez de repetir até ficar verde, fui atrás. A causa é
-concreta:
+> **O que este documento dizia antes estava errado.** A explicação registrada aqui era
+> "dependência não declarada dos `Settings.whatsappNotify*`". O RC3-B.2 provou contra o
+> código que isso é impossível: o arquivo **já mocka `sendText`**, e `sendText` é o único
+> consumidor de toggle em todo o caminho. A rodada verde depois de ligar os toggles foi
+> coincidência, e eu a tratei como causa. A leitura dos tempos também estava invertida:
+> ~1,7 s é a duração de uma rodada **verde** (medida: 19 ✔ em 1,85 s), não de uma falha.
+
+A causa real são **dois** mecanismos, ambos reproduzidos e medidos no RC3-B.2 (ver
+[CASA-ROXA-COMMERCE-UX-RC3-B2.md](CASA-ROXA-COMMERCE-UX-RC3-B2.md)):
 
 ```
-com Settings.whatsappNotify* = FALSE   → 7 falhas em opsext-02-outbox
-                                          ("expected 'PENDING' to be 'SENT'")
-                                          e o arquivo termina em ~1,7 s
-com Settings.whatsappNotify* = TRUE    → suíte completa 633/633
-                                          e o arquivo leva ~26 s
+1. fila GLOBAL   dispatchOutbound reivindica TODA linha PENDING, não só as do arquivo;
+                 intenções de outro dono consomem a janela `take: limit` e inflam wa.sends
+2. dois relógios nextAttemptAt tem default now() do POSTGRES; o filtro usa now() do NODE.
+                 Medido: Postgres 4-5 ms à frente (60/60 amostras) → 2 em 30 linhas
+                 recém-criadas ficam invisíveis para o próprio worker
 ```
 
-O tempo é a pista: o trabalho está sendo **pulado**, não acelerado.
-`outbound-notification.service.ts` mapeia o propósito para um toggle (`purposeToToggle`) e,
-com o toggle desligado, a notificação vira `SKIPPED` em vez de `SENT`. O teste **depende**
-desses toggles e nunca os liga; algum arquivo anterior da suíte (provavelmente um dos que
-fazem `clearAll` + re-seed) os deixa desligados.
-
-Não é timing e não é ordem de arquivos — é dependência de estado não declarada. Abri
-tarefa própria com esse diagnóstico e substituí a anterior, que dizia apenas "isolamento".
-
----
+Nenhum dos dois é defeito de aplicação — o diff de `src/` no RC3-B.2 é **vazio**.
 
 ## 10. Produção
 
