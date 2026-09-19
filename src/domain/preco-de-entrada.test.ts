@@ -21,16 +21,25 @@ const fmt = (reais: number) =>
 const VITRINE_COMPLETA = Object.keys(MSC_CARNES);
 
 describe("§2 — sem âncora falsa: o card nunca usa o preço da proteína sozinha", () => {
-  it.each([
-    ["costela", 3990], // Costela 500g a-la-carte
-    ["coxa", 2690], // Coxa e Sobrecoxa 2 un a-la-carte
-    ["frango", 5490], // Frango Assado Inteiro a-la-carte
-  ])("%s: o preço de entrada não é o preço do SKU de proteína (%i)", (tipo, protCents) => {
-    const e = precoDeEntradaDoCombo(VITRINE_COMPLETA, tipo as never);
-    expect(e).not.toBeNull();
-    expect(e!.cents).not.toBe(protCents);
-    expect(e!.cents).toBeGreaterThan(protCents);
-  });
+  /** Preços de proteína conferidos no catálogo de produção em 2026-09-19. */
+  const ANCORAS_PROIBIDAS: Record<string, number[]> = {
+    costela: [3990, 7990, 11990], // 500g · 1kg · 1,5kg, sozinhas
+    coxa: [1390, 2690, 3990], // 2 un · 4 un · 6 un, sozinhas
+    frango: [5490], // frango inteiro sozinho
+  };
+
+  it.each([["costela"], ["coxa"], ["frango"]])(
+    "%s: o preço de entrada não é o preço de nenhum SKU de proteína da família",
+    (tipo) => {
+      const e = precoDeEntradaDoCombo(VITRINE_COMPLETA, tipo as never);
+      expect(e).not.toBeNull();
+      for (const proteina of ANCORAS_PROIBIDAS[tipo]) {
+        expect(e!.cents).not.toBe(proteina);
+      }
+      // e nunca abaixo da proteína mais barata da família
+      expect(e!.cents).toBeGreaterThan(Math.min(...ANCORAS_PROIBIDAS[tipo]));
+    },
+  );
 
   it("todo preço de entrada sai de comboCents, nunca de outra fonte", () => {
     for (const tipo of ["costela", "frango", "coxa"] as const) {
