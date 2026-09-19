@@ -19,6 +19,8 @@ export type BuilderFooter = {
   avulsoCents?: number;
   /** Quanto o desconto de combo está economizando agora. */
   economiaCents?: number;
+  /** O cliente tirou um item do combo padrão → o preço virou item a item (§4). */
+  avulsoPorAlteracao?: boolean;
   label: string;
   onClick: () => void;
   /** Botão verde (envio da encomenda). */
@@ -48,6 +50,14 @@ export function BuilderShell({
               {footer.economiaCents !== undefined && footer.economiaCents > 0 && (
                 <div className={c("total-antes")}>
                   <b>Economia {fmt(footer.economiaCents)}</b>
+                </div>
+              )}
+              {/* Quando a economia some porque o cliente tirou um item, a mesma linha
+                  explica o número novo em vez de simplesmente desaparecer (§4). No rodapé
+                  cabe só a versão curta; a frase inteira fica no resumo e na revisão. */}
+              {footer.economiaCents === 0 && footer.avulsoPorAlteracao && (
+                <div className={c("total-antes")}>
+                  <span>Combo alterado — preços individuais</span>
                 </div>
               )}
             </div>
@@ -197,11 +207,20 @@ export function BuilderResumoRecolhivel({
 }
 
 /** Resumo parcial fixo na lateral (desktop). */
+/**
+ * §4 — explicação factual de por que o total mudou quando o cliente tira um item do
+ * combo padrão. Sem modal, sem alarme, sem falar em perda ou penalidade: só diz como a
+ * conta passou a ser feita.
+ */
+export const COPY_AVULSO_POR_ALTERACAO =
+  "Ao alterar os itens do combo padrão, cada produto passa a ser calculado pelo preço individual.";
+
 export function BuilderAside({
   titulo,
   totalCents,
   avulsoCents,
   economiaCents,
+  avulsoPorAlteracao,
   children,
 }: {
   titulo: string;
@@ -209,6 +228,8 @@ export function BuilderAside({
   totalCents: number;
   avulsoCents?: number;
   economiaCents?: number;
+  /** O cliente tirou um item do combo padrão → o preço virou item a item (§4). */
+  avulsoPorAlteracao?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -224,6 +245,11 @@ export function BuilderAside({
           <li className={c("total-antes")}>
             <span>Avulso {fmt(avulsoCents ?? 0)}</span>
             <b>Economia {fmt(economiaCents)}</b>
+          </li>
+        )}
+        {economiaCents === 0 && avulsoPorAlteracao && (
+          <li className={c("total-antes")}>
+            <span>{COPY_AVULSO_POR_ALTERACAO}</span>
           </li>
         )}
       </ul>

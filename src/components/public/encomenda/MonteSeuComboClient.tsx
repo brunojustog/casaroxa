@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { trackLead } from "@/lib/analytics-events";
-import { precoCombo, carnesDaFamilia, type MscTipo } from "@/domain/monte-seu-combo";
+import { precoCombo, carnesDaFamilia, perdeuComboPadrao, type MscTipo } from "@/domain/monte-seu-combo";
 import { COMBO_BUILDER } from "@/domain/builders";
 import {
   escolhaAnterior,
@@ -161,10 +161,15 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
    */
   const totalVisivel = (d: Draft) => {
     const p = precoFinal(d);
+    const lados = Object.fromEntries(
+      LADOS.map((k) => [k, opcaoDe(k, escolhaDe(d, k))?.name ?? null]),
+    ) as Record<SideKey, string | null>;
     return {
       cents: p.totalCents,
       avulsoCents: p.avulsoCents,
       economiaCents: p.descontoCents,
+      // §4: o preço virou item a item porque o cliente tirou um acompanhamento.
+      avulsoPorAlteracao: perdeuComboPadrao(p, lados),
     };
   };
 
@@ -524,6 +529,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
             totalCents={totalVisivel(d).cents}
             avulsoCents={totalVisivel(d).avulsoCents}
             economiaCents={totalVisivel(d).economiaCents}
+            avulsoPorAlteracao={totalVisivel(d).avulsoPorAlteracao}
           >
             {itensResumo(d)}
           </BuilderAside>
@@ -574,6 +580,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
             totalCents={totalVisivel(d).cents}
             avulsoCents={totalVisivel(d).avulsoCents}
             economiaCents={totalVisivel(d).economiaCents}
+            avulsoPorAlteracao={totalVisivel(d).avulsoPorAlteracao}
           >
             {itensResumo(d)}
           </BuilderAside>
@@ -855,6 +862,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       cents: vis.cents,
       avulsoCents: vis.avulsoCents,
       economiaCents: vis.economiaCents,
+      avulsoPorAlteracao: vis.avulsoPorAlteracao,
       label: editando ? "Salvar e voltar para a revisão" : "Continuar",
       onClick: () => {
         if (k !== "carne") {
@@ -874,6 +882,7 @@ export function MonteSeuComboClient({ data }: { data: FunnelData }) {
       cents: vis.cents,
       avulsoCents: vis.avulsoCents,
       economiaCents: vis.economiaCents,
+      avulsoPorAlteracao: vis.avulsoPorAlteracao,
       label: "Adicionar ao pedido",
       onClick: () => ir("adicionado"),
     };

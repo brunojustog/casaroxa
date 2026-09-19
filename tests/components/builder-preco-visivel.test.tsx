@@ -197,9 +197,11 @@ describe("estado não elegível (§4)", () => {
     window.dispatchEvent(new Event("__navsync"));
     fireEvent.click(await screen.findByText("Não quero maionese"));
 
-    // 26,90 + 12,00 + 15,90 + 7,00 = 61,80 — e some a linha de economia
+    // 26,90 + 12,00 + 15,90 + 7,00 = 61,80 — a economia some e, no lugar dela, o rodapé
+    // passa a explicar o número novo (§4): o slot secundário não fica mais mudo.
     expect(totalVisivel()).toBe("R$ 61,80");
-    expect(linhaSecundaria()).toBe("");
+    expect(linhaSecundaria()).toBe("Combo alterado — preços individuais");
+    expect(linhaSecundaria()).not.toMatch(/Economia/);
     expect(autoritativo("Coxa e Sobrecoxa — 4 un.", { ...padrao("Farofa da Casa 180g"), maionese: null })).toBe(6180);
   });
 });
@@ -235,5 +237,66 @@ describe("paridade com a revisão (§11/§12)", () => {
     await screen.findByText("Confira seu combo");
     expect(totalVisivel()).toBe(naMontagem);
     expect(naMontagem).toBe("R$ 56,90");
+  });
+});
+
+describe("§4 — explicação quando o combo padrão é alterado", () => {
+  const CURTA = "Combo alterado — preços individuais";
+  const LONGA = "Ao alterar os itens do combo padrão, cada produto passa a ser calculado pelo preço individual.";
+
+  it("combo padrão intacto: nenhuma explicação — não há o que explicar", async () => {
+    irPara("/encomenda/combos?combo=coxa");
+    render(<MonteSeuComboClient data={DADOS} />);
+    await screen.findAllByText("Coxa e Sobrecoxa — 4 un.");
+    expect(document.body.textContent).not.toContain(CURTA);
+    expect(document.body.textContent).not.toContain(LONGA);
+  });
+
+  it("tirou a maionese: o rodapé explica o número novo no lugar da economia", async () => {
+    irPara("/encomenda/combos?combo=coxa");
+    render(<MonteSeuComboClient data={DADOS} />);
+    await screen.findAllByText("Coxa e Sobrecoxa — 4 un.");
+    irPara("/encomenda/combos?combo=coxa&etapa=maionese");
+    window.dispatchEvent(new Event("__navsync"));
+    fireEvent.click(await screen.findByText("Não quero maionese"));
+
+    expect(totalVisivel()).toBe("R$ 61,80");
+    expect(linhaSecundaria()).toBe(CURTA);
+  });
+
+  it("no resumo lateral, onde há espaço, a frase vem inteira", async () => {
+    irPara("/encomenda/combos?combo=coxa");
+    render(<MonteSeuComboClient data={DADOS} />);
+    await screen.findAllByText("Coxa e Sobrecoxa — 4 un.");
+    irPara("/encomenda/combos?combo=coxa&etapa=maionese");
+    window.dispatchEvent(new Event("__navsync"));
+    fireEvent.click(await screen.findByText("Não quero maionese"));
+
+    const aside = document.querySelector('[class*="summary-aside"]');
+    expect((aside?.textContent ?? "").replace(/\s+/g, " ")).toContain(LONGA);
+  });
+
+  it("a explicação é factual: sem alarme, sem culpa, sem falar em perda", async () => {
+    irPara("/encomenda/combos?combo=coxa");
+    render(<MonteSeuComboClient data={DADOS} />);
+    await screen.findAllByText("Coxa e Sobrecoxa — 4 un.");
+    irPara("/encomenda/combos?combo=coxa&etapa=maionese");
+    window.dispatchEvent(new Event("__navsync"));
+    fireEvent.click(await screen.findByText("Não quero maionese"));
+    const txt = document.body.textContent ?? "";
+    expect(txt).not.toMatch(/atenção|aviso|cuidado|perdeu|perda|penalidade|desconto perdido|você perdeu/i);
+    expect(document.querySelector("dialog, [role='dialog'], [role='alertdialog']")).toBeNull();
+  });
+
+  it("trocar por uma opção maior NÃO é alteração do combo: segue elegível, sem explicação", async () => {
+    irPara("/encomenda/combos?combo=coxa");
+    render(<MonteSeuComboClient data={DADOS} />);
+    await screen.findAllByText("Coxa e Sobrecoxa — 4 un.");
+    irPara("/encomenda/combos?combo=coxa&etapa=maionese");
+    window.dispatchEvent(new Event("__navsync"));
+    fireEvent.click(await screen.findByText("Maionese 500g"));
+    expect(totalVisivel()).toBe("R$ 59,00");
+    expect(document.body.textContent).not.toContain(CURTA);
+    expect(document.body.textContent).not.toContain(LONGA);
   });
 });

@@ -19,7 +19,7 @@ import {
 } from "@/server/services/public-menu.service";
 import { getActiveSalesEvent } from "@/server/services/sales-event.service";
 import { listOpenRaffles } from "@/server/services/raffle.service";
-import { MSC_CARNES } from "@/domain/monte-seu-combo";
+import { precoDeEntradaDoCombo, rotuloDePrecoDeEntrada } from "@/domain/monte-seu-combo";
 import { cardapioMerchandising, emporioMerchandising } from "@/domain/merchandising";
 import { MARMITA_PRODUTOS } from "@/domain/monte-sua-marmita";
 import { whatsappLink } from "@/lib/whatsapp";
@@ -50,14 +50,6 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-/** Preço de entrada do montador, derivado do catálogo real (só carnes que existem na vitrine). */
-function aPartirDeCombo(menu: PublicMenuItem[], tipo: "costela" | "frango"): number | null {
-  const cents = Object.entries(MSC_CARNES)
-    .filter(([nome, cfg]) => cfg.tipo === tipo && menu.some((i) => i.name === nome))
-    .map(([, cfg]) => cfg.comboCents);
-  return cents.length > 0 ? Math.min(...cents) : null;
-}
-
 export default async function HomePage() {
   const [menu, settings, emporio, googleReviews, openRaffles] = await Promise.all([
     getPublicMenu(), getSiteSettings(), getEmporioMenu(), listGoogleReviews(), listOpenRaffles(),
@@ -74,23 +66,24 @@ export default async function HomePage() {
   const loja = emporioMerchandising(menu, emporio);
 
   // PRIMEIRO BLOCO COMERCIAL: exatamente Combo Costela + Combo Frango (decisão do Bruno).
-  const costelaCents = aPartirDeCombo(todosItens, "costela");
-  const frangoCents = aPartirDeCombo(todosItens, "frango");
+  const nomesNaVitrine = todosItens.map((i) => i.name);
+  const costelaEntrada = precoDeEntradaDoCombo(nomesNaVitrine, "costela");
+  const frangoEntrada = precoDeEntradaDoCombo(nomesNaVitrine, "frango");
   const montadores = [
-    costelaCents !== null && {
+    costelaEntrada !== null && {
       href: "/encomenda/combos?combo=costela",
       familia: "costela",
       titulo: "Combo Costela",
       descricao: "Costela assada + arroz, mandioca, farofa e maionese. Você escolhe cada acompanhamento.",
-      preco: `A partir de ${formatBRL(costelaCents / 100)}`,
+      preco: rotuloDePrecoDeEntrada(costelaEntrada, formatBRL),
       imagem: fotoDe("Costela 1kg"),
     },
-    frangoCents !== null && {
+    frangoEntrada !== null && {
       href: "/encomenda/combos?combo=frango",
       familia: "frango",
       titulo: "Combo Frango",
       descricao: "Frango inteiro assado + os acompanhamentos, do seu jeito.",
-      preco: formatBRL(frangoCents / 100),
+      preco: rotuloDePrecoDeEntrada(frangoEntrada, formatBRL),
       imagem: fotoDe("Frango Assado Inteiro"),
     },
   ].filter(Boolean) as Array<{ href: string; familia: string; titulo: string; descricao: string; preco: string; imagem: string | null }>;

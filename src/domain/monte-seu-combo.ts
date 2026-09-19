@@ -170,3 +170,44 @@ export function distribuirDesconto(linhasCents: number[], descontoCents: number)
   }
   return linhasCents.map((v, i) => v - cortes[i]);
 }
+
+/**
+ * Preço de entrada de uma família no cardápio/Home (RC3-B PROD RC §1/§2/§3).
+ *
+ * Derivado SEMPRE do preço de combo (`comboCents`) das carnes que existem na vitrine —
+ * nunca do preço da proteína sozinha. É o que impede a âncora falsa: a Costela de 500 g
+ * custa R$ 39,90 e a Coxa de 2 un R$ 26,90, mas nenhum dos dois é o preço do combo
+ * anunciado, e por isso nenhum dos dois pode virar preço de card.
+ *
+ * `exato` distingue os dois casos honestos:
+ *   - uma única opção comprável (ou todas ao mesmo preço) → o card diz o preço, e ponto;
+ *   - várias opções a preços diferentes → o card diz "A partir de".
+ * Assim o rótulo acompanha o catálogo em vez de ser decidido à mão por família.
+ */
+export type PrecoDeEntrada = { cents: number; exato: boolean };
+
+export function precoDeEntradaDoCombo(
+  nomesNaVitrine: readonly string[],
+  tipo: MscTipo,
+): PrecoDeEntrada | null {
+  const cents = Object.entries(MSC_CARNES)
+    .filter(([nome, cfg]) => cfg.tipo === tipo && nomesNaVitrine.includes(nome))
+    .map(([, cfg]) => cfg.comboCents);
+  if (cents.length === 0) return null;
+  return { cents: Math.min(...cents), exato: new Set(cents).size === 1 };
+}
+
+/** Rótulo do card. `fmt` recebe reais (o formatador de moeda do app). */
+export function rotuloDePrecoDeEntrada(p: PrecoDeEntrada, fmt: (reais: number) => string): string {
+  const preco = fmt(p.cents / 100);
+  return p.exato ? preco : `A partir de ${preco}`;
+}
+
+/**
+ * O cliente tinha um combo padrão e tirou um acompanhamento — o preço passou a ser
+ * calculado item a item (RC3-B PROD RC §4). Serve só para explicar a mudança de número;
+ * não é aviso de erro e não bloqueia nada.
+ */
+export function perdeuComboPadrao(p: PrecoCombo, lados: Record<SideKey, string | null>): boolean {
+  return p.comboCents !== null && !p.elegivel && SIDE_KEYS.some((k) => !lados[k]);
+}
