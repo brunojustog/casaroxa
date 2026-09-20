@@ -22,22 +22,39 @@ import {
   getOperatorDashboardData,
 } from "@/server/services/dashboard.service";
 import { formatBRL, formatPercent } from "@/lib/format";
+import { PeriodoFiltro } from "@/components/dashboard/PeriodoFiltro";
+import { VisaoGeralPeriodo } from "@/components/dashboard/VisaoGeralPeriodo";
+import { getOverviewPeriodo } from "@/server/services/overview.service";
+import { lerPeriodoKey, resolverPeriodo } from "@/domain/dashboard-period";
 import { auth } from "@/server/auth";
 
 export const dynamic = "force-dynamic";
 
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const session = await auth();
   if (session?.user?.role === "OPERADOR") {
     return <OperatorDashboard />;
   }
 
-  const [d, storeStatus] = await Promise.all([
+  const sp = await searchParams;
+  const um = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+  const agora = new Date();
+  const periodo = resolverPeriodo(lerPeriodoKey(um(sp.periodo)), agora, {
+    de: um(sp.de),
+    ate: um(sp.ate),
+  });
+
+  const [d, storeStatus, overview] = await Promise.all([
     getDashboardData(),
     prisma.settings.findUnique({
       where: { id: 1 },
       select: { cardapioClosed: true, cardapioClosedMessage: true },
     }),
+    getOverviewPeriodo(periodo, agora),
   ]);
 
   const targetProductCmv = d.settings ? Number(d.settings.defaultCmvChicken) : 0.5;
@@ -55,80 +72,16 @@ export default async function DashboardPage() {
       />
 
       {/* KPIs principais */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-        <KpiCard label="Ingredientes" value={String(d.counts.ingredients)} hint="ativos" />
-        <KpiCard label="Produtos" value={String(d.counts.products)} hint="ativos" />
-        <KpiCard label="Combos" value={String(d.counts.combos)} hint="ativos" />
-        <KpiCard
-          label="CMV médio produtos"
-          value={d.avg.productCmv > 0 ? formatPercent(d.avg.productCmv) : "—"}
-          tone={d.avg.productCmv > targetProductCmv ? "warning" : "success"}
-          hint={`meta padrão ${formatPercent(targetProductCmv)}`}
-        />
-        <KpiCard
-          label="CMV médio combos"
-          value={d.avg.comboCmv > 0 ? formatPercent(d.avg.comboCmv) : "—"}
-          tone={
-            d.avg.comboCmv > Number(d.settings?.defaultCmvCombos ?? 0.45)
-              ? "warning"
-              : "success"
-          }
-          hint={`meta ${formatPercent(d.settings?.defaultCmvCombos ?? 0.45)}`}
-        />
-        <KpiCard
-          label="Faturamento mensal alvo"
-          value={formatBRL(d.monthlyRevenueTarget)}
-          hint={`${d.settings?.targetOrdersPerWeekend ?? 0} ped × ${d.settings?.weekendsPerMonth ?? 4} fds`}
-        />
-        <KpiCard
-          label="Custo fixo mensal"
-          value={formatBRL(d.settings?.fixedMonthlyCost ?? 0)}
-        />
-        <KpiCard
-          label="Ticket médio alvo"
-          value={formatBRL(d.settings?.targetAverageTicket ?? 0)}
-        />
-        <KpiCard
-          label="Movimentos de estoque"
-          value={String(d.counts.stockMovementsLast30Days)}
-          hint="últimos 30 dias"
-        />
-        <KpiCard
-          label="Faturamento real (30d)"
-          value={d.sales.revenue > 0 ? formatBRL(d.sales.revenue) : "—"}
-          hint={`${d.counts.salesLast30Days} venda${d.counts.salesLast30Days === 1 ? "" : "s"} concluída${d.counts.salesLast30Days === 1 ? "" : "s"}`}
-        />
-        <KpiCard
-          label="CMV real (30d)"
-          value={d.sales.cmv !== null ? formatPercent(d.sales.cmv) : "—"}
-          tone={
-            d.sales.cmv !== null && d.sales.cmv > targetProductCmv
-              ? "warning"
-              : "success"
-          }
-          hint={d.sales.cmv !== null ? `${formatBRL(d.sales.cost)} de custo` : "sem vendas concluídas"}
-        />
-        <KpiCard
-          label="Resultado do mês"
-          value={
-            d.currentMonth.salesCount > 0
-              ? formatBRL(d.currentMonth.operatingResult)
-              : "—"
-          }
-          tone={
-            d.currentMonth.salesCount === 0
-              ? "default"
-              : d.currentMonth.operatingResult >= 0
-                ? "success"
-                : "warning"
-          }
-          hint={
-            d.currentMonth.salesCount > 0
-              ? `${d.currentMonth.salesCount} venda${d.currentMonth.salesCount === 1 ? "" : "s"} no mês`
-              : "sem vendas concluídas"
-          }
-        />
-      </section>
+      <PeriodoFiltro atual={periodo.key} />
+
+      <VisaoGeralPeriodo
+        dados={overview}
+        periodo={periodo}
+        alvoMensal={d.monthlyRevenueTarget}
+        ticketAlvo={Number(d.settings?.targetAverageTicket ?? 0)}
+        cmvMeta={targetProductCmv}
+        agora={agora}
+      />
 
       {/* Ações rápidas — logo após KPIs pra acesso direto à operação */}
       <section>
