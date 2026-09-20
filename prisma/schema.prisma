@@ -289,6 +289,7 @@ model User {
   salesEventsCreated     SalesEvent[]             @relation("SalesEventCreatedBy")
   orderRequestsCreated   OrderRequest[]           @relation("OrderRequestCreatedBy")
   orderRequestsApproved  OrderRequest[]           @relation("OrderRequestApprovedBy")
+  marketingSpends        MarketingSpend[]         @relation("MarketingSpendCreatedBy")
   campaignsCreated       Campaign[]               @relation("CampaignCreatedBy")
   aiActionsDecided       AiActionApproval[]       @relation("AiActionDecidedBy")
   aiActionsRequested     AiActionApproval[]       @relation("AiActionRequestedBy")
@@ -563,6 +564,10 @@ model Product {
   /// escolher um horário de fim de semana. false = pronta-entrega (empório,
   /// congelados, bebidas), comprável a qualquer hora com entrega no próximo dia útil.
   requiresKitchen   Boolean         @default(true)
+  /// Este produto é feito na casa e precisa de receita? Revenda (empório, estufa, taxa de
+  /// entrega, congelados de terceiro) não precisa — o custo vem da compra, não de ficha.
+  /// É o que mantém a lista da cozinha limpa e possível de zerar.
+  requiresRecipe    Boolean         @default(true)
   /// URL do YouTube (qualquer formato). É convertida para embed na página de detalhe.
   youtubeUrl        String?
   /// Código do item na balança Toledo (6 dígitos). Produtos com este campo
@@ -2723,4 +2728,43 @@ model GuestBootstrapToken {
   consumedAt   DateTime?
 
   @@index([resourceType, resourceId])
+}
+
+// ============================================================
+// MARKETING — gasto de mídia lançado à mão
+// ============================================================
+// O gasto de anúncio não existe em lugar nenhum do sistema: ele vive na plataforma do
+// Meta/Google. Até haver integração (token ainda não existe), o Bruno lança aqui uma vez
+// por semana. É o menor modelo que sustenta o painel: quanto se gastou, em que dia, em que
+// campanha, e o que aquilo devolveu.
+//
+// ATENÇÃO: isto NÃO é receita e não entra em nenhum cálculo de DRE, CMV ou SalePayment.
+
+enum MarketingPlatform {
+  META
+  GOOGLE
+  OUTRO
+}
+
+model MarketingSpend {
+  id         String            @id @default(cuid())
+  /// Dia do gasto, no fuso da casa (America/Sao_Paulo). Grão diário, como o Meta reporta.
+  date       DateTime          @db.Date
+  platform   MarketingPlatform @default(META)
+  /// Nome livre, normalizado no servidor (trim + maiúsculas) pra não duplicar por caixa.
+  campaign   String
+  spend      Decimal           @db.Decimal(12, 2)
+  /// O que a campanha devolveu: conversas iniciadas, visitas ao perfil…
+  results    Int?
+  /// Unidade de results, também normalizada. Ex.: "CONVERSAS", "VISITAS".
+  resultType String?
+  notes      String?
+
+  createdById String?
+  createdBy   User?    @relation("MarketingSpendCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([date, platform, campaign])
+  @@index([date])
 }

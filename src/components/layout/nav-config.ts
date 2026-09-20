@@ -118,6 +118,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     key: "marketing", label: "Marketing", section: "secondary",
     items: [
+      { href: "/marketing", label: "Dia a dia", icon: CalendarDays, roles: A },
       { href: "/campanhas", label: "Campanhas", icon: Megaphone, roles: A },
       { href: "/notificacoes", label: "Notificações app", icon: Smartphone, roles: A },
       { href: "/cupons", label: "Cupons", icon: Tag, roles: A },
