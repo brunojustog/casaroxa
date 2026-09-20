@@ -59,6 +59,7 @@ export const NAV_GROUPS: NavGroup[] = [
     key: "producao", label: "Produção", section: "primary",
     items: [
       { href: "/cozinha", label: "Cozinha", icon: ChefHat },
+      { href: "/cozinha/receitas", label: "Receitas", icon: ChefHat },
       { href: "/producao", label: "Produção", icon: ClipboardList, roles: A },
     ],
   },
@@ -68,6 +69,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/produtos", label: "Produtos", icon: Package, roles: A },
       { href: "/combos", label: "Combos", icon: Boxes, roles: A },
       { href: "/fichas-tecnicas", label: "Fichas técnicas", icon: ClipboardList, roles: A },
+      { href: "/produtos/exigem-receita", label: "Quem exige receita", icon: ClipboardList, roles: A },
     ],
   },
   {
