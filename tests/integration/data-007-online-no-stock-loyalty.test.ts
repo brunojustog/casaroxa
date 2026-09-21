@@ -23,6 +23,7 @@ vi.mock("@/server/services/whatsapp.service", () => ({
 }));
 
 import { prisma } from "@/lib/prisma";
+import { limparCatalogoEVendas, limparClientes } from "../helpers/limpeza";
 import { handlePaymentWebhook } from "@/server/services/payment.service";
 
 /**
@@ -39,18 +40,10 @@ let customerId: string;
 let saleId: string;
 
 async function clearAll() {
-  await prisma.paymentReconciliationCase.deleteMany({}).catch(() => {});
-  await prisma.salePayment.deleteMany().catch(() => {}); // R1 (schema62): provider SP referencia OnlinePayment (FK RESTRICT) → antes.
-  await prisma.onlinePayment.deleteMany();
-  await prisma.stockMovement.deleteMany();
-  await prisma.saleItem.deleteMany();
-  await prisma.sale.deleteMany();
-  await prisma.recipeItem.deleteMany();
-  await prisma.recipe.deleteMany();
-  await prisma.product.deleteMany();
-  await prisma.ingredient.deleteMany();
-  await prisma.loyaltyTransaction.deleteMany().catch(() => {});
-  await prisma.customer.deleteMany();
+  // Helper canônico: `Product` tem quatro dependentes RESTRICT, não um. A ordem sai do
+  // information_schema, não de suposição. Ver tests/helpers/limpeza.ts.
+  await limparCatalogoEVendas();
+  await limparClientes();
 }
 
 describe("DATA-007 · online concluído deve baixar estoque + dar fidelidade", () => {

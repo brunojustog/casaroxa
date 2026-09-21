@@ -9,6 +9,7 @@ vi.mock("@/server/services/whatsapp.service", () => ({
 }));
 
 import { prisma } from "@/lib/prisma";
+import { limparCatalogoEVendas } from "../helpers/limpeza";
 import { concludeSale } from "@/server/services/sales.service";
 import { seedUsers } from "./fixtures";
 
@@ -73,14 +74,13 @@ async function makeOpenSaleWithItem() {
   return sale.id;
 }
 
+/**
+ * A limpeza é do helper canônico porque `Product` tem QUATRO dependentes RESTRICT
+ * (ComboItem, OrderRequestItem, SaleItem, SalesEventProduct) e a versão anterior daqui
+ * tratava só um. Com combos residuais no banco, a fixture morria na preparação.
+ */
 async function clearAll() {
-  await prisma.stockMovement.deleteMany();
-  await prisma.saleItem.deleteMany();
-  await prisma.sale.deleteMany();
-  await prisma.recipeItem.deleteMany();
-  await prisma.recipe.deleteMany();
-  await prisma.product.deleteMany();
-  await prisma.ingredient.deleteMany();
+  await limparCatalogoEVendas();
 }
 
 describe("DATA-001 · concluir venda é atômico?", () => {

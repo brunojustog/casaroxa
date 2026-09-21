@@ -10,9 +10,15 @@ import {
   listConversations,
 } from "@/server/ai/chat.service";
 
+import { requireRole } from "@/server/auth-helpers";
+
 export const dynamic = "force-dynamic";
 
 export default async function AssistentePage() {
+  // ADMIN_ONLY: o assistente agrega leitura sensível (clientes, custo, CMV, DRE).
+  // O gate real está na server action; aqui a página só evita renderizar o que não deve.
+  await requireRole("ADMIN");
+
   const [conversations, monthlySpend] = await Promise.all([
     listConversations(),
     getMonthlyAiSpendUsd(),

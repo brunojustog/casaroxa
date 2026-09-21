@@ -12,6 +12,8 @@ import {
   listConversations,
 } from "@/server/ai/chat.service";
 
+import { requireRole } from "@/server/auth-helpers";
+
 export const dynamic = "force-dynamic";
 
 export default async function ConversaPage({
@@ -19,6 +21,8 @@ export default async function ConversaPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  await requireRole("ADMIN");
+
   const { id } = await params;
   const [conversation, conversations, monthlySpend] = await Promise.all([
     getConversation(id),
