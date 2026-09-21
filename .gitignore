@@ -44,3 +44,6 @@ prisma/migrations/dev.db*
 # uploads / temp (só as fotos enviadas — não ignorar src/app/menu/uploads)
 public/menu/uploads/
 tmp/
+
+# Credenciais inseridas a mao — nunca versionadas (ver docs/ai-service/OPENAI-SECRET.md)
+secrets/
