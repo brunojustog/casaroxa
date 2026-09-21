@@ -917,6 +917,23 @@ model Settings {
   /// o atendente SÓ responde a esses números. Vazio = responde a todos.
   aiAttendantTestPhones String?
 
+  // ---- Rollout do agente de cliente tool-grounded (substitui os dois campos acima) ----
+  // Os campos legados ficam INTOCADOS: produção roda com eles hoje e a troca tem GO
+  // próprio. Os novos nascem nulos = OFF. Ver docs/ai-service/SECURITY.md.
+  //
+  /// Modo explícito: OFF | TEST_ALLOWLIST | SHADOW | LOW_RISK_AUTO | ORDER_ASSIST |
+  /// ORDER_AUTONOMY | FOLLOWUP_AUTONOMY. NULL, desconhecido ou malformado = OFF.
+  /// Deliberadamente String e não enum: valor inesperado vindo do banco deve cair em OFF
+  /// (fail-closed), não explodir a desserialização do Prisma no caminho do webhook.
+  aiRolloutMode      String?
+  /// Allowlist do TEST_ALLOWLIST (CSV de telefones). VAZIA = ZERO destinatários —
+  /// o oposto do legado `aiAttendantTestPhones`, cujo vazio liberava todos (AI-SAFE-001).
+  aiRolloutAllowlist String?
+  /// Marca d'água de ativação (AI-SAFE-003). Só mensagem ESTRITAMENTE posterior é
+  /// elegível. NULL = nunca ativado = nada elegível — impede que as 1.640 mensagens
+  /// históricas virem resposta em massa ao ligar o agente.
+  aiActivationAt     DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
