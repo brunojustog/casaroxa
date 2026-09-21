@@ -24,7 +24,7 @@ import type { QualquerAgentTool } from "./registry";
  *    Ambos devolvem `NOT_AVAILABLE`.
  *
  * 3. Nenhuma tool promete mais do que o sistema sabe. Estar no cardápio não é "tem em
- *    estoque". Ver `cx_get_availability`.
+ *    estoque". Ver `cx_get_fulfillment_availability`.
  */
 
 // ---------------------------------------------------------------- tipos de resultado
@@ -256,14 +256,70 @@ const busca: QualquerAgentTool = {
 // ---------------------------------------------------------------- cx_get_product
 
 /**
- * Resolve um produto DENTRO do universo público, por slug ou id.
- * Devolve null tanto para inexistente quanto para oculto — de propósito.
+ * Resolve um item publico — produto OU combo — por slug ou id.
+ *
+ * Generalizado na Fase D porque a Fase C deixou uma inconsistencia: menu e busca ja
+ * listavam combos, mas detalhe, foto e link so resolviam Product. Um cliente perguntando
+ * "o que vem no Combo Frango?" (R$ 99,90, oferta real da casa) recebia NOT_AVAILABLE.
+ *
+ * Preferi generalizar a criar quatro tools cx_get_combo_* paralelas: sao as MESMAS
+ * perguntas sobre outro tipo de item, e duplicar a API dobraria a superficie sem
+ * responder nada novo.
+ *
+ * Devolve null tanto para inexistente quanto para oculto — de proposito.
  */
-async function resolverPublico(ref: string) {
-  return prisma.product.findFirst({
+type ItemPublico = {
+  kind: "PRODUTO" | "COMBO";
+  id: string;
+  slug: string | null;
+  name: string;
+  description: string | null;
+  salePrice: unknown;
+  imageUrl: string | null;
+  gallery: unknown;
+  portionLabel: string | null;
+  category: unknown;
+  availableDays: string | null;
+  requiresKitchen: boolean;
+  /** So para COMBO: o que vem dentro. Apenas nome e quantidade — nunca custo. */
+  contents: { name: string; quantity: number }[] | null;
+};
+
+async function resolverPublico(ref: string): Promise<ItemPublico | null> {
+  const p = await prisma.product.findFirst({
     where: { ...PUBLICAMENTE_A_VENDA, OR: [{ slug: ref }, { id: ref }] },
     select: CAMPOS_SEGUROS_DO_PRODUTO,
   });
+  if (p) return { kind: "PRODUTO", ...p, contents: null };
+
+  const c = await prisma.combo.findFirst({
+    where: { ...COMBO_PUBLICAMENTE_A_VENDA, OR: [{ slug: ref }, { id: ref }] },
+    select: {
+      ...CAMPOS_SEGUROS_DO_COMBO,
+      gallery: true,
+      requiresKitchen: true,
+      // ComboItem tem unitCostSnapshot e totalCost. Selecionamos APENAS nome e
+      // quantidade: custo nao pode chegar perto do cliente.
+      items: { select: { quantity: true, product: { select: { name: true } } } },
+    },
+  });
+  if (!c) return null;
+
+  return {
+    kind: "COMBO",
+    id: c.id,
+    slug: c.slug,
+    name: c.name,
+    description: c.description,
+    salePrice: c.salePrice,
+    imageUrl: c.imageUrl,
+    gallery: c.gallery,
+    portionLabel: null,
+    category: c.category,
+    availableDays: null,
+    requiresKitchen: c.requiresKitchen,
+    contents: c.items.map((i) => ({ name: i.product.name, quantity: Number(i.quantity) })),
+  };
 }
 
 const produto: QualquerAgentTool = {
@@ -274,7 +330,15 @@ const produto: QualquerAgentTool = {
     "NOT_AVAILABLE significa que a Casa Roxa não vende esse item — trate igual a " +
     "'não existe', sem especular sobre o motivo.",
   input: z.object({ publicRef: z.string().min(1).max(120) }),
-  output: okDe(produtoPublico.nullable()),
+  output: okDe(
+    produtoPublico
+      .extend({
+        // Só COMBO traz conteúdo. Responde "o que vem no Combo Frango?" sem precisar de
+        // uma tool separada — e sem nenhum campo de custo do ComboItem.
+        contents: z.array(z.object({ name: z.string(), quantity: z.number() })).nullable(),
+      })
+      .nullable(),
+  ),
   readOnly: true,
   risco: "LOW",
   autoridade: "public-merchandise · PUBLICAMENTE_A_VENDA",
@@ -282,7 +346,7 @@ const produto: QualquerAgentTool = {
     const p = await resolverPublico(entrada.publicRef);
     return {
       status: p ? "OK" : "NOT_AVAILABLE",
-      dados: p ? paraPublico(p) : null,
+      dados: p ? { ...paraPublico(p, p.kind), contents: p.contents } : null,
       evidencia: agora(),
     };
   },
@@ -338,7 +402,11 @@ const link: QualquerAgentTool = {
     // Uma URL histórica de item despublicado pode até responder por compatibilidade,
     // mas comercialmente oculto continua oculto para o agente.
     if (!p) return { status: "NOT_AVAILABLE", dados: null, evidencia: agora() };
-    return { status: "OK", dados: { url: linkCanonico("produto", p) }, evidencia: agora() };
+    return {
+      status: "OK",
+      dados: { url: linkCanonico(p.kind === "COMBO" ? "combo" : "produto", p) },
+      evidencia: agora(),
+    };
   },
 };
 
@@ -392,15 +460,16 @@ const horarios: QualquerAgentTool = {
   },
 };
 
-// ---------------------------------------------------------------- cx_get_availability
+// ---------------------------------------------------- cx_get_fulfillment_availability
 
 const disponibilidade: QualquerAgentTool = {
-  name: "cx_get_availability",
+  name: "cx_get_fulfillment_availability",
   description:
-    "O que se SABE sobre poder comprar um item — em partes separadas, não numa resposta " +
-    "única de sim/não. ESTABELECE: se está listado à venda, em que dias sai, e se depende " +
-    "da cozinha. NÃO ESTABELECE estoque: o sistema não tem contagem confiável por produto. " +
-    "Nunca diga 'temos em estoque' com base nesta tool.",
+    "O que se SABE sobre CONSEGUIR o item — em partes separadas, nunca num sim/não. " +
+    "ESTABELECE: se está listado à venda, em que dias sai, e se depende da cozinha. " +
+    "NÃO ESTABELECE ESTOQUE: o sistema não tem contagem por produto, e esta tool sempre " +
+    "devolve inventoryConfirmed=null. Nunca diga 'temos em estoque' ou 'tem disponível " +
+    "agora' com base nela — diga no máximo que o item está no cardápio.",
   input: z.object({ publicRef: z.string().min(1).max(120) }),
   output: okDe(
     z.object({

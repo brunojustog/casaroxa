@@ -141,7 +141,7 @@ describe("o conteúdo do registro é explícito", () => {
     "cx_get_product_media",
     "cx_get_product_link",
     "cx_get_store_hours",
-    "cx_get_availability",
+    "cx_get_fulfillment_availability",
   ];
 
   it("contém exatamente as tools da Fase C — nada entrou por acidente", () => {

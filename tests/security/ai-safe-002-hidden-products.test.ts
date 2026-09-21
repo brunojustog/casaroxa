@@ -156,8 +156,8 @@ describe("nenhuma tool revela o item oculto", () => {
     expect(vazou(r)).toBe(false);
   });
 
-  it("cx_get_availability não confirma nada sobre o oculto", async () => {
-    const r = await chamar("cx_get_availability", { publicRef: ocultoId });
+  it("cx_get_fulfillment_availability não confirma nada sobre o oculto", async () => {
+    const r = await chamar("cx_get_fulfillment_availability", { publicRef: ocultoId });
     expect(r.status).toBe("NOT_AVAILABLE");
   });
 });

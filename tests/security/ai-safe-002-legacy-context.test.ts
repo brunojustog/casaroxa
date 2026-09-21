@@ -105,7 +105,7 @@ describe("adaptador OpenAI — schema sem chamar a API", () => {
   it("a descrição diz o que a tool NÃO estabelece — evita o modelo prometer demais", () => {
     const busca = CUSTOMER_AGENT_TOOLS.find((t) => t.name === "cx_search_products")!;
     expect(busca.description).toMatch(/NÃO ESTABELECE/);
-    const disp = CUSTOMER_AGENT_TOOLS.find((t) => t.name === "cx_get_availability")!;
+    const disp = CUSTOMER_AGENT_TOOLS.find((t) => t.name === "cx_get_fulfillment_availability")!;
     expect(disp.description).toMatch(/estoque/i);
   });
 
