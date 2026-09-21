@@ -130,8 +130,29 @@ describe("o registro recusa o que não devia entrar", () => {
   });
 });
 
-describe("o registro de cliente nasce vazio e explícito", () => {
-  it("nenhuma tool entrou por acidente antes da Fase C", () => {
-    expect(CUSTOMER_AGENT_TOOLS).toHaveLength(0);
+describe("o conteúdo do registro é explícito", () => {
+  // Na Fase B este bloco exigia registro VAZIO. A Fase C o preencheu legitimamente com a
+  // primeira tranche read-only, então o contrato mudou de "nada entrou" para "entrou
+  // exatamente isto" — continua sendo uma lista fechada, só que não vazia.
+  const ESPERADAS = [
+    "cx_get_public_menu",
+    "cx_search_products",
+    "cx_get_product",
+    "cx_get_product_media",
+    "cx_get_product_link",
+    "cx_get_store_hours",
+    "cx_get_availability",
+  ];
+
+  it("contém exatamente as tools da Fase C — nada entrou por acidente", () => {
+    expect(nomesDasToolsDeCliente().sort()).toEqual([...ESPERADAS].sort());
+  });
+
+  it("todas são de leitura — a Fase C não escreve nada", () => {
+    for (const t of CUSTOMER_AGENT_TOOLS) expect(t.readOnly, t.name).toBe(true);
+  });
+
+  it("nenhuma é de risco acima de LOW", () => {
+    for (const t of CUSTOMER_AGENT_TOOLS) expect(t.risco, t.name).toBe("LOW");
   });
 });

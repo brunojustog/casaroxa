@@ -18,6 +18,7 @@ import { prisma } from "@/lib/prisma";
 import { sendText } from "@/server/services/whatsapp.service";
 import { getAllStockBalances } from "@/server/services/stock.service";
 import { nomeDosDias } from "@/lib/weekday";
+import { PUBLICAMENTE_A_VENDA } from "@/server/services/public-merchandise";
 
 const MODEL = process.env.ATTENDANT_MODEL ?? "claude-haiku-4-5";
 const MAX_TOKENS = 1024;
@@ -62,7 +63,14 @@ async function buildLiveContext(): Promise<string> {
       },
     }),
     prisma.product.findMany({
-      where: { active: true, salePrice: { gt: 0 } },
+      // AI-SAFE-002: antes daqui saía `{ active: true, salePrice: { gt: 0 } }`, que punha
+      // 233 produtos no prompt como ofertáveis quando só 85 estão à venda — 148 ocultos
+      // vazavam, inclusive a Coxa Recheada e três cachaças. O campo `showInMenu` era até
+      // selecionado, mas nunca usado no filtro.
+      //
+      // Agora a condição é a MESMA constante que o site usa. Despublicar um item no admin
+      // o tira do prompt no mesmo instante, sem cache a invalidar.
+      where: PUBLICAMENTE_A_VENDA,
       select: {
         name: true,
         category: true,

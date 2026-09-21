@@ -15,6 +15,7 @@
  * Isso torna um vazamento visível a olho nu numa revisão de diff.
  */
 import type { ZodType } from "zod";
+import { CX_READ_TOOLS } from "./tools.read";
 
 export type NivelDeRisco = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 
@@ -76,12 +77,10 @@ export function registrarTools(tools: QualquerAgentTool[]): Map<string, Qualquer
 }
 
 /**
- * Tools do agente de cliente. Vazio por enquanto: a primeira tranche (read-only sobre
- * `getPublicMenu`) entra na Fase C. O registro já existe para que a fronteira e o teste
- * de interseção existam ANTES de qualquer tool ser escrita — é mais fácil manter uma
- * fronteira que nasceu vazia do que separar depois.
+ * Tools do agente de cliente. Fase C: a primeira tranche, toda read-only, sobre a
+ * autoridade pública compartilhada com o site.
  */
-export const CUSTOMER_AGENT_TOOLS: QualquerAgentTool[] = [];
+export const CUSTOMER_AGENT_TOOLS: QualquerAgentTool[] = [...CX_READ_TOOLS];
 
 export const CUSTOMER_TOOLS_BY_NAME = registrarTools(CUSTOMER_AGENT_TOOLS);
 

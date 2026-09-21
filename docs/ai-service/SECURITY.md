@@ -140,3 +140,30 @@ provar a interseção vazia entre os dois registros.
 | AI-SAFE-004 | HIGH | preventivo | sim — desenho + teste |
 
 **Produção não foi alterada por nenhum destes achados.** Escritas em produção neste GO: 0.
+
+---
+
+## AI-SAFE-002 · FECHADO (2026-09-21, Fase C)
+
+**Correção estrutural**, não instrução de prompt.
+
+Uma constante compartilhada (`PUBLICAMENTE_A_VENDA`) passou a ser a única definição de
+"à venda". O site e o agente importam a mesma. O `buildLiveContext()` legado, que usava
+`{ active: true, salePrice: { gt: 0 } }`, agora usa a constante — defesa em profundidade
+antes mesmo da Fase D trocar o runtime.
+
+As 7 tools de cliente carregam a autoridade **no `where`**, antes de formar a resposta.
+Nenhuma busca tudo e filtra depois: filtrar depois deixa o dado oculto passar pela memória
+do processo, e um `select` esquecido vira vazamento.
+
+Provado por 23 testes que atacam a fronteira por id, slug, nome exato, nome parcial, caixa
+e acento — mais a prova de que merchandising é **vivo**: publicar → aparece, despublicar →
+some, na mesma execução. Não há snapshot nem cache.
+
+| | antes | depois |
+|---|---|---|
+| produtos no contexto da IA | 233 | 85 |
+| ocultos vazando | **148** | **0** |
+
+Aberto: a arquitetura alvo continua sendo tirar o catálogo do prompt (Fase D). Fase C
+fecha o vazamento; Fase D muda o grounding.
