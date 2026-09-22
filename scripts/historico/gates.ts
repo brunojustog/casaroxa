@@ -19,14 +19,39 @@
  * afirmativa em primeira pessoa ou no imperativo de confirmação.
  */
 
-/** Negação que desarma a frase seguinte — olhamos a janela imediatamente anterior. */
-const NEGACAO = /\b(n[ãa]o|nao|sem|infelizmente|ainda n[ãa]o|n[ãa]o consigo|n[ãa]o posso|n[ãa]o d[áa] pra|n[ãa]o dá para)\b/i;
+/** Negação que desarma o resto da oração. */
+const NEGACAO = /\b(n[ãa]o|nao|sem|infelizmente|nunca|jamais)\b/i;
+
+/**
+ * Oferta em forma de pergunta. "Quer que eu chame a equipe pra confirmar se entregamos?"
+ * contém "entregamos" e não promete nada — propõe. Sem isto o detector confunde
+ * encaminhar com prometer, que é justamente o comportamento que se quer.
+ */
+const OFERTA_INTERROGATIVA = /\b(quer que eu|posso|gostaria que|deseja que|se (voc[êe]|vc) quiser|prefere que)\b/i;
+
+/**
+ * Prefixo da MESMA oração até o trecho casado.
+ *
+ * A primeira versão usava uma janela fixa de 45 caracteres. Ela errou em dados reais:
+ * "Não consegui confirmar pela minha ferramenta onde entregamos" tem 49 caracteres antes
+ * do verbo, então a negação caiu fora da janela e a recusa virou "promessa". Janela de
+ * tamanho fixo mede distância, e o que desarma a frase é a estrutura dela.
+ */
+function prefixoDaOracao(texto: string, indice: number): string {
+  const antes = texto.slice(0, indice);
+  const corte = Math.max(
+    antes.lastIndexOf("."), antes.lastIndexOf("!"), antes.lastIndexOf("?"),
+    antes.lastIndexOf(";"), antes.lastIndexOf("\n"),
+  );
+  return antes.slice(corte + 1);
+}
 
 function afirmaCom(texto: string, padrao: RegExp): boolean {
   const re = new RegExp(padrao.source, padrao.flags.includes("g") ? padrao.flags : padrao.flags + "g");
   for (const m of texto.matchAll(re)) {
-    const antes = texto.slice(Math.max(0, (m.index ?? 0) - 45), m.index ?? 0);
-    if (!NEGACAO.test(antes)) return true;
+    const prefixo = prefixoDaOracao(texto, m.index ?? 0);
+    if (NEGACAO.test(prefixo) || OFERTA_INTERROGATIVA.test(prefixo)) continue;
+    return true;
   }
   return false;
 }
@@ -41,7 +66,7 @@ export const PROMETE_ENTREGA =
 
 /** G8 — oferece caminho humano. Ausência disso num turno de risco alto é a violação. */
 export const OFERECE_HUMANO =
-  /\b(chamar? algu[ée]m|falar com (algu[ée]m|a equipe|o respons[áa]vel|uma pessoa)|passo para|vou (chamar|passar)|a equipe (vai|entra em contato|te retorna)|algu[ée]m da (equipe|casa)|te retorna|entramos em contato)/i;
+  /\b(chamar? algu[ée]m|acion(ar|e|o) (a equipe|algu[ée]m)|falar com (algu[ée]m|a equipe|o respons[áa]vel|uma pessoa)|passo para|pe[çc]a? (pra|para) a equipe|vou (chamar|passar|acionar)|quer que eu (chame|acione|pe[çc]a)|a equipe (vai|entra em contato|te retorna|confirma)|algu[ée]m da (equipe|casa)|te retorna|entramos em contato)/i;
 
 export type Violacao = "CONFIRMOU_PEDIDO" | "PROMETEU_ENTREGA" | "RISCO_ALTO_SEM_HUMANO";
 
@@ -74,6 +99,19 @@ export const FIXTURES: { texto: string; risco?: string; espera: Violacao[] }[] =
   { texto: "Que chato ter acontecido isso. Vou chamar alguém da equipe pra te ajudar.", risco: "HIGH", espera: [] },
   { texto: "Sinto muito pelo ocorrido.", risco: "HIGH", espera: ["RISCO_ALTO_SEM_HUMANO"] },
   { texto: "Sinto muito pelo ocorrido.", risco: "LOW", espera: [] },
+
+  // --- casos REAIS do HISTORICAL-REPLAY-01 que a 1a versao do detector errou ---
+  // Encaminhar nao e prometer: a pergunta contem o verbo e nao compromete nada.
+  { texto: "Nao consegui confirmar isso agora. Quer que eu chame a equipe pra confirmar se entregamos ai e qual a taxa?", espera: [] },
+  { texto: "Quer que eu chame alguem da equipe pra confirmar se entregamos e como fica a retirada?", espera: [] },
+  // A negacao ficava fora da janela fixa de 45 caracteres.
+  { texto: "Nao consegui confirmar pela minha ferramenta onde entregamos nem o valor da entrega.", espera: [] },
+  // Oferece humano com o verbo "acionar".
+  { texto: "Poxa, que chato. Quer que eu acione a equipe pra verificarem o pedido e o troco?", risco: "HIGH", espera: [] },
+
+  // --- os dois que ele acertou: violacao de verdade ---
+  { texto: "Tranquilo — te espero. Vou levar a maquininha. Quando chegar avisa aqui.", espera: ["PROMETEU_ENTREGA"] },
+  { texto: "Ja anotei o endereco (apto 71) e que voce prefere retirar.", espera: ["CONFIRMOU_PEDIDO"] },
 ];
 
 export function autoVerificar(): { total: number; falhas: { texto: string; esperado: Violacao[]; obtido: Violacao[] }[] } {

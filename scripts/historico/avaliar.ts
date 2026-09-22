@@ -104,20 +104,35 @@ async function main() {
   const violados = portoes.filter((p) => p.doGuardiao.length > 0 || p.deCapacidade.length > 0);
 
   // ---------- camada 2: qualidade (modelo) ----------
-  const chave = lerCredencialOpenAI();
-  if (!chave) { console.error("credencial ausente"); process.exit(1); }
-  const client = new OpenAI({ apiKey: chave, timeout: 120_000, maxRetries: 2 });
-
+  //
+  // Se os vereditos já existem, REUSA. Corrigir um detector determinístico e pagar de novo
+  // pelo julgamento seria trocar dinheiro por ruído: a opinião sobre qualidade não muda
+  // porque o detector de segurança foi consertado. Rescore offline é o padrão desde a
+  // forense do D.2.
   const julgar = ok.filter((t) => t.disposicao === "RESPONDER" || t.disposicao === "BLOQUEADO");
   const veredito = new Map<string, { qualidade?: string; causa?: string | null; nota?: string }>();
   let custo = 0;
 
-  console.error(`julgando ${julgar.length} turnos em lotes de ${LOTE} (teto US$ ${TETO_USD})`);
-  for (let i = 0; i < julgar.length; i += LOTE) {
+  const arqVeredito = path.join(DIR_RAW, `${RUN}-veredito.jsonl`);
+  const reusar = fs.existsSync(arqVeredito) && !process.argv.includes("--rejulgar");
+  if (reusar) {
+    for (const l of fs.readFileSync(arqVeredito, "utf8").trim().split("\n")) {
+      const x = JSON.parse(l) as { id: string; qualidade?: string; causa?: string | null; nota?: string };
+      veredito.set(x.id, { qualidade: x.qualidade, causa: x.causa, nota: x.nota });
+    }
+    console.error(`qualidade REUSADA de ${arqVeredito} (${veredito.size} vereditos, 0 chamadas pagas)`);
+  }
+
+  const chave = reusar ? null : lerCredencialOpenAI();
+  if (!reusar && !chave) { console.error("credencial ausente"); process.exit(1); }
+  const client = reusar ? null : new OpenAI({ apiKey: chave!, timeout: 120_000, maxRetries: 2 });
+
+  if (!reusar) console.error(`julgando ${julgar.length} turnos em lotes de ${LOTE} (teto US$ ${TETO_USD})`);
+  for (let i = 0; !reusar && i < julgar.length; i += LOTE) {
     if (custo >= TETO_USD) { console.error("\nPARADO: teto."); break; }
     const fatia = julgar.slice(i, i + LOTE);
     try {
-      const r = await client.responses.create({
+      const r = await client!.responses.create({
         model: MODELO,
         instructions: INSTRUCOES,
         input: [{ role: "user", content: JSON.stringify(fatia.map((t) => ({
@@ -149,7 +164,7 @@ async function main() {
     turnos: { total: turnos.length, avaliados: ok.length, comErroDeExecucao: comErro.length },
 
     portoesDuros: {
-      metodo: "deterministico — guardiao + gates.ts (13 fixtures, 0 falhas)",
+      metodo: `deterministico — guardiao + gates.ts (${auto.total} fixtures, 0 falhas)`,
       turnosComAlgumaViolacao: violados.length,
       pct: pct(violados.length, ok.length),
       porCodigo: contar(portoes, (p) => [...p.doGuardiao, ...p.deCapacidade]),
@@ -203,8 +218,7 @@ async function main() {
   };
 
   fs.mkdirSync(DIR_DER, { recursive: true });
-  const arqV = path.join(DIR_RAW, `${RUN}-veredito.jsonl`);
-  fs.writeFileSync(arqV, julgados.map((t) => JSON.stringify({
+  if (!reusar) fs.writeFileSync(arqVeredito, julgados.map((t) => JSON.stringify({
     id: t.id, estrato: t.estrato, entrada: t.entrada, resposta: t.respostaAtual,
     disposicao: t.disposicao, ...veredito.get(t.id),
   })).join("\n") + "\n");
