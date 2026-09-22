@@ -48,3 +48,4 @@ tmp/
 # Credenciais inseridas a mao — nunca versionadas (ver docs/ai-service/OPENAI-SECRET.md)
 secrets/
 .tmp-eval/
+scripts/shadow/state/
