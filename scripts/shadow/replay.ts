@@ -214,20 +214,32 @@ async function main() {
       for (const [k, v] of mudou) {
         console.error(`  ${k}: ${JSON.stringify((estado.congelamento as Record<string, unknown>)[k])} -> ${JSON.stringify(v)}`);
       }
-      console.error("  Abra um pilot novo. Nao se mistura amostra de duas configuracoes.");
+      if (mudou.some(([k]) => k === "EXECUTION_WRAPPER_FINGERPRINT")) {
+        console.error("");
+        console.error("  O wrapper mudou. Ele decide o ambiente que o runner recebe:");
+        console.error("  .env, caminho da credencial, PUBLIC_DOMAIN, identidade SSH, entrypoint.");
+        console.error("  Se a mudanca for SO de mensagem/exibicao, registre a prova de que nao");
+        console.error("  altera ambiente nem execucao e reponha o fingerprint anterior.");
+        console.error("  Se tocar em qualquer um daqueles itens, e pilot novo.");
+      }
+      console.error("  Nao se mistura amostra de duas configuracoes.");
       process.exit(1);
     }
-    // Amostra zero: re-congela e recomeça a marca d'água. Nada foi medido ainda.
+    /**
+     * Amostra zero: re-congela a configuração e PRESERVA a marca d'água.
+     *
+     * A versão anterior movia a marca para "agora". Isso descartaria silenciosamente as
+     * mensagens chegadas entre a marca original e o ajuste — mensagens legitimamente
+     * elegíveis, perdidas por causa de uma correção de ferramenta. A marca existe para
+     * excluir o BACKLOG anterior ao início do pilot, não para punir cada conserto.
+     */
     console.log(`[${PILOT_ID}] configuracao ajustada antes da primeira medicao — re-congelando.`);
     for (const [k, v] of mudou) {
       console.log(`  ${k}: ${JSON.stringify((estado.congelamento as Record<string, unknown>)[k])} -> ${JSON.stringify(v)}`);
     }
-    const agora = new Date().toISOString();
     estado.congelamento = congelado;
-    estado.watermark = agora;
-    estado.cursor = agora;
-    estado.criadoEm = agora;
     gravarEstado(estado);
+    console.log(`  marca d'agua preservada: ${estado.watermark}`);
   }
 
   const idadeDias = (Date.now() - new Date(estado.criadoEm).getTime()) / 86_400_000;

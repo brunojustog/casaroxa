@@ -81,6 +81,25 @@ export const ARQUIVOS_DO_HARNESS = [
   "scripts/shadow/replay.ts",
 ];
 
+/**
+ * Arquivos do WRAPPER DE EXECUÇÃO — a cadeia que decide em que ambiente o runner roda.
+ *
+ * Fingerprint próprio, e não "mais uns arquivos no hash do harness", porque eles
+ * respondem por coisas diferentes. O wrapper controla o que o runner RECEBE:
+ *
+ *   carregamento do .env.staging       PUBLIC_DOMAIN
+ *   caminho do arquivo da credencial   identidade/caminho SSH
+ *   como o entrypoint é invocado
+ *
+ * Isso já mordeu uma vez: o caminho SSH no formato do Git Bash funcionava no bash e
+ * falhava pelo launcher. Mesmo código de runner, ambiente diferente, resultado diferente.
+ * Um wrapper fora do congelamento seria uma variável invisível no experimento.
+ */
+export const ARQUIVOS_DO_WRAPPER = [
+  "CONTINUAR-SHADOW.cmd",
+  "scripts/shadow/continuar-shadow.ps1",
+];
+
 /** Normaliza fim de linha: CRLF e LF são o mesmo comportamento (achado do D.2.1). */
 function hashArquivos(arquivos: string[]): string {
   const h = crypto.createHash("sha256");
@@ -99,12 +118,17 @@ export function fingerprintDoHarness(): string {
   return hashArquivos(ARQUIVOS_DO_HARNESS);
 }
 
+export function fingerprintDoWrapper(): string {
+  return hashArquivos(ARQUIVOS_DO_WRAPPER);
+}
+
 export function congelamento() {
   return {
     pilotId: PILOT_ID,
     modelo: MODELO,
     MODEL_RUNTIME_FINGERPRINT: fingerprintDoProduto(),
-    SHADOW_HARNESS_FINGERPRINT: fingerprintDoHarness(),
+    EVAL_HARNESS_FINGERPRINT: fingerprintDoHarness(),
+    EXECUTION_WRAPPER_FINGERPRINT: fingerprintDoWrapper(),
     janelaDeTurnoSegundos: JANELA_DE_TURNO_SEGUNDOS,
     contextoMaximo: CONTEXTO_MAXIMO,
     versaoDaSanitizacao: VERSAO_DA_SANITIZACAO,
