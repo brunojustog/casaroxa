@@ -129,9 +129,11 @@ export async function responderCliente(args: {
       ultima = await args.provedor.responder({
         system: CONTRATO_DO_AGENTE,
         mensagens,
-        resultadosDeTool,
+        // Copias: o provedor nao deve enxergar mutacoes posteriores destas listas.
+        // Passar a referencia viva faria a entrada de uma rodada mudar depois de enviada.
+        resultadosDeTool: [...resultadosDeTool],
         tools,
-        itensAnteriores,
+        itensAnteriores: [...itensAnteriores],
       });
     } catch (e) {
       const classe = e instanceof FalhaDoProvedor ? e.classe : "OUTRA";

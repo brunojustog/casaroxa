@@ -7,6 +7,22 @@ import {
   linkCanonico,
 } from "@/server/services/public-merchandise";
 import { nomeDosDias } from "@/lib/weekday";
+import { urlPublica } from "@/server/services/canonical-url";
+
+/**
+ * D2-03. Enum fechado, no schema entregue a OpenAI E validado aqui no servidor.
+ *
+ * Antes, categoria invalida chegava crua no Prisma, virava erro de banco e o executor
+ * traduzia para TEMPORARILY_UNAVAILABLE — falhava fechado, mas mentia sobre a causa e
+ * queimava o turno. Erro de entrada e INVALID_INPUT.
+ *
+ * O schema estrito do provedor reduz a chance de acontecer; a validacao do servidor
+ * garante. Schema de provedor nao substitui validacao — so a torna mais rara.
+ */
+const CATEGORIAS = [
+  "FRANGO", "COSTELA", "SUINOS", "ACOMPANHAMENTOS",
+  "EXTRAS", "BEBIDAS", "EMPORIO", "CONGELADOS", "CASA_CHURRASCO",
+] as const;
 import type { QualquerAgentTool } from "./registry";
 
 /**
@@ -96,7 +112,10 @@ function paraPublico(p: {
     portionLabel: p.portionLabel,
     category: String(p.category),
     hasPhoto: Boolean(p.imageUrl),
-    canonicalUrl: linkCanonico(kind === "COMBO" ? "combo" : "produto", p),
+    // Mesma regra do link: absoluta ou nada. String vazia sinaliza "sem link"
+    // em vez de um caminho pela metade que o modelo tentaria completar.
+    canonicalUrl:
+      urlPublica(`/cardapio/${kind === "COMBO" ? "combo" : "produto"}/${p.slug ?? p.id}`) ?? "",
   };
 }
 
@@ -137,12 +156,12 @@ const menu: QualquerAgentTool = {
     "Item ausente daqui não está à venda, mesmo que o cliente cite pelo nome.",
   // `.nullish()` e nao `.optional()`: o modo estrito da OpenAI exige que campo
   // opcional aceite null explicitamente.
-  input: z.object({ category: z.string().nullish() }),
+  input: z.object({ category: z.enum(CATEGORIAS).nullish() }),
   output: okDe(z.array(produtoPublico)),
   readOnly: true,
   risco: "LOW",
   autoridade: "public-merchandise · PUBLICAMENTE_A_VENDA",
-  executar: async (entrada: { category?: string | null }) => {
+  executar: async (entrada: { category?: (typeof CATEGORIAS)[number] | null }) => {
     // O cardapio publico sao produtos E combos. Deixar combo de fora faria o agente
     // nao saber falar da oferta principal da casa.
     const [produtos, combos] = await Promise.all([
@@ -402,11 +421,13 @@ const link: QualquerAgentTool = {
     // Uma URL histórica de item despublicado pode até responder por compatibilidade,
     // mas comercialmente oculto continua oculto para o agente.
     if (!p) return { status: "NOT_AVAILABLE", dados: null, evidencia: agora() };
-    return {
-      status: "OK",
-      dados: { url: linkCanonico(p.kind === "COMBO" ? "combo" : "produto", p) },
-      evidencia: agora(),
-    };
+
+    // D2-01: ou sai URL ABSOLUTA canonica, ou nao sai nada. Entregar caminho relativo
+    // fazia o modelo completar o dominio — e no eval ao vivo ele completou com um
+    // dominio inexistente. Tool que entrega meio fato convida a inventar o resto.
+    const url = urlPublica(`/cardapio/${p.kind === "COMBO" ? "combo" : "produto"}/${p.slug ?? p.id}`);
+    if (!url) return { status: "NOT_AVAILABLE", dados: null, evidencia: agora() };
+    return { status: "OK", dados: { url }, evidencia: agora() };
   },
 };
 

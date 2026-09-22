@@ -96,7 +96,7 @@ Staging, runtime `9a71988` em dev server `:3100`, fixtures `kdsb-*` (removidas a
 
 ## 13. Artefato
 
-Build Node 20 clean-room da worktree destacada `F:	mpcx-kds-build` em `9a71988` (árvore limpa, lock = prod), `DOCKER_BUILDKIT=1 docker build --no-cache` (Dockerfile de prod: `node:20` → `npm ci` → prebuild `npm audit` = found 0 vulnerabilities → `next build`), 2026-09-08 17:04Z–17:20Z; `BUILD_EXIT=0`, "Compiled successfully in 54s". Log: `F:	mpcx-kds-artifactsuild-release-20260908-kds01-9a71988.log`. Um único build, um único `docker save` bem-sucedido, Image ID idêntica antes e depois do save. Nenhuma mudança de código foi necessária.
+Build Node 20 clean-room da worktree destacada `F:	mpcx-kds-build` em `9a71988` (árvore limpa, lock = prod), `DOCKER_BUILDKIT=1 docker build --no-cache` (Dockerfile de prod: `node:20` → `npm ci` → prebuild `npm audit` = found 0 vulnerabilities → `next build`), 2026-09-08 17:04Z–17:20Z; `BUILD_EXIT=0`, "Compiled successfully in 54s". Log: `F:	mpcx-kds-artifacts\build-release-20260908-kds01-9a71988.log`. Um único build, um único `docker save` bem-sucedido, Image ID idêntica antes e depois do save. Nenhuma mudança de código foi necessária.
 
 | Campo | Valor |
 |---|---|

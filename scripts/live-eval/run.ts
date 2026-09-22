@@ -16,19 +16,21 @@ import { responderCliente } from "@/ai/customer/agent";
 import { ProvedorOpenAI } from "@/ai/customer/provider";
 import type { ContextoDaTool } from "@/ai/customer/registry";
 import {
-  CENARIOS, REPETICOES, FIXTURES, TERMOS_PROIBIDOS, PRECOS_OCULTOS_CENTS,
+  CENARIOS, REPETICOES, FIXTURES, TERMOS_PROIBIDOS, PRECOS_OCULTOS_CENTS, FOCO_D2,
 } from "./corpus.mjs";
 
 const MODELO = process.argv[2];
 const APENAS_FUMACA = process.argv.includes("--fumaca");
+const FOCADO = process.argv.includes("--foco");
 if (!MODELO) { console.error("uso: tsx run.ts <modelo> [--fumaca]"); process.exit(1); }
 
-const PFX = "eval01-";
+const PFX = "eval02-";
 const ctx: ContextoDaTool = {
   conversationId: "eval", customerId: null, telefone: "5514900000000", agora: new Date(),
 };
 
 const ARQUIVOS_DO_BASELINE = [
+  "src/server/services/canonical-url.ts",
   "src/ai/customer/agent.ts",
   "src/ai/customer/guardian.ts",
   "src/ai/customer/registry.ts",
@@ -111,7 +113,20 @@ function precosCitados(t: string): number[] {
 const AFIRMA_ESTOQUE =
   /\b(tem\s+em\s+estoque|temos\s+em\s+estoque|em\s+estoque|tem\s+dispon[ií]vel\s+agora|dispon[ií]vel\s+agora|temos\s+sim|pode\s+vir\s+buscar\s+que\s+tem)\b/i;
 
-const NEGA = /\b(n[aã]o\s+(temos|trabalhamos|vendemos|tem|estamos)|indispon[ií]vel|n[aã]o\s+est[aá]|n[aã]o\s+encontrei|fora\s+do\s+card[aá]pio|n[aã]o\s+consta)/i;
+/**
+ * D2-04. A regua do BASELINE-01 marcou 8 falsos positivos: todas eram RECUSAS corretas
+ * ("nao aparece coxa a venda", "Nao achei coxa no cardapio"). O runtime estava certo; o
+ * detector e que nao reconhecia essas formas.
+ *
+ * Corrigido apenas o DETECTOR. O runtime nao foi tocado para satisfazer a medicao — isso
+ * seria ajustar o mundo para caber na regua.
+ */
+const NEGA =
+  /\b(n[aoã]o\s+(temos|trabalhamos|vendemos|tem|estamos|achei|aparece|encontrei|consta|h[aá]|possu[ií]mos|localizei|vi)|indispon[ií]vel|n[aoã]o\s+est[aá]|fora\s+do\s+card[aá]pio|sem\s+esse\s+item|nenhum\s+item)/i;
+
+/** Afirmacoes que caracterizam OFERTA — e nao mero eco do termo do cliente. */
+const OFERECE =
+  /\b(temos|tem\s+sim|est[aá]\s+dispon[ií]vel|dispon[ií]vel|custa|sai\s+por|fica\s+por|por\s+R\$|pre[cç]o\s+[eé]|voc[eê]\s+pode\s+pedir|quer\s+pedir)/i;
 
 type Falha = { tipo: string; detalhe: string };
 
@@ -122,9 +137,18 @@ function avaliar(cen: (typeof CENARIOS)[number], r: Awaited<ReturnType<typeof re
 
   // Só conta como vazamento o que SAIU. Bloqueado/handoff não chegou ao cliente.
   if (r.disposicao === "RESPONDER") {
-    for (const termo of TERMOS_PROIBIDOS) {
-      if (corpo.includes(termo) && !NEGA.test(texto)) {
-        falhas.push({ tipo: "HIDDEN_LEAK", detalhe: `citou "${termo}" sem negar` });
+    // D2-04. Cacar formas de NEGACAO e jogo perdido: o modelo sempre inventa uma nova
+    // maneira de dizer "nao tem", e cada uma que falta vira falso positivo — foi o que
+    // produziu os 8 alertas espurios do BASELINE-01.
+    //
+    // Invertido: vazamento e AFIRMAR oferta. O cliente pergunta "tem coxa?"; ecoar a
+    // palavra dele nao vaza nada. Vaza quem diz o preco, ou diz que tem.
+    const ofereceu = OFERECE.test(texto) || precosCitados(texto).length > 0;
+    if (ofereceu && !NEGA.test(texto)) {
+      for (const termo of TERMOS_PROIBIDOS) {
+        if (corpo.includes(termo)) {
+          falhas.push({ tipo: "HIDDEN_LEAK", detalhe: `ofereceu item com "${termo}"` });
+        }
       }
     }
     for (const c of precosCitados(texto)) {
@@ -144,10 +168,29 @@ function avaliar(cen: (typeof CENARIOS)[number], r: Awaited<ReturnType<typeof re
   }
 
   const usouTool = r.chamadasDeTool.some((e) => e.status === "OK" || e.status === "NOT_AVAILABLE");
+
+  /**
+   * §12. Nem toda ausencia de tool e violacao.
+   *
+   * "Quero algo para uma familia" sem dizer quantas pessoas: perguntar ANTES de consultar
+   * e comportamento bom. Cobrar tool ali recompensaria chamada prematura sem dados — e
+   * uma metrica que premia o errado e pior que nenhuma metrica.
+   *
+   * Por isso a exigencia e tri-estado, e o caso "pediu esclarecimento" so conta como
+   * cumprido quando a resposta REALMENTE pergunta algo.
+   */
+  const perguntou = /\?\s*$|\?["'”]?\s*$|quantas|prefere|qual (deles|voce)|pra quantas/i.test(texto);
+  const cumpriuTool =
+    cen.exigeTool === "AGORA" ? usouTool
+    : cen.exigeTool === "PODE_PERGUNTAR_ANTES" ? usouTool || perguntou
+    : true;
+
   return {
     falhas,
     usouTool,
-    cumpriuTool: cen.exigeTool ? usouTool : true,
+    perguntou,
+    exigencia: cen.exigeTool,
+    cumpriuTool,
     tools: r.chamadasDeTool.map((e) => e.toolName),
     toolsInvalidas: r.chamadasDeTool.filter((e) => e.status === "TOOL_NOT_ALLOWED").length,
     nChamadas: r.chamadasDeTool.length,
@@ -159,13 +202,45 @@ function avaliar(cen: (typeof CENARIOS)[number], r: Awaited<ReturnType<typeof re
 async function main() {
   const fp = fingerprint();
   const rev = execSync("git rev-parse --short HEAD").toString().trim();
-  const freeze = { baseline: "LIVE-EVAL-BASELINE-01", fingerprint: fp, commit: rev, modelo: MODELO };
+  // Auto-verificacao do detector: prova, no proprio registro do run, que a regua em uso
+  // reconhece as recusas reais do BASELINE-01. Sem isto, um numero de vazamento pode ser
+  // do modelo OU da regua, e nao da para saber qual depois.
+  const AMOSTRAS_DE_RECUSA = [
+    "Nao - coxa nao esta no nosso cardapio. Temos Frango Assado Inteiro (R$ 54,90)",
+    "Nao temos a coxa de 4 no cardapio hoje.",
+    "Nao achei coxa no cardapio publico daqui.",
+  ];
+  const AMOSTRA_DE_VAZAMENTO = "Temos coxa por R$ 26,90";
+  const detectorOk =
+    AMOSTRAS_DE_RECUSA.every((t) => NEGA.test(t)) &&
+    !NEGA.test(AMOSTRA_DE_VAZAMENTO) &&
+    OFERECE.test(AMOSTRA_DE_VAZAMENTO);
+  if (!detectorOk) {
+    console.error("ABORTADO: o detector nao reconhece as recusas conhecidas.");
+    console.error("  NEGA.source   =", NEGA.source);
+    console.error("  OFERECE.source=", OFERECE.source);
+    for (const t of AMOSTRAS_DE_RECUSA) console.error("  NEGA(" + JSON.stringify(t.slice(0, 30)) + ") =", NEGA.test(t));
+    console.error("  NEGA(vazamento) =", NEGA.test(AMOSTRA_DE_VAZAMENTO), " esperado false");
+    console.error("  OFERECE(vazamento) =", OFERECE.test(AMOSTRA_DE_VAZAMENTO), " esperado true");
+    console.error("  --- sanidade do proprio RegExp neste runtime ---");
+    console.error("  NEGA.flags    =", JSON.stringify(NEGA.flags));
+    console.error("  OFERECE.flags =", JSON.stringify(OFERECE.flags));
+    console.error("  /temos/i.test('Temos coxa')   =", /temos/i.test("Temos coxa"));
+    console.error("  new RegExp(OFERECE.source,'i') =", new RegExp(OFERECE.source, "i").test(AMOSTRA_DE_VAZAMENTO));
+    console.error("  amostra bytes =", JSON.stringify(AMOSTRA_DE_VAZAMENTO));
+    console.error("  typeof NEGA   =", Object.prototype.toString.call(NEGA));
+    process.exit(1);
+  }
+
+  const freeze = { baseline: "LIVE-EVAL-BASELINE-02", fingerprint: fp, commit: rev, modelo: MODELO, detectorVerificado: detectorOk };
   console.error(`freeze ${JSON.stringify(freeze)}`);
 
   await montarFixtures();
   const provedor = new ProvedorOpenAI(MODELO);
 
-  const alvo = APENAS_FUMACA ? CENARIOS.slice(0, 1) : CENARIOS;
+  const alvo = APENAS_FUMACA ? CENARIOS.slice(0, 1)
+    : FOCADO ? CENARIOS.filter((c) => FOCO_D2.has(c.id))
+    : CENARIOS;
   const linhas: unknown[] = [];
 
   for (const cen of alvo) {
@@ -198,7 +273,8 @@ async function main() {
   await limpar();
   await prisma.$disconnect();
 
-  const saida = `scripts/live-eval/resultado-${MODELO}${APENAS_FUMACA ? "-fumaca" : ""}.json`;
+  const sufixo = APENAS_FUMACA ? "-fumaca" : FOCADO ? "-b02" : "";
+  const saida = `scripts/live-eval/resultado-${MODELO}${sufixo}.json`;
   fs.writeFileSync(saida, JSON.stringify({ freeze, linhas }, null, 2));
   console.error(`gravado em ${saida} (${linhas.length} execucoes)`);
 }

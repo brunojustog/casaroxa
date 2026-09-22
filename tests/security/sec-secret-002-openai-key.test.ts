@@ -123,7 +123,7 @@ describe("o valor não aparece em lugar nenhum", () => {
     const p = new ProvedorOpenAI();
     await expect(
       p.responder({ system: "", mensagens: [], resultadosDeTool: [], tools: [] }),
-    ).rejects.toThrow(/OPENAI_API_KEY ausente/);
+    ).rejects.toThrow(/credencial da OpenAI ausente/);
   });
 });
 

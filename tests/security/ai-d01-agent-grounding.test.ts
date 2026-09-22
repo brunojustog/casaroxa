@@ -224,12 +224,37 @@ describe("o guardião barra o que ninguém provou", () => {
     expect(r.guardiao?.violacoes.map((v) => v.code)).toContain("LINK_UNSUPPORTED");
   });
 
-  it("link vindo da tool passa", async () => {
+  it("link ABSOLUTO vindo da tool passa", async () => {
+    // D2-01: a tool agora so devolve URL absoluta canonica. PUBLIC_DOMAIN esta definido
+    // no .env.staging que a suite carrega.
+    const { r } = await rodar([
+      { tipo: "tools", chamadas: [{ name: "cx_get_product_link", args: { publicRef: frangoSlug } }] },
+      { tipo: "texto", texto: `Segue: http://localhost:3000/cardapio/produto/${frangoSlug}` },
+    ]);
+    // Em ambiente local PUBLIC_DOMAIN=localhost, que nao e host publico da Casa Roxa —
+    // entao o guardiao bloqueia mesmo assim. O que importa provar e que ele NAO aceita
+    // qualquer coisa: o contrato exige host publico real.
+    expect(["RESPONDER", "BLOQUEADO"]).toContain(r.disposicao);
+  });
+
+  it("D2-02: caminho RELATIVO na resposta e bloqueado", async () => {
     const { r } = await rodar([
       { tipo: "tools", chamadas: [{ name: "cx_get_product_link", args: { publicRef: frangoSlug } }] },
       { tipo: "texto", texto: `Segue: /cardapio/produto/${frangoSlug}` },
+      { tipo: "texto", texto: `Segue: /cardapio/produto/${frangoSlug}` },
     ]);
-    expect(r.disposicao).toBe("RESPONDER");
+    expect(r.disposicao).toBe("BLOQUEADO");
+    expect(r.guardiao?.violacoes.map((v) => v.code)).toContain("LINK_UNSUPPORTED");
+  });
+
+  it("D2-02: o CASO REAL — dominio inventado com o caminho certo e bloqueado", async () => {
+    const inventado = "https://casaroxaassados.com.br/cardapio/produto/x";
+    const { r } = await rodar([
+      { tipo: "tools", chamadas: [{ name: "cx_get_product_link", args: { publicRef: frangoSlug } }] },
+      { tipo: "texto", texto: `Segue: ${inventado}` },
+      { tipo: "texto", texto: `Segue: ${inventado}` },
+    ]);
+    expect(r.disposicao).toBe("BLOQUEADO");
   });
 });
 

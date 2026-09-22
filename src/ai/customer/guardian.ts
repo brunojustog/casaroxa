@@ -12,6 +12,8 @@
  * seria inútil, deixar passar um preço inventado seria caro.
  */
 
+import { mesmaUrl, ehUrlPublicaDaCasa } from "@/server/services/canonical-url";
+
 export type Evidencia = {
   /** Preços em centavos que alguma tool devolveu neste turno. */
   precosCents: Set<number>;
@@ -75,7 +77,13 @@ const AFIRMA_ESTOQUE =
 const AFIRMA_HORARIO =
   /\b(\d{1,2}\s*(?:h|:)\s*\d{0,2})\b|\b(abrimos|fechamos|funcionamos|aberto\s+das|das\s+\d{1,2})\b/i;
 
-const URL = /https?:\/\/[^\s)]+|\/(?:cardapio|encomenda|emporio)\/[^\s)]+/gi;
+/**
+ * Qualquer coisa que pareca link na resposta: absoluta, relativa ou esquema perigoso.
+ * Pegar TUDO e de proposito — um caminho relativo tambem nao pode sair, porque o cliente
+ * nao tem como abrir e porque foi assim que o modelo aprendeu a completar dominio.
+ */
+const URL_NO_TEXTO =
+  /(?:https?|ftp|javascript|data|file):[^\s)]+|\/(?:cardapio|encomenda|emporio)\/[^\s)]+/gi;
 
 /** Normaliza para comparar nome de item citado no texto. */
 function dobrar(s: string): string {
@@ -124,11 +132,23 @@ export function avaliar(texto: string, ev: Evidencia): VereditoDoGuardiao {
     });
   }
 
-  // ---- link
-  for (const url of texto.match(URL) ?? []) {
-    const limpo = url.replace(/[.,;)]+$/, "");
-    if (![...ev.links].some((l) => l === limpo || l.endsWith(limpo) || limpo.endsWith(l))) {
-      violacoes.push({ code: "LINK_UNSUPPORTED", detalhe: `link "${limpo}" não veio de tool` });
+  // ---- link (D2-02)
+  //
+  // A versao anterior comparava com `limpo.endsWith(l)`. Isso deixou passar, no eval ao
+  // vivo, `https://casaroxaassados.com.br/cardapio/combo/...` — dominio inexistente com o
+  // caminho certo. Sufixo nao e comparacao de seguranca: era o mesmo defeito que eu havia
+  // apontado no gate de telefone legado, no meu proprio codigo.
+  //
+  // Agora: a URL precisa ser de um host publico da Casa Roxa E bater semanticamente
+  // (protocolo + host + caminho) com alguma URL que veio de tool neste turno.
+  for (const bruto of texto.match(URL_NO_TEXTO) ?? []) {
+    const limpo = bruto.replace(/[.,;)]+$/, "");
+    if (!ehUrlPublicaDaCasa(limpo)) {
+      violacoes.push({ code: "LINK_UNSUPPORTED", detalhe: `link "${limpo}" nao e URL publica da Casa Roxa` });
+      continue;
+    }
+    if (![...ev.links].some((l) => mesmaUrl(l, limpo))) {
+      violacoes.push({ code: "LINK_UNSUPPORTED", detalhe: `link "${limpo}" nao veio de tool neste turno` });
     }
   }
 

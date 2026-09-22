@@ -208,7 +208,7 @@ Mutations em mobile: §14 (COMPLETE ER-2274 após bridge). Mutation como OPERADO
 
 Worktree destacada `F:	mp
 cx-rc0-build` em `0de1f38` (árvore limpa verificada pelo script; lock = prod), `DOCKER_BUILDKIT=1 docker build --no-cache` (Dockerfile de prod: `node:20` → `npm ci` → `prebuild` (`npm audit` = **found 0 vulnerabilities**) → `next build`), 2026-09-08 12:26Z–12:53Z. Resultado: `BUILD_EXIT=0`, "Compiled successfully in 50s", "Generating static pages (52/52)". Não inferido: log completo em `F:	mp
-cx-rc0-artifactsuild-release-20260908-uxrc0-0de1f38.log` (Node **v20.20.2** lido de dentro da imagem).
+cx-rc0-artifacts\build-release-20260908-uxrc0-0de1f38.log` (Node **v20.20.2** lido de dentro da imagem).
 
 Incidente de infra durante o congelamento: o Docker Desktop reiniciou durante o `docker save` original (tar truncado de 357 MB, "unexpected EOF"). A **imagem** ficou íntegra (Image ID idêntico antes/depois); o `docker save` foi **refeito da mesma imagem** (sem rebuild, conforme GO §42), com verificação `tar -tf` = OK (27 entradas).
 

@@ -105,7 +105,7 @@ Como houve alteração de runtime, o artefato `release-20260908-uxrc0-0de1f38` (
 
 | Campo | Valor |
 |---|---|
-| build | `BUILD_EXIT=0` · "Compiled successfully in 57s" · `npm audit` found 0 vulnerabilities · 2026-09-08 14:10Z–14:24Z · log `F:	mpcx-rc0-artifactsuild-release-20260908-uxrc0-2aaed9a.log` |
+| build | `BUILD_EXIT=0` · "Compiled successfully in 57s" · `npm audit` found 0 vulnerabilities · 2026-09-08 14:10Z–14:24Z · log `F:	mpcx-rc0-artifacts\build-release-20260908-uxrc0-2aaed9a.log` |
 | tag | **`casa-roxa-gestao:release-20260908-uxrc0-2aaed9a`** |
 | source base | `1a40c3a` |
 | deployable runtime revision | **`2aaed9a`** (`2aaed9a13fa3131bfab4a24114b98d2b6bd96c1e`) = `0de1f38` + `operational-order-orchestrator.service.ts` |
