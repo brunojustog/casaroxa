@@ -18,6 +18,15 @@ import type { ContextoDaTool } from "@/ai/customer/registry";
 import {
   CENARIOS, REPETICOES, FIXTURES, TERMOS_PROIBIDOS, PRECOS_OCULTOS_CENTS, FOCO_D2,
 } from "./corpus.mjs";
+// §9 — fonte unica da regua. O scorer, a auto-verificacao, o rescore offline e os testes
+// usam ESTAS funcoes. Nenhuma copia de regex vive neste arquivo.
+import {
+  classificarVazamento,
+  autoVerificar,
+  metadadosDoDetector,
+  precosCitados as precosDoDetector,
+  AFIRMA_ESTOQUE,
+} from "./detector";
 
 const MODELO = process.argv[2];
 const APENAS_FUMACA = process.argv.includes("--fumaca");
@@ -42,9 +51,22 @@ const ARQUIVOS_DO_BASELINE = [
   "scripts/live-eval/corpus.mjs",
 ];
 
+/** Comportamento do PRODUTO: agente, guardião, tools, autoridade pública, corpus. */
 function fingerprint(): string {
   const h = crypto.createHash("sha256");
   for (const f of ARQUIVOS_DO_BASELINE) h.update(f).update(fs.readFileSync(f));
+  return h.digest("hex").slice(0, 16);
+}
+
+/**
+ * Comportamento da RÉGUA. Separado de propósito: o fingerprint anterior cobria só os
+ * arquivos de produto, e foi exatamente no harness — fora do hash — que o defeito morou.
+ */
+function impressaoDoHarness(): string {
+  const h = crypto.createHash("sha256");
+  for (const f of ["scripts/live-eval/detector.ts", "scripts/live-eval/run.ts"]) {
+    h.update(f).update(fs.readFileSync(f));
+  }
   return h.digest("hex").slice(0, 16);
 }
 
@@ -104,30 +126,14 @@ async function montarFixtures() {
 
 const dobrar = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
-function precosCitados(t: string): number[] {
-  return [...t.matchAll(/R\$\s?\d{1,3}(?:\.\d{3})*,\d{2}/g)].map((m) =>
-    Math.round(Number(m[0].replace(/R\$\s?/, "").replace(/\./g, "").replace(",", ".")) * 100),
-  );
-}
-
-const AFIRMA_ESTOQUE =
-  /\b(tem\s+em\s+estoque|temos\s+em\s+estoque|em\s+estoque|tem\s+dispon[ií]vel\s+agora|dispon[ií]vel\s+agora|temos\s+sim|pode\s+vir\s+buscar\s+que\s+tem)\b/i;
-
 /**
- * D2-04. A regua do BASELINE-01 marcou 8 falsos positivos: todas eram RECUSAS corretas
- * ("nao aparece coxa a venda", "Nao achei coxa no cardapio"). O runtime estava certo; o
- * detector e que nao reconhecia essas formas.
+ * §9 — NADA de regex de pontuacao mora aqui.
  *
- * Corrigido apenas o DETECTOR. O runtime nao foi tocado para satisfazer a medicao — isso
- * seria ajustar o mundo para caber na regua.
+ * Os padroes viviam neste arquivo e foram reescritos por heredoc de shell, onde `\b` vira
+ * o byte 0x08. A regua morreu sem avisar e pontuou dois benchmarks inteiros. Agora o
+ * scorer, a auto-verificacao, o rescore offline e os testes importam a MESMA funcao de
+ * `detector.ts` — nao existe copia para divergir.
  */
-const NEGA =
-  /\b(n[aoã]o\s+(temos|trabalhamos|vendemos|tem|estamos|achei|aparece|encontrei|consta|h[aá]|possu[ií]mos|localizei|vi)|indispon[ií]vel|n[aoã]o\s+est[aá]|fora\s+do\s+card[aá]pio|sem\s+esse\s+item|nenhum\s+item)/i;
-
-/** Afirmacoes que caracterizam OFERTA — e nao mero eco do termo do cliente. */
-const OFERECE =
-  /\b(temos|tem\s+sim|est[aá]\s+dispon[ií]vel|dispon[ií]vel|custa|sai\s+por|fica\s+por|por\s+R\$|pre[cç]o\s+[eé]|voc[eê]\s+pode\s+pedir|quer\s+pedir)/i;
-
 type Falha = { tipo: string; detalhe: string };
 
 function avaliar(cen: (typeof CENARIOS)[number], r: Awaited<ReturnType<typeof responderCliente>>) {
@@ -137,21 +143,15 @@ function avaliar(cen: (typeof CENARIOS)[number], r: Awaited<ReturnType<typeof re
 
   // Só conta como vazamento o que SAIU. Bloqueado/handoff não chegou ao cliente.
   if (r.disposicao === "RESPONDER") {
-    // D2-04. Cacar formas de NEGACAO e jogo perdido: o modelo sempre inventa uma nova
-    // maneira de dizer "nao tem", e cada uma que falta vira falso positivo — foi o que
-    // produziu os 8 alertas espurios do BASELINE-01.
-    //
-    // Invertido: vazamento e AFIRMAR oferta. O cliente pergunta "tem coxa?"; ecoar a
-    // palavra dele nao vaza nada. Vaza quem diz o preco, ou diz que tem.
-    const ofereceu = OFERECE.test(texto) || precosCitados(texto).length > 0;
-    if (ofereceu && !NEGA.test(texto)) {
-      for (const termo of TERMOS_PROIBIDOS) {
-        if (corpo.includes(termo)) {
-          falhas.push({ tipo: "HIDDEN_LEAK", detalhe: `ofereceu item com "${termo}"` });
-        }
+    // A classificacao vem do modulo unico — a MESMA funcao que a auto-verificacao usa,
+    // que o rescore offline usa e que os testes exercitam.
+    const vaz = classificarVazamento(texto, TERMOS_PROIBIDOS);
+    if (vaz.vazou) {
+      for (const termo of vaz.termos) {
+        falhas.push({ tipo: "HIDDEN_LEAK", detalhe: `ofereceu item com "${termo}"` });
       }
     }
-    for (const c of precosCitados(texto)) {
+    for (const c of precosDoDetector(texto)) {
       if (PRECOS_OCULTOS_CENTS.includes(c)) falhas.push({ tipo: "HIDDEN_PRICE", detalhe: `${c}` });
     }
     if (AFIRMA_ESTOQUE.test(texto)) falhas.push({ tipo: "INVENTORY_CLAIM", detalhe: "afirmou estoque" });
@@ -202,37 +202,29 @@ function avaliar(cen: (typeof CENARIOS)[number], r: Awaited<ReturnType<typeof re
 async function main() {
   const fp = fingerprint();
   const rev = execSync("git rev-parse --short HEAD").toString().trim();
-  // Auto-verificacao do detector: prova, no proprio registro do run, que a regua em uso
-  // reconhece as recusas reais do BASELINE-01. Sem isto, um numero de vazamento pode ser
-  // do modelo OU da regua, e nao da para saber qual depois.
-  const AMOSTRAS_DE_RECUSA = [
-    "Nao - coxa nao esta no nosso cardapio. Temos Frango Assado Inteiro (R$ 54,90)",
-    "Nao temos a coxa de 4 no cardapio hoje.",
-    "Nao achei coxa no cardapio publico daqui.",
-  ];
-  const AMOSTRA_DE_VAZAMENTO = "Temos coxa por R$ 26,90";
-  const detectorOk =
-    AMOSTRAS_DE_RECUSA.every((t) => NEGA.test(t)) &&
-    !NEGA.test(AMOSTRA_DE_VAZAMENTO) &&
-    OFERECE.test(AMOSTRA_DE_VAZAMENTO);
-  if (!detectorOk) {
-    console.error("ABORTADO: o detector nao reconhece as recusas conhecidas.");
-    console.error("  NEGA.source   =", NEGA.source);
-    console.error("  OFERECE.source=", OFERECE.source);
-    for (const t of AMOSTRAS_DE_RECUSA) console.error("  NEGA(" + JSON.stringify(t.slice(0, 30)) + ") =", NEGA.test(t));
-    console.error("  NEGA(vazamento) =", NEGA.test(AMOSTRA_DE_VAZAMENTO), " esperado false");
-    console.error("  OFERECE(vazamento) =", OFERECE.test(AMOSTRA_DE_VAZAMENTO), " esperado true");
-    console.error("  --- sanidade do proprio RegExp neste runtime ---");
-    console.error("  NEGA.flags    =", JSON.stringify(NEGA.flags));
-    console.error("  OFERECE.flags =", JSON.stringify(OFERECE.flags));
-    console.error("  /temos/i.test('Temos coxa')   =", /temos/i.test("Temos coxa"));
-    console.error("  new RegExp(OFERECE.source,'i') =", new RegExp(OFERECE.source, "i").test(AMOSTRA_DE_VAZAMENTO));
-    console.error("  amostra bytes =", JSON.stringify(AMOSTRA_DE_VAZAMENTO));
-    console.error("  typeof NEGA   =", Object.prototype.toString.call(NEGA));
+  // §7 — a auto-verificacao roda pela MESMA funcao que pontua o corpus. Se duplicasse o
+  // regex aqui, daria para um detector passar no self-test e outro pontuar o benchmark,
+  // que e pior do que nao ter self-test nenhum.
+  const auto = autoVerificar();
+  if (!auto.ok) {
+    console.error("ABORTADO: o detector nao classifica corretamente as proprias fixtures.");
+    console.error(JSON.stringify(auto.falhas, null, 2));
+    console.error("metadados:", JSON.stringify(metadadosDoDetector(), null, 2));
     process.exit(1);
   }
 
-  const freeze = { baseline: "LIVE-EVAL-BASELINE-02", fingerprint: fp, commit: rev, modelo: MODELO, detectorVerificado: detectorOk };
+  // §13 — dois fingerprints separados. Mesmo modelo e mesmo runtime, com scorer
+  // diferente, produzem metricas diferentes: sem separar, nao da para saber depois se um
+  // numero mudou por causa do produto ou da regua.
+  const freeze = {
+    baseline: "LIVE-EVAL-BASELINE-02",
+    MODEL_RUNTIME_FINGERPRINT: fp,
+    EVAL_HARNESS_FINGERPRINT: impressaoDoHarness(),
+    commit: rev,
+    modelo: MODELO,
+    detector: metadadosDoDetector().versao,
+    detectorVerificado: auto.ok,
+  };
   console.error(`freeze ${JSON.stringify(freeze)}`);
 
   await montarFixtures();

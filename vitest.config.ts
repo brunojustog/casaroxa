@@ -8,7 +8,11 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: false,
-    include: ["src/**/*.test.ts"],
+    // `scripts/**` entra aqui porque o harness de eval tambem precisa de teste. O
+    // detector do live-eval rodou quebrado sobre dois benchmarks inteiros (regex comecando
+    // com o byte 0x08 em vez de \b) e ninguem percebeu — justamente porque so o PRODUTO
+    // tinha teste, e a REGUA nao. Medicao sem verificacao e opiniao com casas decimais.
+    include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
     coverage: {
       provider: "v8",
       reporter: ["text", "html"],
