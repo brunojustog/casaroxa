@@ -116,6 +116,9 @@ export async function responderCliente(args: {
   const envelopes: EnvelopeDeChamada[] = [];
   const resultadosDeTool: { callId: string; output: string }[] = [];
   const repeticoes = new Map<string, number>();
+  // Itens crus das rodadas anteriores deste turno. A Responses API exige que o
+  // `function_call` volte acompanhado do seu `reasoning` — ver EntradaDoModelo.
+  const itensAnteriores: unknown[] = [];
 
   let turnos = 0;
   let ultima: RespostaDoModelo | null = null;
@@ -128,6 +131,7 @@ export async function responderCliente(args: {
         mensagens,
         resultadosDeTool,
         tools,
+        itensAnteriores,
       });
     } catch (e) {
       const classe = e instanceof FalhaDoProvedor ? e.classe : "OUTRA";
@@ -140,6 +144,8 @@ export async function responderCliente(args: {
     }
 
     if (ultima.toolCalls.length === 0) break;
+
+    itensAnteriores.push(...(ultima.itens ?? []));
 
     if (envelopes.length + ultima.toolCalls.length > LIMITES.maxToolsPorTurno) {
       return {

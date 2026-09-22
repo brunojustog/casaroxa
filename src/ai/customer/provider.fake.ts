@@ -47,8 +47,9 @@ export class ProvedorFake implements ProvedorDoAgente {
         })),
         responseId: `resp_${this.i}`,
         model: "fake-model",
-        usage: { inputTokens: 100, outputTokens: 20 },
+        usage: { inputTokens: 100, outputTokens: 20, reasoningTokens: 0 },
         latencyMs: 1,
+        itens: [],
       };
     }
     return this.texto(passo.texto);
@@ -60,8 +61,9 @@ export class ProvedorFake implements ProvedorDoAgente {
       toolCalls: [],
       responseId: `resp_${this.i}`,
       model: "fake-model",
-      usage: { inputTokens: 100, outputTokens: 20 },
+      usage: { inputTokens: 100, outputTokens: 20, reasoningTokens: 0 },
       latencyMs: 1,
+      itens: [],
     };
   }
 

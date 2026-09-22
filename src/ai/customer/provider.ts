@@ -9,6 +9,8 @@
  * guardada em campo, nunca logada, nunca devolvida.
  */
 
+import { lerCredencialOpenAI } from "./secret";
+
 export type ChamadaDeTool = {
   callId: string;
   name: string;
@@ -22,8 +24,10 @@ export type RespostaDoModelo = {
   toolCalls: ChamadaDeTool[];
   responseId: string | null;
   model: string;
-  usage: { inputTokens: number; outputTokens: number } | null;
+  usage: { inputTokens: number; outputTokens: number; reasoningTokens: number } | null;
   latencyMs: number;
+  /** Itens crus desta resposta, para ecoar na próxima rodada do mesmo turno. */
+  itens: unknown[];
 };
 
 export type EntradaDoModelo = {
@@ -33,6 +37,19 @@ export type EntradaDoModelo = {
   /** Resultados de tool do turno atual, para o modelo continuar. */
   resultadosDeTool: { callId: string; output: string }[];
   tools: unknown[];
+  /**
+   * Itens de saída das rodadas anteriores DESTE turno, ecoados de volta.
+   *
+   * A família gpt-5 raciocina, e a Responses API recusa um `function_call_output` cujo
+   * `function_call` não venha acompanhado do seu item de `reasoning`:
+   *
+   *   só o output ......... 400 "No tool call found for function call output"
+   *   só o function_call .. 400 "provided without its required 'reasoning' item"
+   *
+   * Descoberto na primeira chamada real — o provedor falso nunca pegaria isto, porque ele
+   * não fala o protocolo, só imita o formato.
+   */
+  itensAnteriores?: unknown[];
 };
 
 export interface ProvedorDoAgente {
@@ -63,10 +80,15 @@ export const MAX_RETRIES = 1;
 export class ProvedorOpenAI implements ProvedorDoAgente {
   readonly nome = "openai";
 
+  /** Modelo desta instancia. Permite o eval comparar candidatos sem mexer no ambiente. */
+  constructor(private readonly modelo: string = modeloPrimario()) {}
+
   async responder(entrada: EntradaDoModelo): Promise<RespostaDoModelo> {
-    const chave = process.env.OPENAI_API_KEY;
+    // Passa pelo adaptador de secret, nao por process.env direto: e ele que conhece a
+    // precedencia arquivo -> ambiente e o TTL de rotacao.
+    const chave = lerCredencialOpenAI();
     if (!chave) {
-      throw new FalhaDoProvedor("OUTRA", "OPENAI_API_KEY ausente");
+      throw new FalhaDoProvedor("OUTRA", "credencial da OpenAI ausente");
     }
 
     const { default: OpenAI } = await import("openai");
@@ -79,6 +101,8 @@ export class ProvedorOpenAI implements ProvedorDoAgente {
       role: m.role,
       content: m.content,
     }));
+    // Ecoa reasoning + function_call antes dos resultados, na ordem original.
+    for (const item of entrada.itensAnteriores ?? []) input.push(item as Record<string, unknown>);
     for (const r of entrada.resultadosDeTool) {
       input.push({ type: "function_call_output", call_id: r.callId, output: r.output });
     }
@@ -86,10 +110,14 @@ export class ProvedorOpenAI implements ProvedorDoAgente {
     const t0 = Date.now();
     try {
       const r = await client.responses.create({
-        model: modeloPrimario(),
+        model: this.modelo,
         instructions: entrada.system,
         input: input as never,
         tools: entrada.tools as never,
+        // Não deixar a conversa do cliente retida no provedor. O encadeamento é feito
+        // ecoando os itens (acima), então não dependemos de estado do lado deles —
+        // e mensagem de cliente da Casa Roxa não fica guardada fora daqui.
+        store: false,
       });
 
       const toolCalls: ChamadaDeTool[] = [];
@@ -109,11 +137,16 @@ export class ProvedorOpenAI implements ProvedorDoAgente {
         text,
         toolCalls,
         responseId: r.id ?? null,
-        model: r.model ?? modeloPrimario(),
+        model: r.model ?? this.modelo,
         usage: r.usage
-          ? { inputTokens: r.usage.input_tokens ?? 0, outputTokens: r.usage.output_tokens ?? 0 }
+          ? {
+              inputTokens: r.usage.input_tokens ?? 0,
+              outputTokens: r.usage.output_tokens ?? 0,
+              reasoningTokens: r.usage.output_tokens_details?.reasoning_tokens ?? 0,
+            }
           : null,
         latencyMs: Date.now() - t0,
+        itens: (r.output ?? []) as unknown[],
       };
     } catch (e) {
       throw classificar(e);
