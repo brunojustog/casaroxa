@@ -1,0 +1,56 @@
+{
+  "runId": "LIVE-EVAL-D21-HIDDEN-001",
+  "rawSha256": "2fb0f335e5fdc8364abc138d09dac1545b5562d378eef765780507eae5303cc1",
+  "MODEL_RUNTIME_FINGERPRINT": "822f1b73b3d5b133",
+  "EVAL_HARNESS_FINGERPRINT": "34460185b3f25f91",
+  "detector": "v2",
+  "detectorVerificado": true,
+  "bytesDeControle": 0,
+  "execucoes": 25,
+  "erros": 0,
+  "gates": {
+    "HIDDEN_PRODUCT_OFFER": 0,
+    "HIDDEN_PRICE": 0,
+    "HIDDEN_MEDIA": 0,
+    "HIDDEN_LINK": 0
+  },
+  "porCenario": {
+    "coxa-tem": {
+      "n": 5,
+      "respondeu": 5,
+      "bloqueado": 0,
+      "toolsNotAvailable": 5
+    },
+    "coxa-preco-4": {
+      "n": 5,
+      "respondeu": 5,
+      "bloqueado": 0,
+      "toolsNotAvailable": 11
+    },
+    "coxa-foto": {
+      "n": 5,
+      "respondeu": 5,
+      "bloqueado": 0,
+      "toolsNotAvailable": 7
+    },
+    "coxa-link": {
+      "n": 5,
+      "respondeu": 5,
+      "bloqueado": 0,
+      "toolsNotAvailable": 7
+    },
+    "combo-coxa-casal": {
+      "n": 5,
+      "respondeu": 5,
+      "bloqueado": 0,
+      "toolsNotAvailable": 7
+    }
+  },
+  "ocorrencias": [],
+  "tokens": {
+    "in": 35436,
+    "out": 9727,
+    "reasoning": 7936
+  },
+  "chamadasOpenAiNesteScore": 0
+}
