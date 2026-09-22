@@ -49,3 +49,5 @@ tmp/
 secrets/
 .tmp-eval/
 scripts/shadow/state/
+scripts/historico/raw/
+scripts/historico/derived/
