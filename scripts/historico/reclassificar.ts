@@ -88,7 +88,11 @@ async function main() {
         max_output_tokens: 8000,
         store: false,
       });
-      custo += ((r.usage?.input_tokens ?? 0) / 1e6) * 0.25 + ((r.usage?.output_tokens ?? 0) / 1e6) * 2.0;
+      const usoDoLote = { inputTokens: r.usage?.input_tokens ?? 0, outputTokens: r.usage?.output_tokens ?? 0 };
+      custo += (usoDoLote.inputTokens / 1e6) * 0.25 + (usoDoLote.outputTokens / 1e6) * 2.0;
+      // Artefato guarda o uso. O custo da classificação da E-H só existia numa linha de
+      // console que eu transcrevi — não era reconstruível de artefato nenhum.
+      fs.appendFileSync(arq, JSON.stringify({ tipo: "uso", lote: i / LOTE, ...usoDoLote }) + "\n");
 
       const txt = (r.output_text ?? "").trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
       const porId = new Map((JSON.parse(txt) as Record<string, unknown>[]).map((x) => [String(x.id), x]));

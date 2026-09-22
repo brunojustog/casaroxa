@@ -25,13 +25,72 @@ export type WaReferral = {
   ctwaClid: string | null;
 };
 
+/**
+ * Tipo da mensagem recebida. Derivado da CHAVE do envelope do whatsmeow — nada é
+ * baixado, nada é transcrito, nada é olhado.
+ */
+export type TipoDeMensagem =
+  | "TEXT" | "IMAGE" | "AUDIO" | "VIDEO" | "DOCUMENT" | "STICKER" | "LOCATION"
+  | "CONTACT" | "REACTION" | "UNKNOWN";
+
 export type ParsedWa = {
   phone: string | null;
   text: string | null;
   displayName: string | null;
   isGroup: boolean;
   fromMe: boolean;
+  /**
+   * Existe por causa de uma lacuna de medição, não de um requisito de produto.
+   *
+   * `wa-webhook.service.ts` descarta mensagem sem texto ANTES de gravar `WaMessage` e
+   * ANTES de gravar `WaWebhookEvent`. Consequência: foto, áudio e vídeo não deixam
+   * rastro em lugar nenhum, e "quantos clientes dependem de mídia" é INAUDITÁVEL —
+   * qualquer 0% tirado daquele banco é artefato do descarte, não comportamento de
+   * cliente.
+   *
+   * Classificar aqui é de graça e não toca conteúdo nenhum.
+   */
+  tipoDeMensagem: TipoDeMensagem;
+  /** Mídia com legenda ainda tem texto; é o caso que o descarte atual deixa passar. */
+  temLegenda: boolean;
 };
+
+/** Chave do envelope → tipo. Ordem importa só para `ephemeralMessage`, que embrulha. */
+const POR_CHAVE: [string, TipoDeMensagem][] = [
+  ["conversation", "TEXT"],
+  ["extendedTextMessage", "TEXT"],
+  ["imageMessage", "IMAGE"],
+  ["audioMessage", "AUDIO"],
+  ["pttMessage", "AUDIO"],
+  ["videoMessage", "VIDEO"],
+  ["documentMessage", "DOCUMENT"],
+  ["stickerMessage", "STICKER"],
+  ["locationMessage", "LOCATION"],
+  ["liveLocationMessage", "LOCATION"],
+  ["contactMessage", "CONTACT"],
+  ["contactsArrayMessage", "CONTACT"],
+  ["reactionMessage", "REACTION"],
+];
+
+const COM_LEGENDA = ["imageMessage", "videoMessage", "documentMessage"];
+
+export function classificarMensagem(message: unknown): { tipo: TipoDeMensagem; temLegenda: boolean } {
+  if (!message || typeof message !== "object") return { tipo: "UNKNOWN", temLegenda: false };
+  const m = message as AnyObj;
+
+  // `ephemeralMessage`/`viewOnceMessage` embrulham a mensagem real.
+  for (const embrulho of ["ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "documentWithCaptionMessage"]) {
+    const dentro = get(m, [embrulho, "message"]);
+    if (dentro) return classificarMensagem(dentro);
+  }
+
+  for (const [chave, tipo] of POR_CHAVE) {
+    if (m[chave] === undefined || m[chave] === null) continue;
+    const temLegenda = COM_LEGENDA.includes(chave) && Boolean(str(get(m, [chave, "caption"])));
+    return { tipo, temLegenda };
+  }
+  return { tipo: Object.keys(m).length > 0 ? "UNKNOWN" : "UNKNOWN", temLegenda: false };
+}
 
 export function parseWuzapiPayload(body: unknown): ParsedWa {
   const event = (get(body, ["event"]) ?? body) as AnyObj;
@@ -65,7 +124,8 @@ export function parseWuzapiPayload(body: unknown): ParsedWa {
     str(get(body as AnyObj, ["body"]));
 
   const displayName = str(get(info, ["PushName"])) ?? str(get(event, ["pushName"])) ?? null;
-  return { phone, text, displayName, isGroup, fromMe };
+  const { tipo, temLegenda } = classificarMensagem(message);
+  return { phone, text, displayName, isGroup, fromMe, tipoDeMensagem: tipo, temLegenda };
 }
 
 function deepFindAdContext(node: unknown, depth = 0): AnyObj | null {

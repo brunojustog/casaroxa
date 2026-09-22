@@ -70,6 +70,8 @@ export const ARQUIVOS_DO_PRODUTO = [
   "src/ai/customer/openai-adapter.ts",
   "src/ai/customer/response-contract.ts",
   "src/ai/customer/provider.ts",
+  "src/ai/customer/action-claim.ts",
+  "src/ai/customer/fallback.ts",
   "src/server/services/public-merchandise.ts",
   "src/server/services/canonical-url.ts",
 ];

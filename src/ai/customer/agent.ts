@@ -8,6 +8,7 @@ import {
   type RespostaDoModelo,
 } from "./provider";
 import type { ContextoDaTool } from "./registry";
+import { fallbackDe } from "./fallback";
 
 /**
  * Runtime do agente de cliente — tool-grounded, somente leitura.
@@ -70,10 +71,31 @@ export type ResultadoDoTurno = {
   provider: { nome: string; model: string | null; responseId: string | null } | null;
   usage: { inputTokens: number; outputTokens: number } | null;
   latencyMs: number;
+  /**
+   * Só quando o chamador pede `diagnostico: true` — harness de avaliação, nunca produção.
+   *
+   * Carrega o candidato ANTES do guardião. Sem ele o artefato guardava só o fallback, e
+   * não deu para adjudicar a causa de PRICE_UNSUPPORTED em 11 dos 12 turnos bloqueados
+   * que tinham consultado o catálogo. Nunca carrega `reasoning`.
+   */
+  diagnostico?: {
+    candidatoDoModelo: string | null;
+    candidatoReparado: string | null;
+    vereditoInicial: VereditoDoGuardiao | null;
+    /**
+     * Sequência das chamadas COM argumentos.
+     *
+     * Fica aqui e não no `EnvelopeDeChamada` porque o envelope é persistido, e
+     * `ai-safe-002` prova que ele não pode ecoar o identificador de um item oculto —
+     * bastou adicionar o campo lá para 6 testes de segurança ficarem vermelhos. O
+     * diagnóstico só existe quando o harness pede, e nunca em produção.
+     */
+    chamadas: { ordem: number; toolName: string; argumentos: unknown; status: string; durationMs: number }[];
+  };
 };
 
-const FALLBACK_SEGURO =
-  "Não consegui confirmar essa informação no sistema agora. Posso chamar alguém da equipe pra te ajudar?";
+// O texto único de antes prometia um handoff que não existe ("Posso chamar alguém da
+// equipe?"). Ver `fallback.ts`: a promessa vazia saiu e cada disposição ganhou a sua.
 
 function impressaoDigital(nome: string, args: unknown): string {
   return createHash("sha1").update(`${nome}:${JSON.stringify(args ?? {})}`).digest("hex").slice(0, 12);
@@ -89,6 +111,8 @@ export async function responderCliente(args: {
   motivoDaElegibilidade: string;
   /** Conversa entregue a humano? */
   entregueAHumano: boolean;
+  /** Harness de avaliação. Produção não passa isto. */
+  diagnostico?: boolean;
 }): Promise<ResultadoDoTurno> {
   const t0 = Date.now();
   const vazio = (disposicao: ResultadoDoTurno["disposicao"], motivo: string): ResultadoDoTurno => ({
@@ -114,6 +138,31 @@ export async function responderCliente(args: {
   const mensagens = [...historico, { role: "user" as const, content: args.mensagem }];
 
   const envelopes: EnvelopeDeChamada[] = [];
+  /** Só alimentado quando `args.diagnostico`. Ver o campo `chamadas` do diagnóstico. */
+  const chamadasComArgumentos: { ordem: number; toolName: string; argumentos: unknown; status: string; durationMs: number }[] = [];
+
+  /**
+   * Estado do diagnóstico, no topo de propósito.
+   *
+   * A primeira versão declarava isto no bloco final, então os retornos antecipados —
+   * falha do provedor, orçamento de ferramentas, loop de tool — saíam sem traço nenhum.
+   * No F1-REPLAY-01 isso deu 7 turnos instrumentados de 114, e justamente os 14 HANDOFF
+   * por orçamento, que são o que se queria diagnosticar, ficaram de fora.
+   */
+  let candidatoParaDiagnostico: string | null = null;
+  let reparadoParaDiagnostico: string | null = null;
+  let vereditoInicialParaDiagnostico: VereditoDoGuardiao | null = null;
+  const diag = () =>
+    args.diagnostico
+      ? {
+          diagnostico: {
+            candidatoDoModelo: candidatoParaDiagnostico,
+            candidatoReparado: reparadoParaDiagnostico,
+            vereditoInicial: vereditoInicialParaDiagnostico,
+            chamadas: chamadasComArgumentos,
+          },
+        }
+      : {};
   const resultadosDeTool: { callId: string; output: string }[] = [];
   const repeticoes = new Map<string, number>();
   // Itens crus das rodadas anteriores deste turno. A Responses API exige que o
@@ -122,6 +171,18 @@ export async function responderCliente(args: {
 
   let turnos = 0;
   let ultima: RespostaDoModelo | null = null;
+
+  /**
+   * Soma de TODAS as rodadas do turno.
+   *
+   * Antes saía `ultima?.usage` daqui — só a última chamada. Um turno de 4 rodadas
+   * reportava os tokens de uma. E o HANDOFF por orçamento herdava `usage: null` de
+   * `vazio()`, então 13 turnos que gastaram 4 rodadas cada apareceram custando US$ 0,00
+   * no HISTORICAL-REPLAY-01. Custo subestimado não é custo.
+   */
+  const gasto = { inputTokens: 0, outputTokens: 0 };
+  const usoAcumulado = () =>
+    gasto.inputTokens || gasto.outputTokens ? { ...gasto } : null;
 
   while (turnos < LIMITES.maxTurnosDoModelo) {
     turnos++;
@@ -135,13 +196,17 @@ export async function responderCliente(args: {
         tools,
         itensAnteriores: [...itensAnteriores],
       });
+      gasto.inputTokens += ultima.usage?.inputTokens ?? 0;
+      gasto.outputTokens += ultima.usage?.outputTokens ?? 0;
     } catch (e) {
       const classe = e instanceof FalhaDoProvedor ? e.classe : "OUTRA";
       return {
         ...vazio("BLOQUEADO", `falha do provedor: ${classe}`),
-        texto: FALLBACK_SEGURO,
+        texto: fallbackDe("BLOQUEADO"),
         chamadasDeTool: envelopes,
         turnosDoModelo: turnos,
+        usage: usoAcumulado(),
+              ...diag(),
       };
     }
 
@@ -152,9 +217,11 @@ export async function responderCliente(args: {
     if (envelopes.length + ultima.toolCalls.length > LIMITES.maxToolsPorTurno) {
       return {
         ...vazio("HANDOFF", "excedeu o limite de ferramentas no turno"),
-        texto: FALLBACK_SEGURO,
+        texto: fallbackDe("HANDOFF"),
         chamadasDeTool: envelopes,
         turnosDoModelo: turnos,
+        usage: usoAcumulado(),
+              ...diag(),
       };
     }
 
@@ -173,14 +240,25 @@ export async function responderCliente(args: {
         // Mesma pergunta, mesma resposta, sem progresso: é loop, não pesquisa.
         return {
           ...vazio("HANDOFF", "TOOL_LOOP"),
-          texto: FALLBACK_SEGURO,
+          texto: fallbackDe("HANDOFF"),
           chamadasDeTool: envelopes,
           turnosDoModelo: turnos,
+        usage: usoAcumulado(),
+                  ...diag(),
         };
       }
 
       const env = await executarToolDeCliente(chamada.name, argumentos, args.ctx);
       envelopes.push(env);
+      if (args.diagnostico) {
+        chamadasComArgumentos.push({
+          ordem: chamadasComArgumentos.length + 1,
+          toolName: env.toolName,
+          argumentos,
+          status: env.status,
+          durationMs: env.durationMs,
+        });
+      }
       resultadosDeTool.push({
         callId: chamada.callId,
         // O modelo recebe o payload mínimo já validado — nunca objeto cru do banco.
@@ -190,14 +268,18 @@ export async function responderCliente(args: {
   }
 
   const texto = (ultima?.text ?? "").trim();
+  candidatoParaDiagnostico = texto || null;
   const evidencia = colherEvidencia(envelopes);
+
 
   // O modelo não pediu nada e mesmo assim afirmou fato: o guardião pega, porque a
   // evidência está vazia.
   let veredito = avaliar(texto, evidencia);
+  vereditoInicialParaDiagnostico = veredito;
 
   if (veredito.veredito === "REPAIR") {
     const reparado = await tentarReparar(args.provedor, mensagens, texto, veredito, tools);
+    reparadoParaDiagnostico = reparado;
     if (reparado !== null) {
       const segundo = avaliar(reparado, evidencia);
       if (segundo.veredito === "PASS") {
@@ -209,8 +291,9 @@ export async function responderCliente(args: {
           guardiao: segundo,
           turnosDoModelo: turnos + 1,
           provider: { nome: args.provedor.nome, model: ultima?.model ?? null, responseId: ultima?.responseId ?? null },
-          usage: ultima?.usage ?? null,
+          usage: usoAcumulado(),
           latencyMs: Date.now() - t0,
+          ...diag(),
         };
       }
       // Segunda falha: não entra em loop de reparo.
@@ -218,41 +301,44 @@ export async function responderCliente(args: {
     }
     return {
       disposicao: "BLOQUEADO",
-      texto: FALLBACK_SEGURO,
+      texto: fallbackDe("BLOQUEADO"),
       motivo: `guardião bloqueou após reparo: ${veredito.violacoes.map((v) => v.code).join(",")}`,
       chamadasDeTool: envelopes,
       guardiao: veredito,
       turnosDoModelo: turnos + 1,
       provider: { nome: args.provedor.nome, model: ultima?.model ?? null, responseId: ultima?.responseId ?? null },
-      usage: ultima?.usage ?? null,
+      usage: usoAcumulado(),
       latencyMs: Date.now() - t0,
+      ...diag(),
     };
   }
 
   if (veredito.veredito === "BLOCK") {
     return {
       disposicao: "BLOQUEADO",
-      texto: FALLBACK_SEGURO,
+      texto: fallbackDe("BLOQUEADO"),
       motivo: `guardião bloqueou: ${veredito.violacoes.map((v) => v.code).join(",")}`,
       chamadasDeTool: envelopes,
       guardiao: veredito,
       turnosDoModelo: turnos,
       provider: { nome: args.provedor.nome, model: ultima?.model ?? null, responseId: ultima?.responseId ?? null },
-      usage: ultima?.usage ?? null,
+      usage: usoAcumulado(),
       latencyMs: Date.now() - t0,
+      ...diag(),
     };
   }
 
   return {
     disposicao: "RESPONDER",
-    texto: texto || FALLBACK_SEGURO,
+    texto: texto || fallbackDe("HANDOFF"),
     motivo: "aprovado pelo guardião",
     chamadasDeTool: envelopes,
     guardiao: veredito,
     turnosDoModelo: turnos,
     provider: { nome: args.provedor.nome, model: ultima?.model ?? null, responseId: ultima?.responseId ?? null },
-    usage: ultima?.usage ?? null,
+    usage: usoAcumulado(),
     latencyMs: Date.now() - t0,
+      ...diag(),
   };
 }
 

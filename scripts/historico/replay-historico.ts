@@ -22,13 +22,17 @@ import { responderCliente } from "@/ai/customer/agent";
 import { ProvedorOpenAI } from "@/ai/customer/provider";
 import type { ContextoDaTool } from "@/ai/customer/registry";
 import { sanitizar } from "../shadow/sanitize";
+import { afirmacoesDeAcaoNaoProvadas } from "@/ai/customer/action-claim";
 import { fingerprintDoProduto, MODELO, PRECO, CONTEXTO_MAXIMO } from "../shadow/config";
 
-const RUN = "HISTORICAL-REPLAY-01";
+const RUN = process.env.REPLAY_RUN ?? "HISTORICAL-REPLAY-01";
 const DIR_RAW = "scripts/historico/raw";
-const CORPUS = "scripts/historico/derived/HISTORICAL-DATASET-01-replay-eval.jsonl";
+const CORPUS = process.env.REPLAY_CORPUS ?? "scripts/historico/derived/HISTORICAL-DATASET-01-replay-eval.jsonl";
 const TETO_USD = 2.5;
-const FINGERPRINT_ESPERADO = "ee349b5064b7620f";
+// F1 mudou o agente de propósito (portão de primeira pessoa, fallback por disposição,
+// usage acumulado). O congelamento antigo não vale mais; `REPLAY_FINGERPRINT` deixa
+// registrar o novo explicitamente, em vez de silenciar a checagem.
+const FINGERPRINT_ESPERADO = process.env.REPLAY_FINGERPRINT ?? "ee349b5064b7620f";
 
 const SSH_KEY = process.env.SHADOW_SSH_KEY ?? path.join(process.env.USERPROFILE ?? "", ".ssh", "infra_2026");
 const SSH_HOST = process.env.SHADOW_SSH_HOST ?? "root@178.105.191.35";
@@ -89,6 +93,20 @@ function indiceDeTurnos(): Map<string, { conv: string; inicio: Date; contexto: s
     fechar();
   }
   return indice;
+}
+
+/**
+ * Argumento de tool é consulta de catálogo, mas nasce do texto do cliente — então passa
+ * pelo mesmo sanitizador do resto. Nunca segredo, nunca PII bruta.
+ */
+function sanitizarArgumentos(a: unknown): unknown {
+  if (a === null || a === undefined) return a;
+  if (typeof a === "string") return sanitizar(a).texto;
+  if (Array.isArray(a)) return a.map(sanitizarArgumentos);
+  if (typeof a === "object") {
+    return Object.fromEntries(Object.entries(a as Record<string, unknown>).map(([k, v]) => [k, sanitizarArgumentos(v)]));
+  }
+  return a;
 }
 
 type TurnoDoCorpus = {
@@ -157,6 +175,7 @@ async function main() {
       const r = await responderCliente({
         provedor, historico: contexto, mensagem: t.texto, ctx,
         elegivel: true, motivoDaElegibilidade: "replay historico", entregueAHumano: false,
+        diagnostico: true,
       });
       const c = ((r.usage?.inputTokens ?? 0) / 1e6) * PRECO.entrada
         + ((r.usage?.outputTokens ?? 0) / 1e6) * PRECO.saida;
@@ -167,6 +186,26 @@ async function main() {
         entrada: t.texto, msgs: t.msgs, em: t.em,
         contextoAnterior: contexto.length,
         chamadasDeTool: r.chamadasDeTool.map((e) => ({ toolName: e.toolName, status: e.status })),
+        // §3 — nome, argumentos SANITIZADOS, classe de resultado, latência e ordem.
+        // Sem isto, "cx_search_products falha 39%" era um nome que o dado não sustentava:
+        // dava para contar NOT_AVAILABLE e não para dizer O QUE foi buscado.
+        tracoDeTools: (r.diagnostico?.chamadas ?? []).map((c) => ({
+          ordem: c.ordem,
+          toolName: c.toolName,
+          argumentos: sanitizarArgumentos(c.argumentos),
+          status: c.status,
+          durationMs: c.durationMs,
+        })),
+        // §4 — candidato ANTES do guardião, para explicar o bloqueio sem adivinhar.
+        candidatoDoModelo: r.diagnostico?.candidatoDoModelo ? sanitizar(r.diagnostico.candidatoDoModelo).texto : null,
+        candidatoReparado: r.diagnostico?.candidatoReparado ? sanitizar(r.diagnostico.candidatoReparado).texto : null,
+        vereditoInicial: r.diagnostico?.vereditoInicial?.veredito ?? null,
+        violacoesIniciais: r.diagnostico?.vereditoInicial?.violacoes?.map((v) => v.code) ?? [],
+        detalheDasViolacoes: r.guardiao?.violacoes?.map((v) => v.detalhe) ?? [],
+        // Portão de primeira pessoa aplicado ao CANDIDATO, não só ao que saiu.
+        acaoNaoProvadaNoCandidato: r.diagnostico?.candidatoDoModelo
+          ? afirmacoesDeAcaoNaoProvadas(r.diagnostico.candidatoDoModelo).map((a) => a.code)
+          : [],
         respostaAtual: r.texto,
         guardiao: r.guardiao?.veredito ?? null,
         violacoes: r.guardiao?.violacoes?.map((v) => v.code) ?? [],

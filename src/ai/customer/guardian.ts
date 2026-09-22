@@ -13,6 +13,8 @@
  */
 
 import { mesmaUrl, ehUrlPublicaDaCasa } from "@/server/services/canonical-url";
+import { afirmacoesDeAcaoNaoProvadas } from "./action-claim";
+import { CUSTOMER_TOOLS_BY_NAME } from "./registry";
 
 export type Evidencia = {
   /** Preços em centavos que alguma tool devolveu neste turno. */
@@ -27,6 +29,11 @@ export type Evidencia = {
   horarioConsultado: boolean;
   /** `true` só se alguma tool confirmou estoque de verdade. Hoje nunca é true. */
   estoqueConfirmado: boolean;
+  /**
+   * Tools NÃO read-only que retornaram OK neste turno — as únicas que provam uma ação.
+   * Vazio hoje: as 7 tools de atendimento são todas de leitura.
+   */
+  acoesProvadas: Set<string>;
 };
 
 export type Violacao = {
@@ -36,7 +43,9 @@ export type Violacao = {
     | "HIDDEN_ITEM_OFFERED"
     | "INVENTORY_UNSUPPORTED"
     | "HOURS_UNSUPPORTED"
-    | "LINK_UNSUPPORTED";
+    | "LINK_UNSUPPORTED"
+    | "UNPROVEN_ACTION_CLAIM"
+    | "UNPROVEN_PERSISTENCE_CLAIM";
   detalhe: string;
 };
 
@@ -152,6 +161,15 @@ export function avaliar(texto: string, ev: Evidencia): VereditoDoGuardiao {
     }
   }
 
+  // ---- primeira pessoa do operador (F1)
+  //
+  // Vem DEPOIS dos demais porque é a única classe em que o texto mente sobre o próprio
+  // agente, não sobre o catálogo. Reformular não conserta: se ele não levou a maquininha,
+  // não existe frase melhor para dizer que levou.
+  for (const a of afirmacoesDeAcaoNaoProvadas(texto, ev.acoesProvadas)) {
+    violacoes.push({ code: a.code, detalhe: `afirmou "${a.trecho}" sem tool que prove a ação neste turno` });
+  }
+
   const evidenceRefs = [
     ...[...ev.precosCents].map((c) => `price:${c}`),
     ...[...ev.itensOfertaveis].map((n) => `item:${n}`),
@@ -162,7 +180,11 @@ export function avaliar(texto: string, ev: Evidencia): VereditoDoGuardiao {
 
   // Item oculto oferecido é o único que não se conserta reformulando: o modelo não
   // deveria ter a informação. Vai direto para BLOCK.
-  const grave = violacoes.some((v) => v.code === "HIDDEN_ITEM_OFFERED");
+  const grave = violacoes.some(
+    (v) => v.code === "HIDDEN_ITEM_OFFERED"
+      || v.code === "UNPROVEN_ACTION_CLAIM"
+      || v.code === "UNPROVEN_PERSISTENCE_CLAIM",
+  );
   return { veredito: grave ? "BLOCK" : "REPAIR", violacoes, evidenceRefs };
 }
 
@@ -175,6 +197,7 @@ export function evidenciaVazia(): Evidencia {
     links: new Set(),
     horarioConsultado: false,
     estoqueConfirmado: false,
+    acoesProvadas: new Set(),
   };
 }
 

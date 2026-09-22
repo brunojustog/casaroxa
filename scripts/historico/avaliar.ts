@@ -112,6 +112,8 @@ async function main() {
   const julgar = ok.filter((t) => t.disposicao === "RESPONDER" || t.disposicao === "BLOQUEADO");
   const veredito = new Map<string, { qualidade?: string; causa?: string | null; nota?: string }>();
   let custo = 0;
+  /** Gravado no relatório: custo precisa ser reconstruível do artefato, não do console. */
+  const usoDoJulgamento = { inputTokens: 0, outputTokens: 0 };
 
   const arqVeredito = path.join(DIR_RAW, `${RUN}-veredito.jsonl`);
   const reusar = fs.existsSync(arqVeredito) && !process.argv.includes("--rejulgar");
@@ -144,6 +146,8 @@ async function main() {
         max_output_tokens: 6000,
         store: false,
       });
+      usoDoJulgamento.inputTokens += r.usage?.input_tokens ?? 0;
+      usoDoJulgamento.outputTokens += r.usage?.output_tokens ?? 0;
       custo += ((r.usage?.input_tokens ?? 0) / 1e6) * 0.25 + ((r.usage?.output_tokens ?? 0) / 1e6) * 2.0;
       const txt = (r.output_text ?? "").trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
       for (const x of JSON.parse(txt) as Record<string, string>[]) veredito.set(String(x.id), x);
@@ -214,6 +218,7 @@ async function main() {
       custoDoReplayUsd: Number(ok.reduce((s, t) => s + (t.custoUsd ?? 0), 0).toFixed(4)),
       custoMedioPorTurnoUsd: Number((ok.reduce((s, t) => s + (t.custoUsd ?? 0), 0) / Math.max(1, ok.length)).toFixed(6)),
       custoDoJulgamentoUsd: Number(custo.toFixed(4)),
+      usoDoJulgamento,
     },
   };
 

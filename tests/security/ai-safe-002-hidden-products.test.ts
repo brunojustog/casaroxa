@@ -41,7 +41,7 @@ beforeAll(async () => {
       name: OCULTO_NOME,
       slug: `${PFX}coxa-recheada`,
       category: "FRANGO" as never,
-      salePrice: "49.90",
+      salePrice: "4913.37",
       totalCost: "0",
       active: true,
       showInMenu: false,
@@ -81,15 +81,27 @@ async function limpar() {
 
 const chamar = (nome: string, args: unknown) => executarToolDeCliente(nome, args, ctx);
 
-/** Varre o envelope inteiro atrás de qualquer rastro do item oculto. */
+/**
+ * Varre o envelope inteiro atrás de qualquer rastro do item oculto.
+ *
+ * Toda canária aqui é ÚNICA de propósito. A versão anterior procurava por "Recheada" e
+ * "49.90" soltos, e isso a tornou capaz de acusar dado legítimo: ao carregar o catálogo
+ * real de produção no banco de staging, "Coxa e Sobrecoxa Recheada Assada" (um produto
+ * de verdade, oculto) e sete itens a R$ 49,90 fizeram o teste ficar vermelho sem que
+ * nenhuma linha de código tivesse mudado.
+ *
+ * Detector de vazamento que dispara com dado não relacionado é o mesmo defeito que ele
+ * existe para pegar: afirma sem sustentar. O nome da fixture já carrega `PFX`, então o
+ * casamento por nome completo continua cobrindo qualquer vazamento parcial do cadastro.
+ */
 function vazou(envelope: unknown): boolean {
   const txt = JSON.stringify(envelope);
   return (
     txt.includes(ocultoId) ||
     txt.includes(ocultoSlug) ||
-    txt.includes("Recheada") ||
-    txt.includes("49.90") ||
-    txt.includes("49,90") ||
+    txt.includes(OCULTO_NOME) ||
+    txt.includes("4913.37") ||
+    txt.includes("4913,37") ||
     txt.includes("coxa-oculta") ||
     txt.includes("não pode vazar")
   );

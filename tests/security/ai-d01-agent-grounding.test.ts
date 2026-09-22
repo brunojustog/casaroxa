@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { responderCliente, LIMITES } from "@/ai/customer/agent";
 import { ProvedorFake, type Passo } from "@/ai/customer/provider.fake";
 import type { ContextoDaTool } from "@/ai/customer/registry";
+import { fallbackDe } from "@/ai/customer/fallback";
 
 /**
  * Fase D · o agente não afirma o que nenhuma ferramenta provou.
@@ -352,7 +353,7 @@ describe("limites e falhas", () => {
   it("timeout do provedor não vira resposta inventada", async () => {
     const { r } = await rodar([{ tipo: "falha", classe: "TIMEOUT" }]);
     expect(r.disposicao).toBe("BLOQUEADO");
-    expect(r.texto).toMatch(/não consegui confirmar/i);
+    expect(r.texto).toBe(fallbackDe("BLOQUEADO"));
     expect(r.texto).not.toMatch(/R\$/);
   });
 
