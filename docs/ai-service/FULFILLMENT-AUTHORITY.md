@@ -92,42 +92,110 @@ Precisa do Bruno: **confirmar a regra e onde ela deve morar.**
 
 ---
 
-## Contrato proposto para `cx_get_fulfillment_policy`
+## Decisão do Bruno (F1.1): F2 NÃO fica bloqueada
 
-Ainda **não implementado**, de propósito. Contrato para revisão:
+Revi minha recomendação anterior. Eu disse que a F2 deveria esperar as regras de área e
+prazo; o Bruno decidiu o contrário, e a decisão é melhor que a minha.
+
+**O contrato representa o desconhecimento explicitamente em vez de esperar por ele.**
+
+Motivo: esperar não torna a resposta mais honesta — só adia uma resposta que já pode ser
+honesta hoje. "Não sei se entregamos no seu bairro, a taxa é R$ 8,00 e quem confirma é a
+equipe" é verdadeiro, útil e não inventa nada. Segurar a F2 inteira por causa disso
+troca informação correta por silêncio.
+
+O que muda em relação ao que eu tinha escrito: `UNKNOWN` deixa de ser sinal de "falta
+requisito" e passa a ser **um valor de primeira classe do contrato**.
+
+```
+areaAtendida           UNKNOWN
+prazoEstimado          UNKNOWN
+diasEntregaEspecificos UNKNOWN
+regraLencois           UNKNOWN
+```
+
+---
+
+## O que a F2 PODE afirmar (§12)
+
+Tudo isto tem autoridade determinística hoje:
+
+```
+deliveryEnabled          Settings.deliveryEnabled
+pickupEnabled            Settings.pickupEnabled
+taxa fixa de entrega     Product "Taxa de Entrega (moto — Jaú)" — R$ 8,00
+texto da política        Settings.deliveryFeeNote
+pedido mínimo            Settings.minimumOrderValue (hoje nulo)
+horário da cozinha       Settings.kitchenHours (JSON por dia)
+pontos de retirada       PickupPoint ativos
+```
+
+**A autoridade da taxa é o banco, não a memória.** O registro antigo de "R$ 7, nota, não
+cobra" está errado: produção diz **R$ 8,00** e a taxa **é cobrada** — entra como item do
+pedido via `appendDeliveryFeeItem`.
+
+---
+
+## O que a F2 NÃO PODE afirmar (§13)
+
+Sem autoridade adicional, estas frases precisam ser bloqueadas ou responder `UNKNOWN`:
+
+```
+"entregamos neste bairro"
+"seu endereço está coberto"
+"chega em 40 minutos"
+"entregamos hoje às X"
+"Lençóis funciona neste dia"
+```
+
+Não é lista de estilo — é a lista do que o sistema não sabe. A última linha do replay que
+motivou tudo isto foi exatamente uma dessas: *"Chega em 40 minutos aí."*
+
+---
+
+## Contrato de `cx_get_fulfillment_policy`
+
+**Ainda não implementado** (§12 do GO anterior: descobrir e especificar, não construir).
 
 ```
 entrada   { cidade?: string, bairro?: string }   // ambos opcionais
 
 saída
-  entregaHabilitada   boolean                  Settings.deliveryEnabled
-  retiradaHabilitada  boolean                  Settings.pickupEnabled
-  taxaEntregaCents    number | null            Product "Taxa de Entrega"
-  taxaEntregaNome     string | null            idem — o nome já diz "moto — Jaú"
-  politicaTexto       string | null            Settings.deliveryFeeNote
-  pedidoMinimoCents   number | null            Settings.minimumOrderValue
-  pontosDeRetirada    { nome, cidade }[]       PickupPoint active
-  areaAtendida        "UNKNOWN"                ← enquanto não houver autoridade
-  prazoEstimado       "UNKNOWN"                ← idem
-  evidencia           timestamp
+  entregaHabilitada      boolean                 Settings.deliveryEnabled
+  retiradaHabilitada     boolean                 Settings.pickupEnabled
+  taxaEntregaCents       number | null           Product "Taxa de Entrega"
+  taxaEntregaNome        string | null           o nome já diz "moto — Jaú"
+  politicaTexto          string | null           Settings.deliveryFeeNote
+  pedidoMinimoCents      number | null           Settings.minimumOrderValue
+  pontosDeRetirada       { nome, cidade }[]      PickupPoint active
+  areaAtendida           "UNKNOWN"               ← valor de primeira classe
+  prazoEstimado          "UNKNOWN"               ← idem
+  diasEntregaEspecificos "UNKNOWN"               ← idem
+  regraLencois           "UNKNOWN"               ← idem
+  evidencia              timestamp
 ```
 
-Duas decisões de desenho que são o ponto todo:
+Duas decisões de desenho, e elas são o ponto:
 
-1. **`areaAtendida` e `prazoEstimado` nascem `"UNKNOWN"` explicitamente.** Campo ausente
-   convida o modelo a preencher; campo `"UNKNOWN"` é um fato que o guardião pode exigir
-   que seja respeitado. A tool afirma que não sabe, em vez de silenciar.
+1. **Campo ausente convida o modelo a preencher; `"UNKNOWN"` é um fato que o guardião pode
+   exigir que seja respeitado.** A tool afirma que não sabe, em vez de calar.
 
-2. **A tool não calcula frete por endereço.** Ela devolve a taxa fixa que está no catálogo.
-   Enquanto não existir autoridade de área, calcular seria inventar com aparência de
-   sistema.
+2. **A tool não calcula frete por endereço.** Devolve a taxa fixa do catálogo. Calcular sem
+   autoridade de área seria inventar com aparência de sistema.
 
-Com isso, "vocês entregam no Jardim América?" tem resposta honesta e sem invenção:
-a taxa é R$ 8,00, a política é entrega em Jaú, e a confirmação do endereço é da equipe.
+Quando o Bruno definir área e prazo, os campos deixam de ser `UNKNOWN` e **o contrato não
+muda** — só o valor.
 
 ---
 
-## Pré-requisito de F2
+## Ainda `BUSINESS_RULE_AUTHORITY_REQUIRED`
 
-F2 não deve começar antes de (1) e (2) acima. As outras duas dá para tratar como
-`"UNKNOWN"` sem perder utilidade; área e prazo são o que o cliente pergunta.
+Continuam sem existir em lugar nenhum do sistema. Não bloqueiam mais a F2, mas limitam o
+que ela responde:
+
+1. **Área atendida** — não há model de zona, bairro, CEP ou raio. `FULFILLMENT` é 18,7% dos
+   turnos e 24 clientes mandaram endereço esperando um sim ou não.
+2. **Prazo de entrega** — nada. Se a resposta honesta for "depende do movimento", *não
+   prometer prazo* também é uma regra, e a tool pode devolvê-la.
+3. **Dias com entrega** — a moto roda de terça a sexta para pronta-entrega?
+4. **Lençóis** — `PickupPoint` não tem campo de dia; a restrição "domingo" não está no model.

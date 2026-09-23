@@ -1023,6 +1023,16 @@ model WaWebhookEvent {
   processedAt       DateTime?
   failedAt          DateTime?
 
+  /// Tipo da mensagem, derivado da CHAVE do envelope do whatsmeow. Nada é baixado.
+  /// TEXT | IMAGE | AUDIO | VIDEO | DOCUMENT | STICKER | LOCATION | CONTACT | REACTION | UNKNOWN
+  messageType       String?
+  /// Mídia com legenda tem texto e segue o caminho normal. Só o booleano, nunca o conteúdo.
+  hasCaption        Boolean?
+  /// Destino da ingestão. Domínio em `wa-ingest.ts`, não enum de banco:
+  /// PROCESSED | IGNORED_NO_TEXT. String enquanto o vocabulário estiver se formando —
+  /// `WaEventStatus` não deve acumular outra semântica.
+  ingestDisposition String?
+
   // Chave de idempotência: NULLs não colidem (quarentena não deduplica).
   @@unique([instance, providerMessageId])
   @@index([status, receivedAt])

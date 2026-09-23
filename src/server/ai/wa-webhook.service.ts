@@ -36,6 +36,7 @@ import {
   extractMessageId,
   resolveInstance,
 } from "@/server/ai/wa-webhook-parse";
+import { DISPOSICAO_DE_INGESTAO } from "./wa-ingest";
 
 const num = (v: string | undefined, d: number) => {
   const n = Number(v);
@@ -126,7 +127,39 @@ export async function processWaWebhook(input: WebhookAuthInput): Promise<Webhook
   if (parsed.fromMe) return ok({ action: "ignored_from_me" });
   if (parsed.isGroup) return ok({ action: "ignored_group" });
   const text = (parsed.text ?? "").trim();
-  if (!parsed.phone || !text) return ok({ action: "ignored_unparsed" });
+  if (!parsed.phone || !text) {
+    // Observabilidade de mídia. Antes daqui a mensagem sumia sem deixar rastro em lugar
+    // nenhum — nem `WaMessage`, nem `WaWebhookEvent` (criado só mais abaixo). Era isso que
+    // tornava "quantos clientes dependem de mídia" impossível de responder.
+    //
+    // `providerMessageId: null` de propósito: a chave de idempotência é
+    // `(instance, providerMessageId)`, e gravar o id aqui REIVINDICARIA a chave. Um reenvio
+    // legítimo depois cairia em `duplicate_ignored` e o cliente ficaria sem resposta.
+    // Trade-off aceito: reenvio de mídia ignorada gera linha de observação duplicada.
+    // Linha repetida é ruído; mensagem de cliente engolida é falha.
+    //
+    // NÃO grava: url, mediaKey, miniatura, binário, conteúdo da legenda, transcrição.
+    try {
+      await prisma.waWebhookEvent.create({
+        data: {
+          instance: resolveInstance(),
+          providerMessageId: null,
+          eventType,
+          phone: parsed.phone ? normalizePhone(parsed.phone) : null,
+          status: "QUARANTINED",
+          messageType: parsed.tipoDeMensagem,
+          hasCaption: parsed.temLegenda,
+          ingestDisposition: DISPOSICAO_DE_INGESTAO.IGNORED_NO_TEXT,
+        },
+      });
+    } catch (e) {
+      // Observar não pode quebrar o webhook: o pior caso é voltar ao comportamento
+      // anterior (descartar). Mas falhar CALADO derrota o propósito — observabilidade que
+      // some sem avisar é pior que não ter, porque o zero parece resposta.
+      console.error("[wa-webhook] falha ao gravar observacao de midia:", (e as Error)?.message);
+    }
+    return ok({ action: "ignored_unparsed" });
+  }
   if (text.length > 2000) return ok({ action: "ignored_too_long" });
 
   const instance = resolveInstance(); // server-side (não vem do payload — evita bypass de dedup)
@@ -143,7 +176,12 @@ export async function processWaWebhook(input: WebhookAuthInput): Promise<Webhook
   let eventId: string;
   try {
     const created = await prisma.waWebhookEvent.create({
-      data: { instance, providerMessageId: messageId, eventType, phone, status: "PROCESSING" },
+      data: {
+        instance, providerMessageId: messageId, eventType, phone, status: "PROCESSING",
+        messageType: parsed.tipoDeMensagem,
+        hasCaption: parsed.temLegenda,
+        ingestDisposition: DISPOSICAO_DE_INGESTAO.PROCESSED,
+      },
       select: { id: true },
     });
     eventId = created.id;

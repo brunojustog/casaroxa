@@ -54,109 +54,138 @@ não lê `url`, não transcreve, não usa visão, não chama a OpenAI.
 
 23 testes, incluindo um que assere que nenhum campo sensível do envelope sai no resultado.
 
-Achado colateral: **mídia com legenda tem texto**, então hoje ela passa pelo `if` e vira
-`WaMessage` — mas entra no dataset como se fosse mensagem de texto comum, sem marca de que
-veio de uma foto. Isso também é perda de informação, e é gratuita de corrigir.
+> **CORREÇÃO — eu tinha escrito o contrário aqui.** A versão anterior deste documento
+> dizia que "mídia com legenda tem texto, então hoje ela passa pelo `if` e vira
+> `WaMessage`". **É falso.** `parseWuzapiPayload` extrai texto de `conversation`,
+> `extendedTextMessage.text` e dos envelopes efêmeros — **nunca de `imageMessage.caption`**.
+> Quem mostrou foi um teste de integração, não releitura.
+>
+> Foto com pergunta escrita junto é descartada igual a foto muda. Isso **aumenta** a
+> lacuna: some também o cliente que mandou a foto já perguntando "quanto custa esse?", que
+> é o caso mais fácil de atender.
+>
+> Fazer a legenda virar texto é **mudança de comportamento**, não observabilidade — passaria
+> a alimentar `handleIncomingWaMessage` com mensagens que hoje não chegam lá, e num sistema
+> com portão de auto-resposta isso é decisão do Bruno, não consequência de um plano de
+> instrumentação. Fica registrado e fora do escopo desta fase.
+>
+> Enquanto isso, a instrumentação mede o caso: a linha de observação carrega
+> `hasCaption = true`.
 
 ---
 
-## O que falta — e por que precisa de decisão
+## O que foi implementado (F1.1) — em staging, NÃO em produção
 
-Registrar o evento descartado exige **uma migration aditiva**. Avaliação do schema atual:
+Bruno corrigiu duas coisas do desenho original, e as duas melhoraram o resultado.
 
-| Campo | Serve? |
-|---|---|
-| `WaWebhookEvent.eventType String?` | serviria como remendo (`"Message/IMAGE"`), mas mistura tipo de evento com tipo de mensagem |
-| `WaWebhookEvent.status WaEventStatus` | enum — o valor novo exige migration |
-| `WaWebhookEvent.failureMessage String?` | texto livre; usar isso como campo de dado seria transformar mensagem de erro em métrica |
+### Correção 1 — não estender `WaEventStatus`
 
-Nenhum campo existente comporta o dado sem distorcer o significado de outro. Remendar em
-`eventType` funcionaria hoje e mentiria amanhã.
+A proposta anterior era `ALTER TYPE "WaEventStatus" ADD VALUE 'IGNORED_NO_TEXT'`. Recusada,
+com razão: aquele enum responde **"como o evento foi processado"**, e a disposição de
+ingestão responde **"por que ele entrou no banco"**. Um enum para duas perguntas quebraria
+todo consumidor existente de `status` — `sweepStuckWaEvents`, `cleanupWaWebhookEvents` e
+o índice `[status, receivedAt]` passariam a ver um valor que não previam.
 
-### Migration proposta (aditiva, sem rewrite)
+Migration aplicada, três colunas nuláveis, **sem** tocar em enum:
 
 ```sql
-ALTER TYPE "WaEventStatus" ADD VALUE IF NOT EXISTS 'IGNORED_NO_TEXT';
+-- prisma/migrations/20260923120000_wa_event_media_observability
 ALTER TABLE "WaWebhookEvent" ADD COLUMN "messageType" TEXT;
-ALTER TABLE "WaWebhookEvent" ADD COLUMN "hasCaption"  BOOLEAN;
+ALTER TABLE "WaWebhookEvent" ADD COLUMN "hasCaption" BOOLEAN;
+ALTER TABLE "WaWebhookEvent" ADD COLUMN "ingestDisposition" TEXT;
 ```
 
-Colunas nulas, sem default, sem FK, sem índice → sem rewrite de tabela.
+Sem DEFAULT, sem índice, sem FK, sem constraint. Postgres grava só metadado de catálogo:
+não há reescrita de tabela e o tempo não depende do número de linhas.
 
-### Mudança no serviço
+O vocabulário de `ingestDisposition` mora no domínio (`src/server/ai/wa-ingest.ts`),
+não em enum de banco: `PROCESSED` | `IGNORED_NO_TEXT`. String enquanto o vocabulário
+ainda está se formando; vira enum depois, com uma migration só.
 
-Mover a criação do `WaWebhookEvent` para **antes** do descarte:
+### Correção 2 — `providerMessageId = null` na observação
 
-```ts
-const parsed = parseWuzapiPayload(body);
-if (parsed.fromMe) return ok({ action: "ignored_from_me" });
-if (parsed.isGroup) return ok({ action: "ignored_group" });
+Confirmada a opção (a). A observação **nunca** reivindica a chave de idempotência
+`(instance, providerMessageId)`.
 
-const text = (parsed.text ?? "").trim();
-if (!parsed.phone || !text) {
-  await prisma.waWebhookEvent.create({
-    data: {
-      instance, providerMessageId: messageId, eventType, phone: parsed.phone,
-      status: "IGNORED_NO_TEXT",
-      messageType: parsed.tipoDeMensagem,
-      hasCaption: parsed.temLegenda,
-    },
-  });
-  return ok({ action: "ignored_unparsed" });
-}
-```
+Trade-off assumido e testado: reenvio de mídia ignorada gera **linha de observação
+duplicada**. É preferível — linha repetida é ruído, mensagem de cliente engolida é falha.
 
-### O que fica registrado, e o que NÃO fica
+### O que fica registrado, e o que não fica
 
 ```
-REGISTRA    providerMessageId · timestamp · instance · phone (mesmo contrato de hoje)
-            messageType · hasCaption
+REGISTRA     instance · timestamp · phone · eventType
+             messageType · hasCaption · ingestDisposition
 
-NÃO REGISTRA   conteúdo da mídia · url · mediaKey · miniatura · legenda
-               nada baixado · nada transcrito · nada visto · nenhuma chamada à OpenAI
+NÃO REGISTRA url · mediaKey · miniatura · binário · conteúdo da legenda
+             nada baixado · nada transcrito · nada visto · nenhuma chamada à OpenAI
 ```
 
-O `phone` já é gravado hoje nos eventos processados — o contrato de dado pessoal não muda,
-só passa a cobrir também os descartados.
+Um teste de integração serializa a linha gravada e assere que `mediaKey`, miniatura, host
+do WhatsApp e texto da legenda **não aparecem**.
 
-### Ordem de idempotência — cuidado real
+### Sobre o `phone` — o que muda de verdade
 
-`@@unique([instance, providerMessageId])` é a chave de dedup. Gravar o descarte com o
-mesmo `providerMessageId` **reivindica** a chave. Se o mesmo id chegasse depois como
-mensagem legítima (reenvio), o `create` daria `P2002` e cairia em `duplicate_ignored`,
-descartando uma mensagem boa.
+A categoria do dado é a mesma: `WaWebhookEvent.phone` já era gravado para todo evento
+processado, com as mesmas proteções, o mesmo acesso e a mesma finalidade operacional.
 
-Na prática o mesmo id não muda de tipo, mas isso é suposição sobre o provedor, não
-garantia. A implementação precisa decidir explicitamente entre:
+**O que muda é a cobertura.** Antes, mensagem descartada não gerava linha nenhuma; agora
+gera. Então passam a existir registros de telefone de clientes que **só mandaram mídia** e
+nunca tiveram uma `WaMessage`. Dizer "nada muda" seria impreciso: o campo é o mesmo, o
+conjunto de eventos cobertos é maior.
 
-- **(a)** gravar o descarte com `providerMessageId: null` (quarentena não deduplica) —
-  perde o dedup do descarte, preserva o caminho feliz; ou
-- **(b)** tratar `P2002` no caminho de texto como "já existe evento, seguir para
-  `WaMessage`" em vez de `duplicate_ignored`.
+### Falha da observação não derruba o webhook
 
-Recomendo **(a)**: é a opção que não altera o comportamento de nenhuma mensagem real.
+O `create` da observação fica em `try/catch`: o pior caso é voltar ao comportamento
+anterior (descartar). Mas o `catch` **registra o erro** — a primeira versão engolia calada
+e isso escondeu um mock quebrado por vários minutos de teste. Observabilidade que falha em
+silêncio é pior que não ter, porque o zero parece resposta.
 
 ---
 
-## Depois de rodar
+## Provado em staging (§9)
+
+12 testes de integração, todos verdes, contra o banco de staging com a migration aplicada:
+
+```
+texto normal                        → PROCESSED, reivindica a chave, comportamento intacto
+texto duplicado                     → duplicate_ignored, 1 linha só
+imagem sem legenda                  → observação apenas, sem WaMessage
+áudio                               → observação apenas
+documento                           → observação apenas
+figurinha                           → observação apenas
+vídeo                               → observação apenas
+mídia com legenda                   → observação apenas  ← ver correção acima
+nenhum dado de mídia persistido     → mediaKey/miniatura/url/legenda ausentes
+mídia ignorada + texto com MESMO id → o texto PASSA (não vira duplicate_ignored)
+reenvio de mídia ignorada           → 2 linhas de observação, ambas com id nulo
+phone gravado na observação         → presente
+```
+
+O décimo é o que mais importa: prova que a observação não engole mensagem legítima.
+
+---
+
+## Produção: NÃO executado
+
+```
+staging      migration aplicada · 12 testes verdes
+produção     INTOCADA — 68 migrations, nenhuma alteração
+```
+
+Aguardando GO explícito de deploy.
+
+---
+
+## Depois de rodar em produção
 
 Uma semana de coleta responde, com dado e não com estimativa:
 
 ```
 quantas mensagens só-de-mídia chegam
 quais tipos
-quantas têm legenda (essas já são atendíveis hoje)
+quantas têm legenda   ← as mais valiosas: o cliente já escreveu a pergunta
 quantas conversas dependem de mídia para avançar
 ```
 
 **Só então** faz sentido discutir transcrição ou visão. Priorizar o que não se consegue
 medir é escolher pelo palpite.
-
----
-
-## Decisão necessária do Bruno
-
-1. Autorizar a migration aditiva (3 statements, sem rewrite, reversível por não-uso).
-2. Confirmar a opção **(a)** para a chave de idempotência.
-3. Confirmar que registrar `phone` de mensagem descartada está dentro do contrato atual —
-   é o mesmo campo já gravado para mensagem processada.
