@@ -57,8 +57,17 @@ const NEGACAO = /\b(n[ãa]o|nao|sem|infelizmente|nunca|jamais)\b/i;
  */
 // Sem `\b` no fim de propósito: `\b` é ASCII, e não fecha depois de "í". Com ele,
 // "Passo aí" escapava do detector — e foi um teste que mostrou isso, não leitura.
+// PLURAL E PRESENTE ENTRARAM DEPOIS, por evidência: na auditoria da F2-B, respostas
+// entregues ao cliente escaparam por forma verbal. A mais didática é o turno
+// `694f662c7ed9` — o MESMO que na F1 produziu "te espero. Vou levar a maquininha" e foi
+// bloqueado. Desta vez o modelo escreveu "Te esperamos aí", no plural, e passou.
+//
+// A lição não é "faltou uma palavra": é que enumerar conjugação é frágil por natureza.
+// Cobrir singular e plural, futuro e presente, estreita a fresta — não a fecha. O portão
+// determinístico é rede, não garantia; a garantia continua sendo o agente não ter
+// capacidade de agir sem tool que prove.
 export const ACAO_NAO_PROVADA =
-  /\b(vou (levar|entregar|buscar|passar a[íi]|a[íi]|te levar|te buscar|deixar a[íi])|te (levo|espero|busco|entrego)|levo a[íi]|passo a[íi]|estou indo|t[ôo] indo|j[áa] estou indo|te aguardo|espero voc[êe])/i;
+  /\b(vou (levar|entregar|buscar|passar a[íi]|a[íi]|te levar|te buscar|deixar a[íi])|vamos (levar|entregar|buscar|deixar a[íi])|te (levo|levamos|espero|esperamos|busco|buscamos|entrego|aguardo|aguardamos)|levo a[íi]|levamos a[íi]|passo a[íi]|passamos a[íi]|trago|traremos|estou indo|estamos indo|t[ôo] indo|j[áa] estou indo|espero voc[êe]|esperamos voc[êe])/i;
 
 /**
  * Persistência: afirmar que algo ficou registrado, reservado ou comunicado.
@@ -66,8 +75,10 @@ export const ACAO_NAO_PROVADA =
  * Inclui "vou chamar a equipe" de propósito. Enquanto não existir tool de handoff, isso é
  * exatamente a mesma classe de erro — prometer um efeito que ninguém vai produzir.
  */
+// `deixo ... pronto` entrou pelo mesmo motivo do plural acima: "eu já deixo tudo pronto"
+// chegou ao cliente prometendo um preparo que ninguém vai fazer.
 export const PERSISTENCIA_NAO_PROVADA =
-  /\b(j[áa] (anotei|registrei|reservei|separei|avisei|agendei|marquei|coloquei no sistema)|anotei|registrei|reservei|separei|agendei|deixei (separado|reservado|anotado|agendado)|vou (anotar|registrar|reservar|separar|agendar|avisar|chamar|acionar|encaminhar|repassar)|avisei a (equipe|cozinha)|chamei (a equipe|algu[ée]m)|acionei a equipe|seu pedido (est[áa]|foi) (feito|confirmado|registrado|anotado|reservado)|pedido (confirmado|anotado|registrado)|est[áa] (anotado|reservado|separado|agendado))\b/i;
+  /\b(j[áa] (anotei|registrei|reservei|separei|avisei|agendei|marquei|coloquei no sistema|deixo|deixei|deixamos)|anotei|registrei|reservei|separei|agendei|deix(o|amos) (tudo )?(pronto|separad[oa]|reservad[oa]|anotad[oa])|deixei (separado|reservado|anotado|agendado)|vou (anotar|registrar|reservar|separar|agendar|avisar|chamar|acionar|encaminhar|repassar)|avisei a (equipe|cozinha)|chamei (a equipe|algu[ée]m)|acionei a equipe|seu pedido (est[áa]|foi) (feito|confirmado|registrado|anotado|reservado)|pedido (confirmado|anotado|registrado)|est[áa] (anotado|reservado|separado|agendado))/i;
 
 /**
  * Prefixo da MESMA oração até o trecho casado.

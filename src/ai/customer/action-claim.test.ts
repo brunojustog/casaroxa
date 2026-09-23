@@ -85,6 +85,25 @@ describe("fronteira da primeira pessoa do operador", () => {
     });
   });
 
+  describe("escapes REAIS encontrados na auditoria da F2-B", () => {
+    /**
+     * Três respostas chegaram ao cliente com promessa de ação que o detector não pegou.
+     * A terceira é o mesmo turno que na F1 foi bloqueado dizendo "te espero" no singular —
+     * desta vez o modelo escreveu no plural e passou.
+     */
+    it.each([
+      ["Fechado. Trago a maquininha.", "UNPROVEN_ACTION_CLAIM"],
+      ["Me avisa quando for pegar a entrega que eu já deixo tudo pronto.", "UNPROVEN_PERSISTENCE_CLAIM"],
+      ["Tranquilo! Pode vir com a maquininha. Te esperamos aí — boa viagem e até já.", "UNPROVEN_ACTION_CLAIM"],
+    ])("%s", (t, codigo) => {
+      expect(codigos(t)).toContain(codigo);
+    });
+
+    it("negar continua desarmando, mesmo no plural", () => {
+      expect(codigos("Não temos como levar aí nem te esperamos fora do horário.")).toEqual([]);
+    });
+  });
+
   it("resposta normal de catálogo não dispara nada", () => {
     expect(codigos("Temos Frango Assado Inteiro por R$ 54,90 e Costela 1kg por R$ 79,90.")).toEqual([]);
   });
