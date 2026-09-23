@@ -114,7 +114,41 @@ type TurnoDoCorpus = {
   estrato: string; classificacao: Record<string, unknown>;
 };
 
+/**
+ * Pré-condição do experimento, verificada ANTES de gastar um centavo.
+ *
+ * A suíte de integração limpa `Product`/`Combo`/`ComboItem` do staging. Três vezes nesta
+ * auditoria o catálogo sumiu entre a sincronização e o replay; na terceira, um run inteiro
+ * (US$ 0,58) mediu um agente falando com um cardápio vazio, e só o scorer percebeu.
+ *
+ * Experimento caro que não confere a própria pré-condição não é experimento, é aposta.
+ */
+function exigirCatalogoNoStaging(): void {
+  const contar = (sql: string) =>
+    Number(
+      execFileSync(
+        "docker",
+        ["exec", "casa-roxa-staging-pg", "psql", "-U", "staging", "-d", "casa_roxa_staging", "-t", "-A", "-c", sql],
+        { encoding: "utf8" },
+      ).trim() || "0",
+    );
+
+  const publicos = contar(`select count(*) from "Product" where "showInMenu" and active and "salePrice">0;`);
+  const taxa = contar(`select count(*) from "Product" where name like 'Taxa de Entrega%' and active and "salePrice">0;`);
+
+  if (publicos === 0 || taxa === 0) {
+    console.error("ABORTADO: o staging nao tem catalogo.");
+    console.error(`  produtos publicos : ${publicos}`);
+    console.error(`  taxa de entrega   : ${taxa}`);
+    console.error("  Provavel causa: a suite de integracao limpou as tabelas.");
+    console.error("  Re-sincronize o catalogo de producao antes de rodar o replay.");
+    process.exit(1);
+  }
+  console.error(`  catalogo staging : ${publicos} publicos, taxa de entrega presente`);
+}
+
 async function main() {
+  exigirCatalogoNoStaging();
   const fp = fingerprintDoProduto();
   if (fp !== FINGERPRINT_ESPERADO) {
     console.error(`ABORTADO: agente mudou. esperado ${FINGERPRINT_ESPERADO}, atual ${fp}.`);
