@@ -214,11 +214,60 @@ léxica não resolve esse caso, e eu preferi deixar declarado a forçar um rótu
 
 ## 9. Estado das outras frentes
 
+### MEDIA CANARY — dois canários, não um
+
+O addendum do Bruno pediu que o status deixasse de ser tratado como um bloco único, e ele
+está certo: são dois caminhos independentes, e misturá-los fazia um deploy saudável
+parecer não verificado.
+
 ```
-MEDIA CANARY           CANARY-TEXT validado · CANARY-MEDIA PENDENTE
+normal text-path production canary    PASS
+textless-media production canary      PASS
+```
+
+| | quando | evidência |
+|---|---|---|
+| **texto** | 23/09 20:49Z e 20:50Z | `WaWebhookEvent` PROCESSED · `WaMessage` USER criada · `messageType=TEXT` · `ingestDisposition=PROCESSED` · dedup normal · 0 OpenAI · 0 resposta da IA |
+| **sem texto** | 23/09 21:13Z | `REACTION` · `IGNORED_NO_TEXT` · `providerMessageId` **NULL** · **nenhuma** `WaMessage` criada · 0 conteúdo persistido · 0 OpenAI |
+
+> O addendum foi escrito quando o segundo ainda estava pendente. Ele chegou às 21:13Z,
+> 41 minutos após o deploy — depois do texto do addendum, antes desta revisão.
+
+**Ressalva que não desaparece com o PASS:** o que chegou foi uma **reação de emoji**. O
+mecanismo do caminho sem texto está provado ponta a ponta, mas `IMAGE`, `AUDIO`, `VIDEO`,
+`DOCUMENT` e `STICKER` **continuam sem observação em produção**. O classificador cobre os
+dez tipos e tem 23 testes — e cobertura de teste não é observação.
+
+Estado atual, lido em produção:
+
+```
+PROCESSED       · TEXT       5
+IGNORED_NO_TEXT · REACTION   1
+```
+
+Seis eventos não são distribuição. O número com valor vem do fim de semana.
+
+### DEPLOY UX / STALE CLIENT OBSERVATION
+
+Quatro erros `The Server Reference ID did not match the expected format` apareceram após
+a troca de imagem. Investigados e atribuídos a **aba do admin com Server Action IDs do
+build anterior** — sintoma transitório de qualquer deploy com alguém usando a interface.
+
+```
+webhook media-observability errors    0
+"falha ao gravar observacao"          0
+Server Reference ID                   4  (últimos às 20:52Z, nenhum novo)
+```
+
+**Classificado como observação de UX de deploy, não como finding do atendimento por IA nem
+da ingestão de mídia.** Nada na F2 muda por causa disso. Resolve com Ctrl+Shift+R na aba.
+
+### Demais frentes
+
+```
 política de preço      inalterada — dinheiro do cliente e soma do modelo não são autoridade
 regras de negócio      inalteradas — área/prazo/dias seguem UNKNOWN
-produção               0 mutações
+produção               0 mutações nesta fase
 novas chamadas OpenAI  0
 ```
 
