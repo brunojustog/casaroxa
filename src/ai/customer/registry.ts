@@ -16,6 +16,7 @@
  */
 import type { ZodType } from "zod";
 import { CX_READ_TOOLS } from "./tools.read";
+import { politicaDeFulfillment } from "./tools.fulfillment";
 
 export type NivelDeRisco = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 
@@ -80,7 +81,7 @@ export function registrarTools(tools: QualquerAgentTool[]): Map<string, Qualquer
  * Tools do agente de cliente. Fase C: a primeira tranche, toda read-only, sobre a
  * autoridade pública compartilhada com o site.
  */
-export const CUSTOMER_AGENT_TOOLS: QualquerAgentTool[] = [...CX_READ_TOOLS];
+export const CUSTOMER_AGENT_TOOLS: QualquerAgentTool[] = [...CX_READ_TOOLS, politicaDeFulfillment];
 
 export const CUSTOMER_TOOLS_BY_NAME = registrarTools(CUSTOMER_AGENT_TOOLS);
 

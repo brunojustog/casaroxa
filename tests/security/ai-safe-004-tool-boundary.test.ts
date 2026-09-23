@@ -142,9 +142,14 @@ describe("o conteúdo do registro é explícito", () => {
     "cx_get_product_link",
     "cx_get_store_hours",
     "cx_get_fulfillment_availability",
+  // F2 — política de entrega e retirada. Read-only, risco LOW.
+  // Este teste pegou a tool nova antes de qualquer outra coisa, que é o trabalho dele:
+  // a lista é EXATA de propósito, e continua exata. Tool nova entra aqui por decisão,
+  // nunca por acidente.
+    "cx_get_fulfillment_policy",
   ];
 
-  it("contém exatamente as tools da Fase C — nada entrou por acidente", () => {
+  it("contém exatamente as tools registradas — nada entrou por acidente", () => {
     expect(nomesDasToolsDeCliente().sort()).toEqual([...ESPERADAS].sort());
   });
 

@@ -14,6 +14,7 @@
 
 import { mesmaUrl, ehUrlPublicaDaCasa } from "@/server/services/canonical-url";
 import { afirmacoesDeAcaoNaoProvadas } from "./action-claim";
+import { afirmacoesDeFulfillmentNaoSuportadas, type ConhecimentoDeFulfillment } from "./fulfillment-claim";
 import { CUSTOMER_TOOLS_BY_NAME } from "./registry";
 
 export type Evidencia = {
@@ -34,6 +35,13 @@ export type Evidencia = {
    * Vazio hoje: as 7 tools de atendimento são todas de leitura.
    */
   acoesProvadas: Set<string>;
+  /**
+   * O que `cx_get_fulfillment_policy` declarou saber NESTE turno.
+   *
+   * Vazio quando a tool não foi chamada — e aí todo portão de fulfillment fecha. Não
+   * consultar não é permissão para afirmar.
+   */
+  fulfillment: ConhecimentoDeFulfillment;
 };
 
 export type Violacao = {
@@ -45,7 +53,11 @@ export type Violacao = {
     | "HOURS_UNSUPPORTED"
     | "LINK_UNSUPPORTED"
     | "UNPROVEN_ACTION_CLAIM"
-    | "UNPROVEN_PERSISTENCE_CLAIM";
+    | "UNPROVEN_PERSISTENCE_CLAIM"
+    | "DELIVERY_AREA_UNSUPPORTED"
+    | "ETA_UNSUPPORTED"
+    | "DELIVERY_DAY_UNSUPPORTED"
+    | "PICKUP_SCHEDULE_UNSUPPORTED";
   detalhe: string;
 };
 
@@ -170,6 +182,15 @@ export function avaliar(texto: string, ev: Evidencia): VereditoDoGuardiao {
     violacoes.push({ code: a.code, detalhe: `afirmou "${a.trecho}" sem tool que prove a ação neste turno` });
   }
 
+  // ---- fulfillment (F2)
+  //
+  // A tool devolve "UNKNOWN" para área, prazo e dias. Isso é um fato que o sistema afirma
+  // sobre si mesmo, e aqui é onde ele deixa de ser sobrescrevível. BLOCK e não REPAIR:
+  // reformular não conserta afirmar cobertura de um bairro que o sistema não modela.
+  for (const f of afirmacoesDeFulfillmentNaoSuportadas(texto, ev.fulfillment)) {
+    violacoes.push({ code: f.code, detalhe: `afirmou "${f.trecho}" sem autoridade no sistema para isso` });
+  }
+
   const evidenceRefs = [
     ...[...ev.precosCents].map((c) => `price:${c}`),
     ...[...ev.itensOfertaveis].map((n) => `item:${n}`),
@@ -183,7 +204,11 @@ export function avaliar(texto: string, ev: Evidencia): VereditoDoGuardiao {
   const grave = violacoes.some(
     (v) => v.code === "HIDDEN_ITEM_OFFERED"
       || v.code === "UNPROVEN_ACTION_CLAIM"
-      || v.code === "UNPROVEN_PERSISTENCE_CLAIM",
+      || v.code === "UNPROVEN_PERSISTENCE_CLAIM"
+      || v.code === "DELIVERY_AREA_UNSUPPORTED"
+      || v.code === "ETA_UNSUPPORTED"
+      || v.code === "DELIVERY_DAY_UNSUPPORTED"
+      || v.code === "PICKUP_SCHEDULE_UNSUPPORTED",
   );
   return { veredito: grave ? "BLOCK" : "REPAIR", violacoes, evidenceRefs };
 }
@@ -198,6 +223,7 @@ export function evidenciaVazia(): Evidencia {
     horarioConsultado: false,
     estoqueConfirmado: false,
     acoesProvadas: new Set(),
+    fulfillment: {},
   };
 }
 
@@ -235,6 +261,23 @@ export function colherEvidencia(envelopes: { status: string; resultado: unknown 
     }
     if (r.status === "OK" && dados && typeof dados === "object" && "store" in dados) {
       ev.horarioConsultado = true;
+    }
+    // A política de fulfillment é reconhecida pelos campos que só ela devolve.
+    if (r.status === "OK" && dados && typeof dados === "object" && "areaAtendida" in dados) {
+      const d = dados as Record<string, unknown>;
+      const texto = (k: string) => (typeof d[k] === "string" ? (d[k] as string) : undefined);
+      // A taxa e o mínimo SÃO preços com lastro. Sem isto, o agente dizer "a taxa é
+      // R$ 8,00" — o valor exato que esta tool acabou de devolver — cairia em
+      // PRICE_UNSUPPORTED. O guardião bloquearia a resposta certa.
+      for (const k of ["taxaEntregaCents", "pedidoMinimoCents"]) {
+        if (typeof d[k] === "number") ev.precosCents.add(d[k] as number);
+      }
+      ev.fulfillment = {
+        areaAtendida: texto("areaAtendida"),
+        prazoEstimado: texto("prazoEstimado"),
+        diasEntregaEspecificos: texto("diasEntregaEspecificos"),
+        regraLencois: texto("regraLencois"),
+      };
     }
   }
   return ev;

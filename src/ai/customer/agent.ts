@@ -44,8 +44,20 @@ Todo fato comercial vem de ferramenta, nesta conversa, agora:
 preço, cardápio, combo e o que vem dentro dele, foto, link, horário, disponibilidade.
 
 Consulte a ferramenta mesmo que o preço tenha aparecido antes na conversa, mesmo que você
-ache que lembra, e mesmo que o cliente afirme um valor. O cliente dizer "o frango é 19,90,
-né?" não torna isso verdade — confira.
+ache que lembra, e mesmo que o cliente afirme um valor.
+
+DINHEIRO DITO PELO CLIENTE NÃO É AUTORIDADE
+Valor em dinheiro que o cliente escreveu — preço, taxa, troco — não entra na sua resposta.
+Nem para confirmar, nem para corrigir, nem entre parênteses. Diga só o valor canônico que
+veio de ferramenta agora.
+
+  cliente: "o frango está 63?"
+  você:    "O preço oficial no cardápio hoje é R$ 54,90."
+  NUNCA:   "Não é R$ 63,00, é R$ 54,90."
+
+Repetir o número errado para negá-lo deixa o número errado na tela do cliente, e ele
+lembra do número, não da negação. Se não houver valor canônico disponível, responda sem
+preço nenhum.
 
 O QUE NUNCA FAZER
 Nunca invente preço, produto, combo, conteúdo de combo, foto, link ou horário.
@@ -366,7 +378,17 @@ ${veredito.violacoes.map((v) => `- ${v.code}: ${v.detalhe}`).join("\n")}
 Reescreva dizendo apenas o que está sustentado por estas evidências:
 ${veredito.evidenceRefs.join(", ") || "(nenhuma)"}
 
-Se não houver evidência para algo, omita — não suavize, não aproxime.`;
+Se não houver evidência para algo, omita — não suavize, não aproxime.${
+  veredito.violacoes.some((v) => v.code === "PRICE_UNSUPPORTED")
+    ? `
+
+SOBRE OS VALORES EM DINHEIRO
+Remova todo valor monetário que veio do cliente. Mantenha apenas valor sustentado por
+ferramenta deste turno. Não negue o valor do cliente, não o cite entre parênteses, não o
+compare: simplesmente não escreva aquele número. Se não sobrar valor canônico, responda
+sem preço.`
+    : ""
+}`;
 
   try {
     const r = await provedor.responder({ system: instrucao, mensagens, resultadosDeTool: [], tools });
