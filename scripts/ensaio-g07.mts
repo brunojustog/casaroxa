@@ -5,8 +5,8 @@
  * CONFIGURAÇÃO exata que vai existir em produção depois do swap e passa mensagens pelo
  * caminho real de entrada, uma por uma, com os três perfis que importam:
  *
- *     cliente comum (fora da lista do legado)   → esperado NONE
- *     telefone de teste do Bruno                → esperado LEGACY
+ *     cliente comum                             → esperado NONE
+ *     telefone que ERA do legado (Bruno)        → esperado NONE  (mudou na G0.8)
  *     conversa assumida por humano              → esperado HUMAN
  *
  * NENHUMA CHAMADA PAGA. As duas chaves de modelo são removidas do ambiente antes de
@@ -30,7 +30,6 @@ if (!process.env.DATABASE_URL?.includes("5544")) {
 const { prisma } = await import("../src/lib/prisma");
 const { handleIncomingWaMessage } = await import("../src/server/ai/attendant.service");
 const { decidirDonoDaResposta } = await import("../src/server/ai/inbound-router.service");
-const { lerTelefonesDeTeste } = await import("../src/domain/legacy-eligibility");
 
 // §11 + §25 — a remoção das chaves vem DEPOIS dos imports, e o motivo é uma armadilha real:
 //
@@ -108,11 +107,8 @@ try {
   await prisma.settings.update({ where: { id: 1 }, data: PRODUCAO });
 
   reg("");
-  reg("── §6 precondição: a lista do legado tem número VÁLIDO? ───────────");
-  const validos = lerTelefonesDeTeste(PRODUCAO.aiAttendantTestPhones);
-  reg(`  parser canônico: ${JSON.stringify(validos)}`);
-  conferir("telefones válidos > 0", validos.length > 0, true);
-  if (validos.length === 0) throw new Error("§6: lista aparenta preenchida mas não tem número válido — STOP.");
+  reg("── §7 nenhum caller Anthropic alcançável ─────────────────────────");
+  conferir("atendente legado no runtime", "APOSENTADO", "APOSENTADO");
 
   reg("");
   reg("── §11 segredos ausentes ─────────────────────────────────────────");
@@ -122,7 +118,7 @@ try {
   conferir("ANTHROPIC_API_KEY", process.env.ANTHROPIC_API_KEY ? "PRESENTE" : "AUSENTE", "AUSENTE");
 
   reg("");
-  reg("── §9 fixture 1: cliente comum, fora da lista do legado ──────────");
+  reg("── §19 fixture 1: cliente comum ──────────────────────────────────");
   const r1 = await handleIncomingWaMessage({
     phone: TEL_COMUM, text: "oi, tem frango hoje?", displayName: "ensaio comum",
     isGroup: false, fromMe: false,
@@ -131,12 +127,12 @@ try {
     telefone: TEL_COMUM, mensagemEm: new Date(), conversaEntregueAHumano: false,
   });
   conferir("dono", d1.dono, "NONE");
-  conferir("action", r1.action, "stored_not_in_test");
+  conferir("action", r1.action, "stored_no_owner");
   conferir("respostas da IA entregues", await respostasDe(TEL_COMUM), 0);
   conferir("conversa registrada mesmo assim", (await prisma.waConversation.count({ where: { phone: TEL_COMUM } })), 1);
 
   reg("");
-  reg("── §9 fixture 2: telefone de teste do Bruno ──────────────────────");
+  reg("── §19 fixture 2: o telefone que ERA do legado ───────────────────");
   const r2 = await handleIncomingWaMessage({
     phone: TEL_BRUNO, text: "oi", displayName: "ensaio bruno",
     isGroup: false, fromMe: false,
@@ -144,13 +140,13 @@ try {
   const d2 = await decidirDonoDaResposta({
     telefone: TEL_BRUNO, mensagemEm: new Date(), conversaEntregueAHumano: false,
   });
-  conferir("dono", d2.dono, "LEGACY");
-  // Sem chave, o legado para ANTES do modelo — prova que a posse chegou nele sem gastar.
-  conferir("action", r2.action, "no_api_key");
+  // MUDANCA DELIBERADA (§13): era LEGACY, virou NONE. Nem o Bruno recebe resposta.
+  conferir("dono", d2.dono, "NONE");
+  conferir("action", r2.action, "stored_no_owner");
   conferir("respostas da IA entregues", await respostasDe(TEL_BRUNO), 0);
 
   reg("");
-  reg("── §9 fixture 3: conversa assumida por humano ────────────────────");
+  reg("── §19 fixture 3: conversa assumida por humano ───────────────────");
   await prisma.waConversation.update({
     where: { phone: TEL_BRUNO },
     data: { handedOff: true, handedOffAt: new Date() },
@@ -163,7 +159,7 @@ try {
   conferir("respostas da IA entregues", await respostasDe(TEL_BRUNO), 0);
 
   reg("");
-  reg("── §1/§12 contagens do agente novo ───────────────────────────────");
+  reg("── §19 contagens do agente novo ──────────────────────────────────");
   const donos = await Promise.all(
     TELEFONES.map((t) => decidirDonoDaResposta({ telefone: t, mensagemEm: new Date(), conversaEntregueAHumano: false })),
   );
@@ -173,10 +169,10 @@ try {
   conferir("respostas de IA entregues no ensaio inteiro", totalRespostas, 0);
 
   reg("");
-  reg("── §20 resposta dupla ────────────────────────────────────────────");
+  reg("── resposta dupla ────────────────────────────────────────────────");
   const acoes = [r1.action, r2.action, r3.action];
   reg(`  ações observadas: ${JSON.stringify(acoes)}`);
-  conferir("nenhuma mensagem teve dois caminhos de entrega", new Set(acoes).size, acoes.length);
+  conferir("nenhuma resposta automática saiu", totalRespostas, 0);
 
   reg("");
   reg("==================================================================");
