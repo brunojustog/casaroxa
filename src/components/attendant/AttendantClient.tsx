@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { lerTelefonesDeTeste } from "@/domain/legacy-eligibility";
 import {
   setAttendantTestPhonesAction,
   setConversationHandoffAction,
@@ -93,7 +94,15 @@ export function AttendantClient({
     });
   }
 
-  const testMode = testPhones.trim().length > 0;
+  // AI-SAFE-001 (G0.6): o painel agora deriva o estado da MESMA autoridade que decide de
+  // verdade quem recebe resposta. Antes ele derivava de "tem texto no campo", e por isso
+  // dizia "respondendo a todos" justamente quando a lista estava vazia — que era o caso em
+  // que a IA de fato respondia a todos. Com a regra nova, lista vazia é NINGUÉM, e o painel
+  // precisa dizer isso, senão o atendente fica mudo em silêncio.
+  const numerosValidos = lerTelefonesDeTeste(testPhones);
+  const listaVazia = numerosValidos.length === 0;
+  /** Campo com texto que não produz nenhum telefone válido — ex.: "(14) 99663-2710". */
+  const campoInvalido = testPhones.trim().length > 0 && listaVazia;
 
   return (
     <div className="space-y-5">
@@ -110,18 +119,25 @@ export function AttendantClient({
             <span className={enabled ? "text-green-700" : "text-slate-500"}>
               {enabled ? "LIGADA" : "DESLIGADA"}
             </span>
-            {enabled && testMode && (
+            {enabled && !listaVazia && (
               <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
                 MODO TESTE
               </span>
             )}
+            {enabled && listaVazia && (
+              <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-800">
+                SEM DESTINATÁRIOS
+              </span>
+            )}
           </p>
           <p className="text-xs text-slate-600">
-            {enabled
-              ? testMode
-                ? "Respondendo SÓ aos telefones do modo teste abaixo."
-                : "Respondendo a todos os clientes no WhatsApp da loja."
-              : "Mensagens recebidas são registradas, mas ninguém recebe resposta automática."}
+            {!enabled
+              ? "Mensagens recebidas são registradas, mas ninguém recebe resposta automática."
+              : campoInvalido
+                ? "Ninguém recebe resposta: o que está no campo abaixo não é um telefone válido."
+                : listaVazia
+                  ? "Ninguém recebe resposta: a lista de telefones está vazia."
+                  : `Respondendo SÓ aos ${numerosValidos.length} telefone(s) do modo teste abaixo.`}
           </p>
         </div>
         <button
@@ -153,9 +169,9 @@ export function AttendantClient({
           </CardHeader>
           <CardContent className="space-y-2">
             <p className="text-xs text-slate-600">
-              Telefones (com DDD) separados por vírgula. Enquanto houver números aqui, a IA
-              responde <strong>só a eles</strong> — perfeito pra você e a Thais treinarem antes de
-              liberar. Deixe vazio pra responder a todos.
+              Telefones (com DDD) separados por vírgula, <strong>sem espaço dentro do número</strong>
+              (use <code>5514999998888</code>, não <code>55 14 99999-8888</code>). A IA responde{" "}
+              <strong>só a eles</strong>. Lista vazia = <strong>ninguém recebe resposta</strong>.
             </p>
             <div className="flex gap-2">
               <Input
@@ -168,6 +184,17 @@ export function AttendantClient({
                 Salvar
               </Button>
             </div>
+            {campoInvalido && (
+              <p className="rounded border border-red-300 bg-red-50 px-2 py-1.5 text-xs font-semibold text-red-800">
+                Nenhum telefone válido aqui — provavelmente há espaço dentro do número. Do jeito
+                que está, <strong>ninguém recebe resposta da IA</strong>.
+              </p>
+            )}
+            {!listaVazia && (
+              <p className="text-xs text-slate-500">
+                Válidos: {numerosValidos.join(" · ")}
+              </p>
+            )}
             {msg && (
               <p className={`text-xs ${msg.startsWith("✓") ? "text-green-700" : "text-red-700"}`}>
                 {msg}

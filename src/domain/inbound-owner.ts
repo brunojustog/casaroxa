@@ -16,6 +16,7 @@
  * conversa, e chama `decidirDonoDaResposta`.
  */
 import { decidir, lerAllowlist, type Decisao } from "./ai-rollout";
+import { elegibilidadeDoLegado } from "./legacy-eligibility";
 
 export type DonoDaResposta = "HUMAN" | "NEW_AGENT" | "LEGACY" | "NONE";
 
@@ -39,6 +40,12 @@ export type CodigoDeRoteamento =
   | "legacy_owner"
   | "stored_disabled"
   | "stored_not_in_test"
+  /**
+   * Habilitado, mas a lista de teste está vazia. ESTADO NOVO da G0.6: antes isto liberava
+   * todo mundo (AI-SAFE-001). Tem rótulo próprio de propósito — se um dia aparecer no log
+   * de produção, quem lê precisa saber que foi a regra nova agindo, não o atendente caindo.
+   */
+  | "stored_empty_test_list"
   /** Não deu para ler Settings — ninguém responde. Não existia antes: estado novo, nomeado. */
   | "settings_unreadable";
 
@@ -55,40 +62,33 @@ export type Roteamento = {
 };
 
 /**
- * Réplica EXATA do gate do atendente legado (`attendant.service.ts`), incluindo o
- * defeito AI-SAFE-001.
+ * A elegibilidade do legado NÃO é decidida aqui.
  *
- * Isso é deliberado e vale explicar, porque parece errado à primeira vista: a lista de
- * teste VAZIA libera todo mundo, e comparar telefone com `endsWith` solto é frouxo. As
- * duas coisas são falhas conhecidas e documentadas em `docs/ai-service/SECURITY.md`.
+ * Na G0.5 este arquivo carregava uma réplica do gate, com o fail-open do AI-SAFE-001
+ * preservado de propósito. Na G0.6 o Bruno autorizou fechar a falha, e ela foi fechada na
+ * autoridade canônica (`src/domain/legacy-eligibility.ts`) — não aqui.
  *
- * Corrigi-las aqui seria mudar o comportamento de produção de carona num roteador que
- * deveria ser neutro — e mudança de alcance do atendente precisa de GO próprio, não de
- * um efeito colateral de refatoração. O agente NOVO não herda nada disso: ele passa por
- * `decidir`, que é fail-closed por construção.
- *
- * O valor do roteador aqui é tornar o defeito VISÍVEL e TESTÁVEL num só lugar, em vez de
- * escondido no meio de um serviço de 400 linhas.
+ * A diferença importa: corrigir dentro do roteador dependeria de o roteador continuar
+ * sendo o único caller para sempre. Corrigir na autoridade fecha para qualquer caller,
+ * inclusive os que ainda não existem.
  */
-function legadoResponderia(e: EntradaDeRoteamento): true | "stored_disabled" | "stored_not_in_test" {
-  if (!e.legado.habilitado) return "stored_disabled";
-
-  const bruto = typeof e.legado.telefonesDeTeste === "string" ? e.legado.telefonesDeTeste : "";
-  const telefonesDeTeste = bruto
-    .split(/[,;\s]+/)
-    .map((p) => p.replace(/\D/g, ""))
-    .filter((p) => p.length >= 10);
-
-  const telefone = e.telefone.replace(/\D/g, "");
-
-  // AI-SAFE-001 PRESERVADO: lista vazia => a condição inteira é falsa => responde a todos.
-  if (
-    telefonesDeTeste.length > 0 &&
-    !telefonesDeTeste.some((p) => telefone.endsWith(p) || p.endsWith(telefone))
+function donoDoLegado(e: EntradaDeRoteamento): true | CodigoDeRoteamento {
+  switch (
+    elegibilidadeDoLegado({
+      habilitado: e.legado.habilitado,
+      telefonesDeTeste: e.legado.telefonesDeTeste,
+      telefone: e.telefone,
+    })
   ) {
-    return "stored_not_in_test";
+    case "ELEGIVEL":
+      return true;
+    case "DESLIGADO":
+      return "stored_disabled";
+    case "LISTA_VAZIA":
+      return "stored_empty_test_list";
+    case "FORA_DA_LISTA":
+      return "stored_not_in_test";
   }
-  return true;
 }
 
 /**
@@ -146,8 +146,8 @@ export function decidirDono(e: EntradaDeRoteamento): Roteamento {
 
   const sombra = d.gerar && !d.entregar;
 
-  // 3. Legado, com o gate dele preservado ao pé da letra.
-  const legado = legadoResponderia(e);
+  // 3. Legado, consultando a autoridade canônica (AI-SAFE-001 fechado lá).
+  const legado = donoDoLegado(e);
   if (legado === true) {
     return { dono: "LEGACY", sombra, codigo: "legacy_owner", motivo: "atendente legado" };
   }

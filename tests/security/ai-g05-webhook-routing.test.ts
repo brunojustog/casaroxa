@@ -136,6 +136,30 @@ describe("G0.5 §14 — sob estado equivalente ao de produção, o agente novo �
     expect(resultados.some((r) => r.action === "error")).toBe(false);
   });
 
+  /**
+   * G0.6 §5 — o caso que era o mais perigoso de todos, medido no caminho real.
+   *
+   * Atendente ligado com a lista de teste apagada: antes da G0.6 isto liberava a IA para a
+   * base inteira de clientes. Aqui a mensagem entra, é gravada, e não sai resposta nenhuma.
+   */
+  it("G0.6: legado ligado + lista VAZIA → ninguém responde (era: todos respondiam)", async () => {
+    await configurar({
+      ...PRODUCAO_EQUIVALENTE,
+      aiAttendantEnabled: true,
+      aiAttendantTestPhones: null,
+    });
+    const antes = await contarGeracao();
+
+    const r = await enviar(TEL_FORA, "oi, queria fazer um pedido");
+
+    expect(r.action).toBe("stored_empty_test_list");
+    expect((await contarGeracao()).total, "nenhuma geração com lista vazia").toBe(antes.total);
+
+    // E a conversa foi registrada mesmo assim.
+    const conv = await prisma.waConversation.findUnique({ where: { phone: TEL_FORA } });
+    expect(conv).not.toBeNull();
+  });
+
   it("a mensagem continua sendo GRAVADA mesmo sem dono — histórico e origem não se perdem", async () => {
     await configurar({ ...PRODUCAO_EQUIVALENTE, aiAttendantEnabled: false });
 

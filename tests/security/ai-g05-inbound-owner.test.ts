@@ -187,13 +187,18 @@ describe("G0.5 — SHADOW não pode calar o atendimento", () => {
 });
 
 /**
- * §8 — diferença comportamental ZERO enquanto o rollout está OFF.
+ * §8 (G0.5) + §2 (G0.6) — diferença comportamental enquanto o rollout está OFF.
  *
- * A referência abaixo é transcrita de `attendant.service.ts`. Transcrição envelhece, então
- * o último teste fixa o texto-fonte: se o gate real mudar, este arquivo fica vermelho em
- * vez de mentir silenciosamente.
+ * A função abaixo é o comportamento ANTIGO, com o fail-open do AI-SAFE-001 dentro. Ela não
+ * é mais o alvo: ela é a linha de base contra a qual se mede o que a G0.6 mudou de
+ * propósito. A afirmação agora tem duas partes, e as duas precisam ser verdadeiras:
+ *
+ *   1. onde a lista de teste tem número válido  →  diff = 0  (é a config de produção)
+ *   2. onde a lista está vazia                  →  diff = 1, e é EXATAMENTE a correção
+ *
+ * Medir só a primeira esconderia a correção; medir só a segunda esconderia a regressão.
  */
-function referenciaLegado(habilitado: boolean, testPhonesBruto: string | null, telefoneBruto: string): boolean {
+function referenciaLegadoANTIGA(habilitado: boolean, testPhonesBruto: string | null, telefoneBruto: string): boolean {
   if (!habilitado) return false;
   const phone = telefoneBruto.replace(/\D/g, "");
   const testPhones = (testPhonesBruto ?? "")
@@ -217,36 +222,126 @@ describe("G0.5 §8 — com rollout OFF, o legado se comporta exatamente como hoj
     expect(OFFS.length).toBeGreaterThan(100);
   });
 
-  it("dono === LEGACY se e somente se o atendente responderia hoje", () => {
-    for (const e of OFFS) {
+  /** Só os estados com lista de teste que produz número válido — a forma da produção. */
+  const COM_LISTA = OFFS.filter((e) => typeof e.legado.telefonesDeTeste === "string" && e.legado.telefonesDeTeste.length >= 10);
+
+  it("§2 — com lista de teste válida, diff = 0 contra o comportamento antigo", () => {
+    expect(COM_LISTA.length).toBeGreaterThan(30);
+    for (const e of COM_LISTA) {
       for (const telefone of [TEL, OUTRO]) {
         const r = decidirDono({ ...e, telefone });
-        const hoje = referenciaLegado(
+        const antes = referenciaLegadoANTIGA(
           e.legado.habilitado,
           e.legado.telefonesDeTeste as string | null,
           telefone,
         );
-        expect(r.dono === "LEGACY", `divergência em ${JSON.stringify({ ...e, telefone })}`).toBe(hoje);
+        expect(r.dono === "LEGACY", `divergência em ${JSON.stringify({ ...e, telefone })}`).toBe(antes);
       }
     }
   });
 
-  it("AI-SAFE-001 PRESERVADO: lista de teste vazia continua liberando todos", () => {
-    for (const telefonesDeTeste of [null, ""]) {
+  it("§1 — a ÚNICA divergência do comportamento antigo é a lista vazia", () => {
+    const divergencias: string[] = [];
+    for (const e of OFFS) {
+      for (const telefone of [TEL, OUTRO]) {
+        const agora = decidirDono({ ...e, telefone }).dono === "LEGACY";
+        const antes = referenciaLegadoANTIGA(
+          e.legado.habilitado,
+          e.legado.telefonesDeTeste as string | null,
+          telefone,
+        );
+        if (agora !== antes) {
+          const lista = (e.legado.telefonesDeTeste ?? "") as string;
+          divergencias.push(`habilitado=${e.legado.habilitado} lista=${JSON.stringify(lista)}`);
+          // Toda divergência tem de ser: antes respondia, agora não, e a lista era vazia.
+          expect(antes).toBe(true);
+          expect(agora).toBe(false);
+          expect(lista.replace(/\D/g, "").length, "só lista vazia pode divergir").toBeLessThan(10);
+        }
+      }
+    }
+    expect(divergencias.length, "a correção tem de aparecer em algum lugar").toBeGreaterThan(0);
+  });
+
+  it("AI-SAFE-001 FECHADO: lista de teste vazia agora é NINGUÉM", () => {
+    for (const telefonesDeTeste of [null, "", "   ", "abc", "123"]) {
       const r = decidirDono(entrada({ telefone: OUTRO, legado: { habilitado: true, telefonesDeTeste } }));
-      expect(
-        r.dono,
-        "o defeito fail-open do legado é preservado de propósito — corrigi-lo exige GO próprio",
-      ).toBe("LEGACY");
+      expect(r.dono, `lista ${JSON.stringify(telefonesDeTeste)}`).toBe("NONE");
+      expect(r.codigo).toBe("stored_empty_test_list");
     }
   });
 
-  it("o gate legado continua transcrito ao pé da letra — agora no roteador", () => {
-    const src = fs.readFileSync(path.resolve(__dirname, "../../src/domain/inbound-owner.ts"), "utf8");
-    expect(src).toContain("telefonesDeTeste.length > 0 &&");
-    expect(src).toContain(
-      "!telefonesDeTeste.some((p) => telefone.endsWith(p) || p.endsWith(telefone))",
+  it("o roteador NÃO decide elegibilidade do legado — delega à autoridade canônica", () => {
+    const router = fs.readFileSync(path.resolve(__dirname, "../../src/domain/inbound-owner.ts"), "utf8");
+    expect(router).toContain("elegibilidadeDoLegado(");
+    expect(router, "réplica do gate dentro do roteador é o que a G0.6 removeu").not.toContain(
+      "telefonesDeTeste.length > 0 &&",
     );
+  });
+});
+
+/**
+ * §5 (G0.6) — o caso adversarial que a correção cria.
+ *
+ * É o estado em que o sistema antigo era mais perigoso: atendente ligado, lista apagada.
+ * Antes, isso liberava a IA para a base inteira. Agora não sai nada de lugar nenhum.
+ */
+describe("G0.6 §5 — legado ligado com lista vazia: ninguém responde", () => {
+  it("owner = NONE, legado = 0, agente novo = 0", () => {
+    const r = decidirDono(
+      entrada({
+        conversaEntregueAHumano: false,
+        rollout: { modo: null, allowlist: null, ativadoEm: null },
+        legado: { habilitado: true, telefonesDeTeste: "" },
+      }),
+    );
+    expect(r.dono).toBe("NONE");
+    expect(r.sombra, "sem sombra também — rollout OFF não gera nada").toBe(false);
+    expect(r.codigo).toBe("stored_empty_test_list");
+  });
+
+  it("vale para qualquer telefone, não só o de teste", () => {
+    for (const telefone of [TEL, OUTRO, "5511999998888", "14996632710"]) {
+      const r = decidirDono(entrada({ telefone, legado: { habilitado: true, telefonesDeTeste: null } }));
+      expect(r.dono, `telefone ${telefone}`).toBe("NONE");
+    }
+  });
+});
+
+/**
+ * §6 (G0.6) — SHADOW NÃO É DONO DE ENTREGA. Formalizado como invariante, não como
+ * comentário: sombra nunca aparece como `dono`, e nunca suprime quem entregaria.
+ */
+describe("G0.6 §6 — SHADOW é sidecar, nunca dono de entrega", () => {
+  it("`sombra` nunca é um valor de `dono`", () => {
+    for (const e of ESTADOS) {
+      const r = decidirDono(e);
+      expect(DONOS).toContain(r.dono);
+      expect(r.dono as string).not.toBe("SHADOW");
+    }
+  });
+
+  it("ligar SHADOW não muda o dono em NENHUM estado", () => {
+    for (const e of ESTADOS) {
+      const semSombra = decidirDono({ ...e, rollout: { ...e.rollout, modo: "OFF" } });
+      const comSombra = decidirDono({ ...e, rollout: { ...e.rollout, modo: "SHADOW" } });
+      expect(
+        comSombra.dono,
+        `SHADOW mudou a posse — isso seria supressão do legado: ${JSON.stringify(e)}`,
+      ).toBe(semSombra.dono);
+    }
+  });
+
+  it("SHADOW só acende quando há marca de ativação — não gera por acidente", () => {
+    const semMarca = decidirDono(
+      entrada({ rollout: { modo: "SHADOW", allowlist: TEL, ativadoEm: null } }),
+    );
+    expect(semMarca.sombra).toBe(false);
+
+    const comMarca = decidirDono(
+      entrada({ rollout: { modo: "SHADOW", allowlist: TEL, ativadoEm: ANTES } }),
+    );
+    expect(comMarca.sombra).toBe(true);
   });
 });
 
