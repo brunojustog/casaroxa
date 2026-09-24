@@ -77,10 +77,8 @@ describe("G0.8 §5 — existe UM caminho de produção até o agente novo", () =
     const att = semComentarios(ler("src/server/ai/attendant.service.ts"));
     const iDecisao = att.indexOf("decidirDonoDaResposta(");
     const iPonte = att.indexOf("atenderComAgenteNovo(");
-    const iLegado = att.indexOf("const client = getClient()");
     expect(iDecisao).toBeGreaterThan(0);
     expect(iDecisao).toBeLessThan(iPonte);
-    expect(iDecisao).toBeLessThan(iLegado);
   });
 
   it("falha do agente novo NÃO cai no legado", () => {

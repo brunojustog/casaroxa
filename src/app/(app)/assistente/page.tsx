@@ -1,59 +1,43 @@
 import { Sparkles } from "lucide-react";
-import { ChatInput } from "@/components/chat/ChatInput";
-import {
-  ConversationsList,
-  type ConversationListItem,
-} from "@/components/chat/ConversationsList";
-import { ChatMessages } from "@/components/chat/ChatMessages";
-import {
-  getMonthlyAiSpendUsd,
-  listConversations,
-} from "@/server/ai/chat.service";
 
-import { requireRole } from "@/server/auth-helpers";
-
-export const dynamic = "force-dynamic";
-
-export default async function AssistentePage() {
-  // ADMIN_ONLY: o assistente agrega leitura sensível (clientes, custo, CMV, DRE).
-  // O gate real está na server action; aqui a página só evita renderizar o que não deve.
-  await requireRole("ADMIN");
-
-  const [conversations, monthlySpend] = await Promise.all([
-    listConversations(),
-    getMonthlyAiSpendUsd(),
-  ]);
-
-  const items: ConversationListItem[] = conversations.map((c) => ({
-    id: c.id,
-    title: c.title,
-    updatedAt: c.updatedAt.toISOString(),
-    messageCount: c._count.messages,
-  }));
-
+/**
+ * `/assistente` — APOSENTADO na G0.8 (arquitetura OpenAI-only).
+ *
+ * A página continua existindo, em vez de virar 404, porque o link pode estar salvo,
+ * favoritado ou em alguma anotação antiga. Um 404 diria "você errou o endereço"; esta
+ * página diz o que de fato aconteceu.
+ *
+ * Por que foi aposentado, e não migrado:
+ *
+ *   · em produção ele NUNCA funcionou — 2 mensagens enviadas, nenhuma resposta do modelo,
+ *     nenhum registro de uso;
+ *   · era a única superfície de IA com ferramentas de ESCRITA (cancelar venda, alterar
+ *     preço, movimentar estoque, enviar WhatsApp, sortear rifa).
+ *
+ * Aposentar não foi limpeza: foi remover a maior superfície de risco do sistema, que nunca
+ * entregou valor. Migrar as ~33 tools administrativas para OpenAI seria outro projeto, e
+ * só se ainda houver valor nele.
+ */
+export default function AssistenteAposentadoPage() {
   return (
-    <div className="-m-6 flex h-[calc(100vh-4rem)]">
-      <ConversationsList conversations={items} />
-      <div className="flex flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-3">
-          <div className="flex items-center gap-2">
-            <div className="grid h-8 w-8 place-items-center rounded-md bg-roxa-50 text-roxa-700">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div>
-              <h1 className="text-sm font-semibold text-slate-900">Assistente Casa Roxa</h1>
-              <p className="text-[11px] text-slate-500">
-                Sonnet 4.6 · gasto do mês: ${monthlySpend.toFixed(2)} USD
-              </p>
-            </div>
-          </div>
-        </header>
-
-        <main className="flex-1 overflow-y-auto p-6">
-          <ChatMessages messages={[]} />
-        </main>
-
-        <ChatInput />
+    <div className="mx-auto max-w-2xl px-4 py-12">
+      <div className="rounded-xl border-2 border-slate-200 bg-slate-50 p-6">
+        <div className="mb-3 flex items-center gap-3">
+          <Sparkles className="h-8 w-8 text-slate-400" />
+          <h1 className="text-xl font-semibold text-slate-900">Assistente IA — desativado</h1>
+        </div>
+        <p className="text-sm text-slate-700">
+          Este assistente interno foi <strong>desativado</strong>. Ele rodava na API da
+          Anthropic, que não é mais usada no sistema.
+        </p>
+        <p className="mt-3 text-sm text-slate-700">
+          Ele nunca chegou a responder nada em produção, e era a única parte da IA com
+          permissão para <strong>alterar dados</strong> — cancelar venda, mudar preço, mexer
+          em estoque. Desligar foi uma decisão de segurança, não uma falha.
+        </p>
+        <p className="mt-3 text-sm text-slate-600">
+          O histórico de conversas antigas continua guardado no banco. Nada foi apagado.
+        </p>
       </div>
     </div>
   );

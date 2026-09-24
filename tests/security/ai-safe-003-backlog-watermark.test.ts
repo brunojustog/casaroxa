@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { podeResponder, ativarModo, lerConfigDeRollout } from "@/server/ai/rollout.service";
-import { legadoPodeResponder } from "@/domain/legacy-eligibility";
 
 /**
  * AI-SAFE-003 · ligar o agente não pode responder o passado.
@@ -177,7 +176,7 @@ describe("AI-SAFE-001 contra o banco de verdade", () => {
    * Depender de estado global deixado por outro arquivo é a forma mais comum de falha
    * intermitente numa suíte que compartilha banco. Agora ele monta o próprio estado.
    */
-  it("AI-SAFE-001 fechado: o mesmo estado que liberava todos não libera ninguém", async () => {
+  it("AI-SAFE-001 encerrado por remoção: o gate que tinha o fail-open não existe mais", async () => {
     const antes = await prisma.settings.findUniqueOrThrow({
       where: { id: 1 },
       select: { aiAttendantEnabled: true, aiAttendantTestPhones: true },
@@ -189,17 +188,9 @@ describe("AI-SAFE-001 contra o banco de verdade", () => {
         data: { aiAttendantEnabled: true, aiAttendantTestPhones: "" },
       });
 
-      // Contrato LEGADO, agora fechado na autoridade canônica.
-      expect(
-        legadoPodeResponder({
-          habilitado: true,
-          telefonesDeTeste: "",
-          telefone: "5511900000000",
-        }),
-        "lista vazia liberava TODOS até a G0.6",
-      ).toBe(false);
-
-      // Contrato NOVO: também ninguém, por outro caminho (allowlist vazia).
+      // O contrato LEGADO nao existe mais: o atendente Anthropic foi APOSENTADO na G0.8,
+      // e com ele o gate que tinha o fail-open. O que restou e o contrato novo — e ele
+      // sempre foi fail-closed.
       const d = await podeResponder({
         telefone: "5511900000000",
         mensagemEm: new Date(Date.now() + 1000),

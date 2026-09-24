@@ -7,12 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { lerTelefonesDeTeste } from "@/domain/legacy-eligibility";
-import {
-  setAttendantTestPhonesAction,
-  setConversationHandoffAction,
-  toggleAttendantAction,
-} from "@/server/actions/attendant";
+import { setConversationHandoffAction } from "@/server/actions/attendant";
 
 type Msg = { id: string; role: string; content: string; createdAt: string };
 type Conv = {
@@ -48,43 +43,17 @@ function originLabel(origin: string | null, app: string | null): string | null {
 }
 
 export function AttendantClient({
-  enabled,
-  testPhones,
-  webhookConfigured,
-  usageCount30d,
-  usageCostUsd30d,
   originSummary,
   conversations,
 }: {
-  enabled: boolean;
-  testPhones: string;
-  webhookConfigured: boolean;
-  usageCount30d: number;
-  usageCostUsd30d: number;
   originSummary: OriginSummary;
   conversations: Conv[];
 }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
-  const [phones, setPhones] = useState(testPhones);
   const [msg, setMsg] = useState<string | null>(null);
 
-  function toggle() {
-    startTransition(async () => {
-      const res = await toggleAttendantAction(!enabled);
-      if (!res.ok) window.alert(res.error);
-      router.refresh();
-    });
-  }
 
-  function savePhones() {
-    setMsg(null);
-    startTransition(async () => {
-      const res = await setAttendantTestPhonesAction(phones);
-      setMsg(res.ok ? "✓ Salvo" : res.error);
-      router.refresh();
-    });
-  }
 
   function setHandoff(id: string, handedOff: boolean) {
     startTransition(async () => {
@@ -94,125 +63,32 @@ export function AttendantClient({
     });
   }
 
-  // AI-SAFE-001 (G0.6): o painel agora deriva o estado da MESMA autoridade que decide de
-  // verdade quem recebe resposta. Antes ele derivava de "tem texto no campo", e por isso
-  // dizia "respondendo a todos" justamente quando a lista estava vazia — que era o caso em
-  // que a IA de fato respondia a todos. Com a regra nova, lista vazia é NINGUÉM, e o painel
-  // precisa dizer isso, senão o atendente fica mudo em silêncio.
-  const numerosValidos = lerTelefonesDeTeste(testPhones);
-  const listaVazia = numerosValidos.length === 0;
-  /** Campo com texto que não produz nenhum telefone válido — ex.: "(14) 99663-2710". */
-  const campoInvalido = testPhones.trim().length > 0 && listaVazia;
 
   return (
     <div className="space-y-5">
-      {/* Chave geral */}
-      <div
-        className={`flex flex-wrap items-center gap-3 rounded-xl border-2 p-4 ${
-          enabled ? "border-green-300 bg-green-50" : "border-slate-200 bg-slate-50"
-        }`}
-      >
-        <Bot className={`h-9 w-9 ${enabled ? "text-green-700" : "text-slate-400"}`} />
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-slate-900">
-            Atendente IA:{" "}
-            <span className={enabled ? "text-green-700" : "text-slate-500"}>
-              {enabled ? "LIGADA" : "DESLIGADA"}
-            </span>
-            {enabled && !listaVazia && (
-              <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                MODO TESTE
-              </span>
-            )}
-            {enabled && listaVazia && (
-              <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-800">
-                SEM DESTINATÁRIOS
-              </span>
-            )}
-          </p>
-          <p className="text-xs text-slate-600">
-            {!enabled
-              ? "Mensagens recebidas são registradas, mas ninguém recebe resposta automática."
-              : campoInvalido
-                ? "Ninguém recebe resposta: o que está no campo abaixo não é um telefone válido."
-                : listaVazia
-                  ? "Ninguém recebe resposta: a lista de telefones está vazia."
-                  : `Respondendo SÓ aos ${numerosValidos.length} telefone(s) do modo teste abaixo.`}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={toggle}
-          disabled={isPending}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60 ${
-            enabled ? "bg-slate-500 hover:bg-slate-600" : "bg-green-600 hover:bg-green-700"
-          }`}
-        >
-          <Power className="h-4 w-4" />
-          {enabled ? "Desligar" : "Ligar"}
-        </button>
-      </div>
-
-      {!webhookConfigured && (
-        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          ⚠️ Falta configurar o <strong>webhook da wuzapi</strong> no servidor (env
-          WA_WEBHOOK_TOKEN + apontar o webhook da instância). Sem isso as mensagens não chegam
-          aqui.
-        </div>
-      )}
-
-      {/* Modo teste + custo */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle className="text-base">Modo teste</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <p className="text-xs text-slate-600">
-              Telefones (com DDD) separados por vírgula, <strong>sem espaço dentro do número</strong>
-              (use <code>5514999998888</code>, não <code>55 14 99999-8888</code>). A IA responde{" "}
-              <strong>só a eles</strong>. Lista vazia = <strong>ninguém recebe resposta</strong>.
+      {/*
+        ATENDENTE AUTOMATICO APOSENTADO (G0.8).
+        Aqui ficavam a chave geral e a lista de telefones do modo teste. Os dois campos
+        continuam no banco, mas nao controlam mais nada — e painel que mostra controle
+        inexistente e pior que painel sem controle nenhum.
+      */}
+      <div className="rounded-xl border-2 border-slate-200 bg-slate-50 p-4">
+        <div className="flex items-start gap-3">
+          <Bot className="mt-0.5 h-8 w-8 shrink-0 text-slate-400" />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-900">
+              Resposta automatica: <span className="text-slate-500">DESATIVADA</span>
             </p>
-            <div className="flex gap-2">
-              <Input
-                value={phones}
-                onChange={(e) => setPhones(e.currentTarget.value)}
-                placeholder="5514999998888, 5514988887777"
-                className="flex-1"
-              />
-              <Button onClick={savePhones} disabled={isPending}>
-                Salvar
-              </Button>
-            </div>
-            {campoInvalido && (
-              <p className="rounded border border-red-300 bg-red-50 px-2 py-1.5 text-xs font-semibold text-red-800">
-                Nenhum telefone válido aqui — provavelmente há espaço dentro do número. Do jeito
-                que está, <strong>ninguém recebe resposta da IA</strong>.
-              </p>
-            )}
-            {!listaVazia && (
-              <p className="text-xs text-slate-500">
-                Reconhecidos (DDD+número, como o sistema compara): {numerosValidos.join(" · ")}
-              </p>
-            )}
-            {msg && (
-              <p className={`text-xs ${msg.startsWith("✓") ? "text-green-700" : "text-red-700"}`}>
-                {msg}
-              </p>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Custo (30 dias)</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-2xl font-bold tabular-nums text-slate-900">
-              US$ {usageCostUsd30d.toFixed(2)}
+            <p className="mt-1 text-xs text-slate-600">
+              O atendente que respondia sozinho rodava na Anthropic e foi desligado. Nenhum
+              cliente recebe resposta automatica no momento.
             </p>
-            <p className="text-xs text-slate-500">{usageCount30d} respostas geradas</p>
-          </CardContent>
-        </Card>
+            <p className="mt-2 text-xs text-slate-600">
+              As conversas <strong>continuam sendo registradas</strong>, com a origem do
+              anuncio, e voce pode assumir qualquer uma aqui embaixo.
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* Origem das conversas */}

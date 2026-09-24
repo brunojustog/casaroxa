@@ -4,25 +4,14 @@ import {
   listWaConversations,
   getWaOriginSummary,
 } from "@/server/ai/attendant.service";
-import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
 export default async function AtendentePage() {
-  const [settings, conversations, usage, originSummary] = await Promise.all([
-    prisma.settings.findUniqueOrThrow({
-      where: { id: 1 },
-      select: { aiAttendantEnabled: true, aiAttendantTestPhones: true },
-    }),
+  // A leitura de Settings e do custo saiu junto com os controles: o atendente automatico
+  // foi aposentado, entao nao ha chave para mostrar nem gasto novo para acompanhar.
+  const [conversations, originSummary] = await Promise.all([
     listWaConversations(),
-    prisma.aiUsageLog.aggregate({
-      where: {
-        conversationId: { startsWith: "wa:" },
-        createdAt: { gte: new Date(Date.now() - 30 * 24 * 3600 * 1000) },
-      },
-      _sum: { estimatedCostUsd: true },
-      _count: true,
-    }),
     getWaOriginSummary(),
   ]);
 
@@ -30,14 +19,9 @@ export default async function AtendentePage() {
     <div className="space-y-5">
       <PageHeader
         title="Atendente IA — WhatsApp"
-        description="Atendimento automático no WhatsApp da loja, com dados ao vivo do sistema."
+          description="Conversas do WhatsApp da loja. A resposta automática está desativada."
       />
       <AttendantClient
-        enabled={settings.aiAttendantEnabled}
-        testPhones={settings.aiAttendantTestPhones ?? ""}
-        webhookConfigured={Boolean(process.env.WA_WEBHOOK_TOKEN)}
-        usageCount30d={usage._count}
-        usageCostUsd30d={Number(usage._sum.estimatedCostUsd ?? 0)}
         originSummary={originSummary}
         conversations={conversations.map((c) => ({
           id: c.id,

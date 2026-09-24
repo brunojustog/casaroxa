@@ -44,8 +44,16 @@ const CONFIGS = [
 ];
 
 describe("§A3 camada 1 — o provedor REAL é irresolvível em teste", () => {
-  it("@anthropic-ai/sdk resolve para o fake que recusa instanciar", async () => {
-    const mod = await import("@anthropic-ai/sdk");
+  /**
+   * §18 — a regressao sobrevive a REMOCAO do pacote, de proposito.
+   *
+   * `@anthropic-ai/sdk` saiu do package.json na G0.8, entao o TypeScript nao resolve mais
+   * o tipo. O especificador vai numa variavel para o teste continuar existindo: ele agora
+   * prova que, se alguem reinstalar o SDK, ele JA NASCE bloqueado nas suites.
+   */
+  it("@anthropic-ai/sdk, se voltar, ja nasce bloqueado", async () => {
+    const especificador = "@anthropic-ai/sdk";
+    const mod = await import(/* @vite-ignore */ especificador);
     const Cliente = mod.default as unknown as new (...a: unknown[]) => unknown;
     expect(() => new Cliente({ apiKey: "qualquer" })).toThrow(/PROVEDOR DE MODELO BLOQUEADO/);
   });
@@ -57,7 +65,8 @@ describe("§A3 camada 1 — o provedor REAL é irresolvível em teste", () => {
   });
 
   it("a mensagem do bloqueio ensina a saída correta, em vez de só falhar", async () => {
-    const mod = await import("@anthropic-ai/sdk");
+    const especificador = "@anthropic-ai/sdk";
+    const mod = await import(/* @vite-ignore */ especificador);
     const Cliente = mod.default as unknown as new (...a: unknown[]) => unknown;
     try {
       new Cliente({});

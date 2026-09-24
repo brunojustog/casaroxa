@@ -38,7 +38,11 @@ describe("nav-config — filtragem por papel/feature (puro)", () => {
     expect(keys).not.toContain("marketing");
     expect(keys).not.toContain("config");
     // grupos operacionais permanecem
-    expect(keys).toEqual(expect.arrayContaining(["visao-geral", "pedidos", "producao", "estoque", "clientes", "financeiro", "ia"]));
+    expect(keys).toEqual(expect.arrayContaining(["visao-geral", "pedidos", "producao", "estoque", "clientes", "financeiro"]));
+    // G0.8: o grupo "ia" tambem some para OPERADOR. O unico item dele sem restricao de
+    // papel era o /assistente, que foi APOSENTADO junto com a Anthropic; o que sobrou
+    // (/atendente e /aprovacoes-ia) ja era ADMIN-only.
+    expect(keys).not.toContain("ia");
     // links proibidos ausentes; permitidos presentes
     const allHrefs = g.flatMap((x) => x.items.map((i) => i.href));
     expect(allHrefs).not.toContain("/produtos");

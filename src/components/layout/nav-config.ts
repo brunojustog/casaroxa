@@ -131,7 +131,6 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     key: "ia", label: "IA", section: "secondary",
     items: [
-      { href: "/assistente", label: "Assistente IA", icon: Sparkles },
       { href: "/atendente", label: "Atendente IA", icon: Bot, roles: A },
       { href: "/aprovacoes-ia", label: "Aprovações IA", icon: Sparkles, roles: A },
     ],

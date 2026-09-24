@@ -1,13 +1,16 @@
 /**
  * Quem responde esta mensagem — decisão determinística, ANTES de qualquer chamada paga.
  *
- * Hoje existem três candidatos a falar com o cliente no WhatsApp e NENHUM lugar onde
- * isso é decidido de uma vez: o humano (conversa assumida), o atendente legado
- * (`attendant.service`) e o agente novo (`src/ai/customer`, inerte). Enquanto o agente
- * novo não tem caminho de import em produção, a ausência de roteador não machuca — no dia
- * do wiring, ela vira duas respostas para a mesma mensagem.
+ * Nasceu com TRÊS candidatos (humano, atendente legado Anthropic, agente novo) e nenhum
+ * lugar onde escolher entre eles. Na G0.8 o legado foi APOSENTADO junto com a Anthropic, e
+ * sobraram dois donos possíveis mais o silêncio:
  *
- * Este módulo existe para que esse dia seja uma decisão revisada e não um efeito colateral.
+ *     HUMAN      conversa assumida por gente
+ *     NEW_AGENT  o agente OpenAI, quando o rollout autoriza
+ *     NONE       ninguém — hoje, o estado normal
+ *
+ * O módulo continua existindo por um motivo que não mudou: no dia em que houver mais de um
+ * candidato de novo, a escolha tem de ser uma decisão revisada, não um efeito colateral.
  *
  * INVARIANTE CENTRAL: `dono` é quem PODE ENTREGAR, e é exatamente um. Não há estado em que
  * dois caminhos entreguem, nem estado sem resposta definida — `NONE` é um dono legítimo.
@@ -16,9 +19,8 @@
  * conversa, e chama `decidirDonoDaResposta`.
  */
 import { decidir, lerAllowlist, type Decisao } from "./ai-rollout";
-import { elegibilidadeDoLegado } from "./legacy-eligibility";
 
-export type DonoDaResposta = "HUMAN" | "NEW_AGENT" | "LEGACY" | "NONE";
+export type DonoDaResposta = "HUMAN" | "NEW_AGENT" | "NONE";
 
 export type EntradaDeRoteamento = {
   telefone: string;
@@ -27,7 +29,6 @@ export type EntradaDeRoteamento = {
   /** `WaConversation.handedOff` — conversa assumida por humano. */
   conversaEntregueAHumano: boolean;
   rollout: { modo: unknown; allowlist: unknown; ativadoEm: Date | null };
-  legado: { habilitado: boolean; telefonesDeTeste: unknown };
 };
 
 /**
@@ -37,16 +38,9 @@ export type EntradaDeRoteamento = {
 export type CodigoDeRoteamento =
   | "handed_off_silent"
   | "new_agent_owner"
-  | "legacy_owner"
-  | "stored_disabled"
-  | "stored_not_in_test"
-  /**
-   * Habilitado, mas a lista de teste está vazia. ESTADO NOVO da G0.6: antes isto liberava
-   * todo mundo (AI-SAFE-001). Tem rótulo próprio de propósito — se um dia aparecer no log
-   * de produção, quem lê precisa saber que foi a regra nova agindo, não o atendente caindo.
-   */
-  | "stored_empty_test_list"
-  /** Não deu para ler Settings — ninguém responde. Não existia antes: estado novo, nomeado. */
+  /** Ninguem responde. Desde a G0.8 este e o estado normal: o legado foi APOSENTADO. */
+  | "stored_no_owner"
+  /** Nao deu para ler Settings — ninguem responde. */
   | "settings_unreadable";
 
 export type Roteamento = {
@@ -61,48 +55,16 @@ export type Roteamento = {
   motivo: string;
 };
 
-/**
- * A elegibilidade do legado NÃO é decidida aqui.
- *
- * Na G0.5 este arquivo carregava uma réplica do gate, com o fail-open do AI-SAFE-001
- * preservado de propósito. Na G0.6 o Bruno autorizou fechar a falha, e ela foi fechada na
- * autoridade canônica (`src/domain/legacy-eligibility.ts`) — não aqui.
- *
- * A diferença importa: corrigir dentro do roteador dependeria de o roteador continuar
- * sendo o único caller para sempre. Corrigir na autoridade fecha para qualquer caller,
- * inclusive os que ainda não existem.
- */
-function donoDoLegado(e: EntradaDeRoteamento): true | CodigoDeRoteamento {
-  switch (
-    elegibilidadeDoLegado({
-      habilitado: e.legado.habilitado,
-      telefonesDeTeste: e.legado.telefonesDeTeste,
-      telefone: e.telefone,
-    })
-  ) {
-    case "ELEGIVEL":
-      return true;
-    case "DESLIGADO":
-      return "stored_disabled";
-    case "LISTA_VAZIA":
-      return "stored_empty_test_list";
-    case "FORA_DA_LISTA":
-      return "stored_not_in_test";
-  }
-}
 
 /**
- * Precedência: HUMAN > NEW_AGENT > LEGACY > NONE.
+ * Precedência: HUMAN > NEW_AGENT > NONE.
  *
  * SOBRE SHADOW — decisão de desenho que NÃO estava no GO e muda o resultado:
  *
- *   `decidir` devolve, no modo SHADOW, `gerar: true, entregar: false`. Se SHADOW tomasse
- *   a posse da conversa, ligar o modo sombra CALARIA o atendente legado — ou seja, o modo
- *   feito para observar sem risco viraria, sozinho, uma queda silenciosa do atendimento.
- *
- *   Por isso sombra é ortogonal: em SHADOW o agente novo gera para avaliação e a posse da
- *   ENTREGA continua com quem já entregava. O invariante "exatamente um entregador" fica
- *   intacto, e ligar SHADOW não muda uma linha do que o cliente recebe.
+ *   `decidir` devolve, no modo SHADOW, `gerar: true, entregar: false`. Sombra NUNCA é
+ *   dono: ela gera para avaliação e não entrega. A regra nasceu para SHADOW não calar o
+ *   atendente legado; com o legado aposentado ela continua valendo, agora para garantir
+ *   que ligar o modo sombra não vire, sozinho, uma entrega ao cliente.
  *
  * Conversa assumida por humano não gera nem sombra: o texto não seria usado por ninguém,
  * custaria dinheiro e criaria candidato de IA pendurado numa conversa que é de uma pessoa.
@@ -146,18 +108,15 @@ export function decidirDono(e: EntradaDeRoteamento): Roteamento {
 
   const sombra = d.gerar && !d.entregar;
 
-  // 3. Legado, consultando a autoridade canônica (AI-SAFE-001 fechado lá).
-  const legado = donoDoLegado(e);
-  if (legado === true) {
-    return { dono: "LEGACY", sombra, codigo: "legacy_owner", motivo: "atendente legado" };
-  }
-
-  // 4. Ninguém. Estado legítimo e nomeado — a mensagem continua sendo GRAVADA, o que não
-  //    passa por aqui: este módulo decide resposta, nunca persistência.
-  return { dono: "NONE", sombra, codigo: legado, motivo: `sem dono — ${d.motivo}` };
+  // 3. Ninguém. Desde a G0.8 este é o estado NORMAL, não uma exceção: o atendente legado
+  //    foi aposentado e não existe mais um terceiro caminho para onde cair.
+  //
+  //    A mensagem continua sendo GRAVADA — isso não passa por aqui: este módulo decide
+  //    resposta, nunca persistência.
+  return { dono: "NONE", sombra, codigo: "stored_no_owner", motivo: `sem dono — ${d.motivo}` };
 }
 
 /** Todos os donos possíveis — usado pelo teste de exclusividade mútua. */
-export const DONOS: readonly DonoDaResposta[] = ["HUMAN", "NEW_AGENT", "LEGACY", "NONE"];
+export const DONOS: readonly DonoDaResposta[] = ["HUMAN", "NEW_AGENT", "NONE"];
 
 export { lerAllowlist };

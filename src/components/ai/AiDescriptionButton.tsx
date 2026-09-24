@@ -1,62 +1,44 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { Sparkles, Loader2 } from "lucide-react";
-import { generateDescriptionAction } from "@/server/actions/ai-description";
+import { Sparkles } from "lucide-react";
 
+/**
+ * Botão "gerar descrição com IA" — DESATIVADO na G0.8.
+ *
+ * Ele chamava a API da Anthropic, que saiu da arquitetura. O GO §6 pediu estado
+ * EXPLÍCITO, e é por isso que o botão continua na tela, desabilitado, com o motivo do
+ * lado — em vez de sumir ou de virar um erro depois do clique.
+ *
+ * A diferença importa: um botão que some parece bug; um botão que falha ao clicar parece
+ * defeito; um botão desabilitado com motivo é uma decisão que se explica sozinha.
+ *
+ * O contrato do componente não mudou (mesmas props), então nenhum formulário precisou ser
+ * alterado. `onResult` fica sem uso enquanto a feature estiver parada.
+ */
 export function AiDescriptionButton({
-  kind,
   id,
-  onResult,
-  disabled,
 }: {
   kind: "PRODUTO" | "COMBO";
-  /** ID do produto/combo. Se ausente, o botão fica desabilitado (precisa salvar antes). */
+  /** ID do produto/combo. Mantido na assinatura para não mexer nos formulários. */
   id: string | null;
   onResult: (description: string) => void;
   disabled?: boolean;
 }) {
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
-
-  const canRun = !!id && !disabled && !pending;
-
-  function generate() {
-    if (!id) return;
-    setError(null);
-    startTransition(async () => {
-      const res = await generateDescriptionAction({ kind, id });
-      if (!res.ok) {
-        setError(res.error);
-        return;
-      }
-      if (res.data) onResult(res.data.description);
-    });
-  }
-
+  void id;
   return (
     <div className="space-y-1">
       <button
         type="button"
-        onClick={generate}
-        disabled={!canRun}
-        title={
-          !id
-            ? "Salve o produto pelo menos uma vez antes de gerar com IA"
-            : "Gerar descrição com IA"
-        }
-        className="inline-flex items-center gap-1.5 rounded-md border border-roxa-200 bg-roxa-50 px-2.5 py-1 text-xs font-medium text-roxa-800 hover:bg-roxa-100 disabled:cursor-not-allowed disabled:opacity-50"
+        disabled
+        title="Geração por IA desativada — migração para OpenAI pendente"
+        className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-md border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-400"
       >
-        {pending ? (
-          <Loader2 className="h-3 w-3 animate-spin" />
-        ) : (
-          <Sparkles className="h-3 w-3" />
-        )}
-        {pending ? "Gerando…" : "Gerar com IA"}
+        <Sparkles className="h-3 w-3" />
+        Gerar com IA
       </button>
-      {error && (
-        <p className="text-[11px] text-red-600">{error}</p>
-      )}
+      <p className="text-[11px] text-slate-500">
+        Desativado: rodava na Anthropic, que saiu do sistema. Migração para OpenAI pendente.
+      </p>
     </div>
   );
 }

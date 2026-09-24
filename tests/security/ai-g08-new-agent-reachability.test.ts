@@ -214,7 +214,8 @@ describe("G0.8 §15 — kill switch sobre o agente novo, agora que ele existe", 
       await desligarTudo();
       observado.push((await decidirDonoDaResposta({ telefone: TEL, mensagemEm: new Date(), conversaEntregueAHumano: false })).dono);
     }
-    expect(observado).toEqual(["NEW_AGENT", "LEGACY", "NEW_AGENT", "LEGACY", "NEW_AGENT", "LEGACY"]);
+    // Sem legado, o outro lado do ciclo e o silencio.
+    expect(observado).toEqual(["NEW_AGENT", "NONE", "NEW_AGENT", "NONE", "NEW_AGENT", "NONE"]);
   });
 
   it("marca d'água: mensagem anterior à ativação não é do agente novo", async () => {

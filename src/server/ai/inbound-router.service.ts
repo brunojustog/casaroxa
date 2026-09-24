@@ -29,8 +29,6 @@ export async function decidirDonoDaResposta(msg: EntradaDaMensagem): Promise<Rot
     aiRolloutMode: string | null;
     aiRolloutAllowlist: string | null;
     aiActivationAt: Date | null;
-    aiAttendantEnabled: boolean;
-    aiAttendantTestPhones: string | null;
   } | null;
 
   try {
@@ -40,8 +38,6 @@ export async function decidirDonoDaResposta(msg: EntradaDaMensagem): Promise<Rot
         aiRolloutMode: true,
         aiRolloutAllowlist: true,
         aiActivationAt: true,
-        aiAttendantEnabled: true,
-        aiAttendantTestPhones: true,
       },
     });
   } catch {
@@ -63,10 +59,6 @@ export async function decidirDonoDaResposta(msg: EntradaDaMensagem): Promise<Rot
       modo: s?.aiRolloutMode ?? null,
       allowlist: s?.aiRolloutAllowlist ?? null,
       ativadoEm: s?.aiActivationAt ?? null,
-    },
-    legado: {
-      habilitado: s?.aiAttendantEnabled ?? false,
-      telefonesDeTeste: s?.aiAttendantTestPhones ?? null,
     },
   });
 }

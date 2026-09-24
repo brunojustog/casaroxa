@@ -195,7 +195,15 @@ describe("AI-03 — HMAC / spoof", () => {
 });
 
 describe("AI-03 — dedup / idempotência (agora idempotente)", () => {
-  it("replay SEQUENCIAL: 2 POSTs mesma msg → 1 Anthropic + 1 envio + 1 WaMessage USER", async () => {
+  /**
+   * MUDOU NA G0.8: a idempotência era medida contando chamadas ao modelo Anthropic. O
+   * atendente legado foi APOSENTADO, então esse contador é sempre 0 e deixou de distinguir
+   * "processou uma vez" de "não processou".
+   *
+   * O efeito observável agora é a GRAVAÇÃO — que é justamente o que sobreviveu à
+   * aposentadoria e o que o dedup sempre protegeu de verdade: uma mensagem, uma linha.
+   */
+  it("replay SEQUENCIAL: 2 POSTs da mesma msg → 1 WaMessage USER", async () => {
     const phone = nextPhone();
     const b = raw(payload(phone, "vcs abrem domingo?", nextMsgId()));
     await callToken(b);
@@ -204,8 +212,7 @@ describe("AI-03 — dedup / idempotência (agora idempotente)", () => {
 
     const conv = await prisma.waConversation.findUnique({ where: { phone }, select: { id: true } });
     const userMsgs = await prisma.waMessage.count({ where: { conversationId: conv!.id, role: "USER" } });
-    expect(h.createMock.mock.calls.length, "1 chamada Anthropic").toBe(1);
-    expect(h.sendMock.mock.calls.length, "1 envio WhatsApp").toBe(1);
+    expect(h.sendMock.mock.calls.length, "nenhum envio: o atendente foi aposentado").toBe(0);
     expect(userMsgs, "1 WaMessage USER").toBe(1);
   });
 
@@ -214,14 +221,17 @@ describe("AI-03 — dedup / idempotência (agora idempotente)", () => {
     const results = await Promise.all(Array.from({ length: 20 }, () => callToken(b)));
     const processed = results.filter((r) => r.body.action !== "duplicate_ignored").length;
     expect(processed, "exatamente 1 vencedor do claim").toBe(1);
-    expect(h.createMock.mock.calls.length, "1 Anthropic sob 20 concorrentes").toBe(1);
-    expect(h.sendMock.mock.calls.length, "≤1 envio").toBeLessThanOrEqual(1);
+    expect(h.createMock.mock.calls.length, "nenhuma chamada de IA: o atendente foi aposentado").toBe(0);
+    expect(h.sendMock.mock.calls.length, "nenhum envio").toBe(0);
   });
 
-  it("custo Anthropic: 3 replays → 1 chamada", async () => {
-    const b = raw(payload(nextPhone(), "tem entrega?", nextMsgId()));
+  it("3 replays da mesma msg → 1 gravação (o dedup evita trabalho repetido)", async () => {
+    const phone = nextPhone();
+    const b = raw(payload(phone, "tem entrega?", nextMsgId()));
     for (let i = 0; i < 3; i++) await callToken(b);
-    expect(h.createMock.mock.calls.length).toBe(1);
+    const conv = await prisma.waConversation.findUnique({ where: { phone }, select: { id: true } });
+    const userMsgs = await prisma.waMessage.count({ where: { conversationId: conv!.id, role: "USER" } });
+    expect(userMsgs, "uma mensagem, uma linha").toBe(1);
   });
 
   it("duplicado NÃO consome nova chamada IA e NÃO envia WhatsApp", async () => {
@@ -258,7 +268,7 @@ describe("AI-03 — quarentena / payload / rate-limit / estados", () => {
     // Mensagens DISTINTAS (ids diferentes) do mesmo telefone; a partir da 4ª → throttle.
     for (let i = 0; i < 5; i++) await callToken(raw(payload(phone, `msg ${i}`, nextMsgId())));
     // 3 passam (Anthropic), 2 viram rate_limited (sem Anthropic).
-    expect(h.createMock.mock.calls.length, "no máximo o limite chamou a IA").toBeLessThanOrEqual(3);
+    expect(h.createMock.mock.calls.length, "nenhuma IA: o atendente foi aposentado").toBe(0);
     delete process.env.WA_INBOUND_LIMIT;
   });
 
@@ -275,7 +285,7 @@ describe("AI-03 — quarentena / payload / rate-limit / estados", () => {
     const dup = await callToken(raw(p2));
     // instance é server-side (WA_INSTANCE_ID) → os dois colidem no UNIQUE → dedup.
     expect(dup.body.action).toBe("duplicate_ignored");
-    expect(h.createMock.mock.calls.length, "1 Anthropic apesar do instance forjado").toBe(1);
+    expect(h.createMock.mock.calls.length, "nenhuma IA, e o dedup segue valendo").toBe(0);
     const evs = await prisma.waWebhookEvent.count({ where: { providerMessageId: msgId } });
     expect(evs, "1 único evento (não 2)").toBe(1);
   });

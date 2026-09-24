@@ -24,22 +24,17 @@ const semComentarios = (t: string) =>
 const PRODUCAO = ["src/app", "src/server", "src/components", "src/lib", "src/domain", "src/ai"];
 
 /**
- * Os TRÊS usos legados de Anthropic que existem hoje, medidos na G0.8-RESET.
+ * Lista dos usos legados de Anthropic ainda vivos.
  *
- * Cada linha é uma dívida com destino já decidido:
- *
- *   attendant.service    → APOSENTAR (substituído pelo agente novo)
- *   chat.service         → APOSENTAR (nunca completou uma chamada em produção)
- *   description.service  → decidir: migrar para OpenAI ou desativar
+ * ESTADO NA G0.8-OPENAI-ONLY: a lista está VAZIA. Os três usos foram fechados —
+ *   attendant.service    APOSENTADO  (sucedido pelo agente OpenAI)
+ *   chat.service         APOSENTADO  (nunca completou uma chamada em produção)
+ *   description.service  DESATIVADO  (aviso explícito na UI, migração em GO próprio)
  *
  * Quando um deles sair, REMOVA a linha daqui. Se a lista ficar vazia, o `@anthropic-ai/sdk`
  * pode sair do `package.json` — e o teste do fim deste arquivo cobra exatamente isso.
  */
-const LEGADO_ANTHROPIC_CONHECIDO = [
-  "src/server/ai/attendant.service.ts",
-  "src/server/ai/chat.service.ts",
-  "src/server/ai/description.service.ts",
-] as const;
+const LEGADO_ANTHROPIC_CONHECIDO = [] as const;
 
 function arquivosDe(dir: string): string[] {
   const abs = path.join(RAIZ, dir);
