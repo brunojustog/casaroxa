@@ -51,3 +51,4 @@ secrets/
 scripts/shadow/state/
 scripts/historico/raw/
 scripts/historico/derived/
+tests/security/.ultimo-relatorio.json

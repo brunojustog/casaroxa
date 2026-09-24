@@ -15,6 +15,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "@/lib/prisma";
+import { decidirDonoDaResposta } from "./inbound-router.service";
 import { sendText } from "@/server/services/whatsapp.service";
 import { getAllStockBalances } from "@/server/services/stock.service";
 import { nomeDosDias } from "@/lib/weekday";
@@ -264,10 +265,10 @@ export async function handleIncomingWaMessage(
     const phone = normalizePhone(msg.phone);
     if (phone.length < 12) return { action: "ignored_bad_phone" };
 
-    const settings = await prisma.settings.findUniqueOrThrow({
-      where: { id: 1 },
-      select: { aiAttendantEnabled: true, aiAttendantTestPhones: true },
-    });
+    // A leitura de Settings que existia aqui saiu junto com os três `if` que ela
+    // alimentava: quem lê o alcance agora é o roteador, uma vez por mensagem, logo depois
+    // da gravação. Mantê-la seria uma segunda leitura capaz de divergir da decisão.
+
     // Conversa (vincula Customer por telefone quando existir).
     // IMPORTANTE: gravamos SEMPRE — mesmo com a IA desligada ou fora do modo
     // teste — pra não perder o histórico nem a ORIGEM (anúncio) do cliente.
@@ -313,28 +314,39 @@ export async function handleIncomingWaMessage(
       });
     }
 
-    await prisma.waMessage.create({
+    const registrada = await prisma.waMessage.create({
       data: { conversationId: conv.id, role: "USER", content: text },
     });
 
     // ---- Daqui pra baixo é a RESPOSTA da IA (conversa/origem já gravadas) ----
-    if (!settings.aiAttendantEnabled) return { action: "stored_disabled" };
+    //
+    // G0.5 §13/§15 — PONTO ÚNICO DE DECISÃO DE POSSE.
+    //
+    // Aqui havia três `if` independentes (atendente ligado, lista de teste, conversa
+    // assumida). Independentes é o problema: no dia em que o agente novo ganhar um
+    // caminho de import, um quarto `if` em outro arquivo produziria DUAS respostas para
+    // a mesma mensagem, e nenhum teste pegaria isso.
+    //
+    // A decisão agora é uma só, determinística, ANTES de qualquer geração — e devolve os
+    // MESMOS rótulos de antes, para não mexer no que o webhook registra. A equivalência
+    // com os três `if` originais é provada por varredura exaustiva em
+    // `tests/security/ai-g05-inbound-owner.test.ts` (864 estados).
+    //
+    // `registrada.createdAt` é a chegada REAL da mensagem, não "agora": é o que sustenta
+    // a marca d'água do AI-SAFE-003 se um dia isto for chamado sobre algo represado.
+    const rota = await decidirDonoDaResposta({
+      telefone: phone,
+      mensagemEm: registrada.createdAt,
+      conversaEntregueAHumano: conv.handedOff,
+    });
 
-    // Modo teste: a IA só responde aos números autorizados (mas a conversa
-    // de qualquer número já foi registrada acima).
-    const testPhones = (settings.aiAttendantTestPhones ?? "")
-      .split(/[,;\s]+/)
-      .map((p) => p.replace(/\D/g, ""))
-      .filter((p) => p.length >= 10);
-    if (
-      testPhones.length > 0 &&
-      !testPhones.some((p) => phone.endsWith(p) || p.endsWith(phone))
-    ) {
-      return { action: "stored_not_in_test" };
+    if (rota.dono !== "LEGACY") {
+      // NEW_AGENT ainda NÃO tem caminho de import em produção (prova em
+      // `ai-g0-inert-boundary.test.ts`). Enquanto não tiver, posse do agente novo
+      // significa silêncio NOMEADO — nunca cair no legado por omissão, que é justamente
+      // como nasceria uma resposta dupla.
+      return { action: rota.codigo };
     }
-
-    // Conversa entregue pra humano: IA fica quieta.
-    if (conv.handedOff) return { action: "handed_off_silent" };
 
     // Atalho de handoff sem gastar token.
     if (HANDOFF_PATTERNS.test(text)) {
