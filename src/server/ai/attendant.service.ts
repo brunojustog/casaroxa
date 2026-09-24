@@ -340,11 +340,23 @@ export async function handleIncomingWaMessage(
       conversaEntregueAHumano: conv.handedOff,
     });
 
+    // G0.8 — o agente novo agora tem CAMINHO REAL. A posse dele leva ao runtime dele, e
+    // não a um silêncio genérico. Continua inalcançável por Settings (rollout OFF), o que
+    // é outra coisa: o caminho existe, a porta está fechada.
+    if (rota.dono === "NEW_AGENT") {
+      const { atenderComAgenteNovo } = await import("./new-agent-bridge");
+      return await atenderComAgenteNovo({
+        conversationId: conv.id,
+        telefone: phone,
+        customerId: customer?.id ?? null,
+        mensagem: text,
+        motivoDaPosse: rota.motivo,
+      });
+    }
+
+    // HUMAN e NONE: silêncio NOMEADO. Nunca cair no legado por omissão — é assim que
+    // nasceria uma resposta dupla.
     if (rota.dono !== "LEGACY") {
-      // NEW_AGENT ainda NÃO tem caminho de import em produção (prova em
-      // `ai-g0-inert-boundary.test.ts`). Enquanto não tiver, posse do agente novo
-      // significa silêncio NOMEADO — nunca cair no legado por omissão, que é justamente
-      // como nasceria uma resposta dupla.
       return { action: rota.codigo };
     }
 

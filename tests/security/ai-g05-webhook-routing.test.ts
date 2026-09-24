@@ -197,9 +197,10 @@ describe("G0.5 §15 — resposta dupla é impossível: legado + novo <= 1", () =
 
     const r = await enviar(TEL_ROTEADO, "quanto custa o frango?");
 
-    // O agente novo vence a precedência — e, como ainda não tem caminho de import,
-    // posse dele significa SILÊNCIO NOMEADO. O legado NÃO entra por omissão.
-    expect(r.action).toBe("new_agent_owner");
+    // O agente novo vence a precedência. Desde a G0.8 ele TEM caminho real, então a posse
+    // leva ao runtime dele — sem credencial, isso termina num bloqueio nomeado. O que não
+    // muda, e é o ponto do teste, é que o legado NÃO entra por omissão.
+    expect(r.action).toMatch(/^new_agent_/);
     expect((await contarGeracao()).total, "o legado não pode ter gerado nada").toBe(antes.total);
   });
 
@@ -216,7 +217,8 @@ describe("G0.5 §15 — resposta dupla é impossível: legado + novo <= 1", () =
     const acoes = new Set<string>();
     for (let i = 0; i < 20; i++) acoes.add((await enviar(TEL_ROTEADO, `pergunta ${i}`)).action);
 
-    expect([...acoes]).toEqual(["new_agent_owner"]);
+    expect([...acoes]).toHaveLength(1);
+    expect([...acoes][0]).toMatch(/^new_agent_/);
     expect((await contarGeracao()).total).toBe(antes.total);
   });
 });

@@ -18,6 +18,23 @@ import path from "node:path";
  * Este arquivo prova as duas camadas e prova que ninguém as removeu.
  */
 
+
+/**
+ * A garantia desta camada NÃO é "process.env está vazio" — é "não há credencial que
+ * autentique num provedor".
+ *
+ * A distinção apareceu na G0.8: `.env.staging` define um placeholder de 19 caracteres, e
+ * o `ai-03` define outro ("sk-ant-teste-fake") de propósito para exercitar o atendente com
+ * o SDK mockado. Nenhum dos dois autentica em lugar nenhum. Exigir ausência total quebrava
+ * testes legítimos sem tornar nada mais seguro.
+ *
+ * Chave real de Anthropic/OpenAI passa de 100 caracteres; o limiar de 40 separa as duas
+ * famílias com folga.
+ */
+const LIMIAR_DE_CREDENCIAL_REAL = 40;
+const credencialReal = (nome: string) => (process.env[nome] ?? "").length >= LIMIAR_DE_CREDENCIAL_REAL;
+const semCredencialReal = (nome: string) => (credencialReal(nome) ? "REAL PRESENTE" : "SEM CREDENCIAL REAL");
+
 const RAIZ = path.resolve(__dirname, "../..");
 const CONFIGS = [
   "vitest.config.ts",
@@ -52,9 +69,9 @@ describe("§A3 camada 1 — o provedor REAL é irresolvível em teste", () => {
 });
 
 describe("§A3 camada 2 — nenhuma credencial real no ambiente da suíte", () => {
-  it("ANTHROPIC_API_KEY e OPENAI_API_KEY estão ausentes", () => {
-    expect(process.env.ANTHROPIC_API_KEY ? "PRESENTE" : "AUSENTE").toBe("AUSENTE");
-    expect(process.env.OPENAI_API_KEY ? "PRESENTE" : "AUSENTE").toBe("AUSENTE");
+  it("nenhuma credencial REAL de provedor no ambiente", () => {
+    expect(semCredencialReal("ANTHROPIC_API_KEY")).toBe("SEM CREDENCIAL REAL");
+    expect(semCredencialReal("OPENAI_API_KEY")).toBe("SEM CREDENCIAL REAL");
   });
 
   /**
@@ -64,8 +81,31 @@ describe("§A3 camada 2 — nenhuma credencial real no ambiente da suíte", () =
    */
   it("importar @prisma/client NÃO traz a credencial de volta", async () => {
     await import("@prisma/client");
-    expect(process.env.ANTHROPIC_API_KEY ? "PRESENTE" : "AUSENTE").toBe("AUSENTE");
-    expect(process.env.OPENAI_API_KEY ? "PRESENTE" : "AUSENTE").toBe("AUSENTE");
+    expect(semCredencialReal("ANTHROPIC_API_KEY")).toBe("SEM CREDENCIAL REAL");
+    expect(semCredencialReal("OPENAI_API_KEY")).toBe("SEM CREDENCIAL REAL");
+  });
+
+  /**
+   * O caso que a versão anterior deste arquivo NÃO pegava, e que existia de verdade.
+   *
+   * O dotenv do Prisma roda na CONSTRUÇÃO do client, não no import do pacote. Enquanto o
+   * setup só importava `@prisma/client`, um arquivo de teste que importasse `@/lib/prisma`
+   * (que constrói o singleton) fazia a chave REAL voltar — 108 caracteres, medidos.
+   */
+  it("CONSTRUIR o client do Prisma também não traz a credencial de volta", async () => {
+    const { prisma } = await import("@/lib/prisma");
+    expect(prisma).toBeTruthy();
+    expect(semCredencialReal("ANTHROPIC_API_KEY")).toBe("SEM CREDENCIAL REAL");
+    expect(semCredencialReal("OPENAI_API_KEY")).toBe("SEM CREDENCIAL REAL");
+  });
+
+  it("a chave de 108 caracteres do .env NUNCA sobrevive no ambiente da suíte", () => {
+    for (const nome of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) {
+      expect(
+        (process.env[nome] ?? "").length,
+        `${nome} com valor longo = credencial real vazou para a suíte`,
+      ).toBeLessThan(LIMIAR_DE_CREDENCIAL_REAL);
+    }
   });
 
   it("o .env do projeto TEM a credencial — ou seja, o teste acima não passa por vacuidade", () => {
@@ -91,9 +131,10 @@ describe("§A3 — as duas camadas não podem ser removidas em silêncio", () =>
     expect(txt).toMatch(/AI_TEST_ALLOW_REAL_PROVIDER/);
   });
 
-  it("o setup importa o Prisma ANTES de limpar — a ordem é a correção", () => {
+  it("o setup CONSTRÓI o client antes de limpar — a ordem é a correção", () => {
     const txt = fs.readFileSync(path.join(RAIZ, "tests/setup-segredos.ts"), "utf8");
-    const iImport = txt.indexOf('import "@prisma/client"');
+    // `@/lib/prisma`, não `@prisma/client`: o dotenv roda na construção, não no import.
+    const iImport = txt.indexOf('import "@/lib/prisma"');
     const iDelete = txt.indexOf("delete process.env");
     expect(iImport).toBeGreaterThan(-1);
     expect(iDelete).toBeGreaterThan(-1);
