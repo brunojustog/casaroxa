@@ -21,14 +21,25 @@
  *   uma vulnerabilidade conhecida não deve depender de ninguém escrever um segundo caller
  *   distraído. Quem quiser saber se o legado pode responder pergunta AQUI.
  *
- * O QUE **NÃO** MUDA (§4: "preservar matching controlado de telefone já estabelecido"):
+ * G0.8-PRE §B — O CASAMENTO DE TELEFONE FOI ENDURECIDO.
  *
- *   A comparação de telefone continua sendo a mesma (`endsWith` nos dois sentidos, sobre
- *   dígitos). Ela é frouxa — "9999" casaria com qualquer número terminado em 9999 — e isso
- *   segue registrado como fraqueza conhecida. Mas é o casamento que o telefone de teste do
- *   Bruno usa hoje em produção, e trocá-lo de carona nesta correção arriscaria justamente
- *   o caso que precisa continuar funcionando. Endurecer o casamento é outro GO.
+ * Até aqui a comparação era `endsWith` nos dois sentidos sobre dígitos crus. Isso é frouxo
+ * de um jeito que importa num portão de alcance: um número curto na lista casava com
+ * QUALQUER telefone terminado nele — "9999" pegaria a base inteira que termina em 9999.
+ * Na G0.7 ficou registrado como dívida bloqueante (`PHONE-ELIGIBILITY-HARDENING`), porque
+ * trocá-lo no meio do deploy inerte arriscaria o único caso que precisava continuar vivo.
+ *
+ * Agora ele usa a MESMA autoridade do rollout novo (`src/domain/ai-rollout.ts`):
+ * `lerAllowlist` para interpretar a lista e `mesmoTelefone` para comparar — DDD + número
+ * exatos, com a tolerância CONTROLADA do nono dígito (14 9 9663-2710 == 14 9663-2710) e
+ * nada de sufixo arbitrário.
+ *
+ * Não há segundo algoritmo: a lista do legado e a allowlist do agente novo passam pelo
+ * mesmo núcleo. Era essa duplicação que permitia as duas se comportarem diferente sem
+ * ninguém notar.
  */
+
+import { lerAllowlist, mesmoTelefone, normalizarTelefone } from "./ai-rollout";
 
 export type ElegibilidadeLegado =
   /** Pode responder. */
@@ -54,11 +65,10 @@ export type EntradaDeElegibilidade = {
  * `LISTA_VAZIA` — e com a regra nova isso é ninguém, não todos.
  */
 export function lerTelefonesDeTeste(bruto: unknown): string[] {
-  if (typeof bruto !== "string") return [];
-  return bruto
-    .split(/[,;\s]+/)
-    .map((p) => p.replace(/\D/g, ""))
-    .filter((p) => p.length >= 10);
+  // Mesmo núcleo da allowlist do rollout: cada entrada vira DDD+número canônico ou é
+  // descartada. Lista malformada não tem nenhuma entrada válida — e, desde a G0.6, isso
+  // é NINGUÉM, não todos.
+  return lerAllowlist(bruto);
 }
 
 export function elegibilidadeDoLegado(e: EntradaDeElegibilidade): ElegibilidadeLegado {
@@ -69,10 +79,11 @@ export function elegibilidadeDoLegado(e: EntradaDeElegibilidade): ElegibilidadeL
   // AI-SAFE-001 FECHADO. Era aqui que a lista vazia liberava todo mundo.
   if (lista.length === 0) return "LISTA_VAZIA";
 
-  const telefone = e.telefone.replace(/\D/g, "");
-  if (!telefone) return "FORA_DA_LISTA";
+  const telefone = normalizarTelefone(e.telefone);
+  if (telefone === null) return "FORA_DA_LISTA";
 
-  const casa = lista.some((p) => telefone.endsWith(p) || p.endsWith(telefone));
+  // Comparação canônica: nunca `endsWith` solto.
+  const casa = lista.some((p) => mesmoTelefone(p, telefone));
   return casa ? "ELEGIVEL" : "FORA_DA_LISTA";
 }
 

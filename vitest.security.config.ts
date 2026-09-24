@@ -22,6 +22,7 @@ if (!env.DATABASE_URL || !env.DATABASE_URL.includes("5544")) {
 
 export default defineConfig({
   test: {
+    setupFiles: ["./tests/setup-segredos.ts"],
     environment: "node",
     globals: false,
     include: ["tests/security/**/*.test.ts"],
@@ -54,18 +55,23 @@ export default defineConfig({
     server: { deps: { inline: [/next-auth/, /@auth\/core/] } },
   },
   resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
+    alias: [
+      /**
+       * G0.8-PRE §A3 — o SDK REAL nao existe em teste (tests/fakes/provedor-proibido.ts).
+       *
+       * Forma de ARRAY com regex de propósito: alias em objeto casa por PREFIXO, e isso
+       * quebrava `openai/helpers/zod` (virava `<fake>/helpers/zod`). `^openai$` bloqueia o
+       * cliente sem sequestrar os subcaminhos do pacote.
+       */
+      { find: /^@anthropic-ai\/sdk$/, replacement: path.resolve(__dirname, "./tests/fakes/provedor-proibido.ts") },
+      { find: /^openai$/, replacement: path.resolve(__dirname, "./tests/fakes/provedor-proibido.ts") },
+      { find: "@/", replacement: path.resolve(__dirname, "./src") + "/" },
       /**
        * `next-auth` importa `next/server` sem extensão. O bundler do Next resolve; o Node
        * puro do vitest não, e o erro só aparece quando um teste alcança a cadeia
        * `stock.service → auth-helpers → auth → next-auth`.
-       *
-       * Isto é resolução de módulo, não teste enfraquecido: aponta para o MESMO arquivo
-       * que produção carrega. A alternativa seria mockar `auth-helpers` — e aí o teste
-       * deixaria de exercitar o código real.
        */
-      "next/server": path.resolve(__dirname, "./node_modules/next/server.js"),
-    },
+      { find: /^next\/server$/, replacement: path.resolve(__dirname, "./node_modules/next/server.js") },
+    ],
   },
 });

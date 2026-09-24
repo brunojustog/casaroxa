@@ -35,9 +35,20 @@ export default defineConfig({
     environment: "happy-dom",
     globals: false,
     include: ["tests/components/**/*.test.tsx"],
-    setupFiles: ["./tests/components/setup.ts"],
+    setupFiles: ["./tests/setup-segredos.ts", "./tests/components/setup.ts"],
   },
   resolve: {
-    alias: { "@": path.resolve(__dirname, "./src") },
+    alias: [
+      /**
+       * G0.8-PRE §A3 — o SDK REAL nao existe em teste (tests/fakes/provedor-proibido.ts).
+       *
+       * Forma de ARRAY com regex de propósito: alias em objeto casa por PREFIXO, e isso
+       * quebrava `openai/helpers/zod` (virava `<fake>/helpers/zod`). `^openai$` bloqueia o
+       * cliente sem sequestrar os subcaminhos do pacote.
+       */
+      { find: /^@anthropic-ai\/sdk$/, replacement: path.resolve(__dirname, "./tests/fakes/provedor-proibido.ts") },
+      { find: /^openai$/, replacement: path.resolve(__dirname, "./tests/fakes/provedor-proibido.ts") },
+      { find: "@/", replacement: path.resolve(__dirname, "./src") + "/" },
+    ],
   },
 });

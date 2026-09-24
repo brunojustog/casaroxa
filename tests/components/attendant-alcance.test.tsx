@@ -43,7 +43,9 @@ describe("painel do atendente — alcance real", () => {
     montar("5514996632710");
     expect(screen.getByText(/Respondendo SÓ aos 1 telefone/i)).toBeTruthy();
     expect(screen.getByText(/MODO TESTE/)).toBeTruthy();
-    expect(screen.getByText(/5514996632710/)).toBeTruthy();
+    // Forma CANONICA (sem DDI) — e exatamente a que o comparador usa. Mostrar o cru
+    // esconderia do Bruno o que o sistema entendeu do que ele digitou.
+    expect(screen.getByText(/14996632710/)).toBeTruthy();
   });
 
   it("dois telefones válidos: conta os dois", () => {

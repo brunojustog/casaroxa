@@ -192,7 +192,7 @@ export function AttendantClient({
             )}
             {!listaVazia && (
               <p className="text-xs text-slate-500">
-                Válidos: {numerosValidos.join(" · ")}
+                Reconhecidos (DDD+número, como o sistema compara): {numerosValidos.join(" · ")}
               </p>
             )}
             {msg && (

@@ -112,21 +112,19 @@ describe("AI-SAFE-001 — o casamento de telefone estabelecido foi PRESERVADO (�
   });
 
   /**
-   * FRAQUEZA CONHECIDA, deliberadamente NÃO corrigida aqui.
+   * G0.8-PRE §B — ESTE TESTE MUDOU DE LADO, e isso é o registro da dívida sendo paga.
    *
-   * O casamento usa `endsWith` nos dois sentidos, então um número curto na lista casa com
-   * qualquer telefone terminado nele. Trocar isso de carona nesta correção arriscaria o
-   * único caso que precisa continuar funcionando — o telefone de teste do Bruno, em
-   * produção, agora mesmo. Endurecer o casamento é outro GO.
+   * Até a G0.7 ele afirmava a fraqueza: "sufixo casa — herdado, não introduzido aqui".
+   * Era honesto (documentava em vez de esconder) e era inaceitável como portão de alcance:
+   * um número curto na lista pegaria qualquer telefone terminado nele.
    *
-   * O teste afirma a fraqueza em vez de escondê-la: se alguém endurecer o casamento, este
-   * teste fica vermelho e a mudança vira decisão consciente.
+   * Agora afirma o contrário. A dívida `PHONE-ELIGIBILITY-HARDENING` está fechada.
    */
-  it("REGISTRADO: o casamento é frouxo por herança, e continua frouxo", () => {
+  it("§B sufixo compartilhado NÃO casa mais", () => {
     expect(
       legadoPodeResponder({ habilitado: true, telefonesDeTeste: "5514996632710", telefone: "996632710" }),
-      "sufixo casa — herdado, não introduzido aqui",
-    ).toBe(true);
+      "numero parcial casava por endsWith ate a G0.7",
+    ).toBe(false);
   });
 });
 
@@ -191,13 +189,78 @@ describe("AI-SAFE-001 — `lerTelefonesDeTeste` descarta lixo, nunca vira curing
   });
 
   it("o que sobra são só dígitos", () => {
+    // Canônico: DDD + número, sem o DDI. Mesma saída de `lerAllowlist` do rollout novo.
     expect(lerTelefonesDeTeste("(14)99663-2710 ; +5514991234567")).toEqual([
       "14996632710",
-      "5514991234567",
+      "14991234567",
     ]);
   });
 
   it("separador é espaço, então espaço DENTRO do número o destrói (ver armadilha acima)", () => {
     expect(lerTelefonesDeTeste("55 14 99663 2710")).toEqual([]);
+  });
+});
+
+/**
+ * G0.8-PRE §B3 — fixtures adversariais do casamento de telefone.
+ *
+ * O portão de alcance é onde um casamento frouxo vira dano: ele decide QUEM recebe
+ * mensagem. Cada caso abaixo é uma forma de alguém entrar na lista sem estar nela.
+ */
+describe("§B3 — casamento canônico de telefone, caso a caso", () => {
+  const LISTA = "5514996632710"; // o número do Bruno, como está em produção
+
+  const casa = (telefone: string) =>
+    legadoPodeResponder({ habilitado: true, telefonesDeTeste: LISTA, telefone });
+
+  it("número canônico exato → CASA", () => {
+    expect(casa("5514996632710")).toBe(true);
+    expect(casa("14996632710")).toBe(true);
+  });
+
+  it("número formatado → CASA (o parser normaliza antes de comparar)", () => {
+    expect(casa("+55 (14) 99663-2710".replace(/\s/g, ""))).toBe(true);
+    expect(casa("(14)99663-2710")).toBe(true);
+  });
+
+  it("variante do nono dígito → CASA (tolerância CONTROLADA, mesmo DDD)", () => {
+    expect(casa("1496632710"), "14 9663-2710 é a mesma linha sem o nono").toBe(true);
+  });
+
+  it("sufixo compartilhado → NÃO CASA", () => {
+    expect(casa("5511996632710"), "outro DDD, mesmo final").toBe(false);
+    expect(casa("996632710"), "só o final").toBe(false);
+    expect(casa("6632710")).toBe(false);
+  });
+
+  it("número parcial → NÃO CASA", () => {
+    expect(casa("551499663")).toBe(false);
+    expect(casa("2710")).toBe(false);
+  });
+
+  it("outro DDD com o mesmo final → NÃO CASA", () => {
+    for (const ddd of ["11", "21", "31", "47", "85"]) {
+      expect(casa(`55${ddd}996632710`), `DDD ${ddd}`).toBe(false);
+    }
+  });
+
+  it("vazio e lixo → NÃO CASA", () => {
+    for (const t of ["", "   ", "abc", "0", "00000000000"]) {
+      expect(casa(t), JSON.stringify(t)).toBe(false);
+    }
+  });
+
+  it("a lista com número CURTO não vira curinga", () => {
+    // "9999" não é telefone válido: é descartado, a lista fica vazia, e lista vazia é
+    // NINGUÉM desde a G0.6. Antes, este era o caminho para atingir a base inteira.
+    for (const telefone of ["5514999999999", "5511988889999", "5514996632710"]) {
+      expect(
+        legadoPodeResponder({ habilitado: true, telefonesDeTeste: "9999", telefone }),
+      ).toBe(false);
+    }
+  });
+
+  it("o número REAL de produção continua elegível (§B2, diff 0)", () => {
+    expect(casa("5514996632710")).toBe(true);
   });
 });

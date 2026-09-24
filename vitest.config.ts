@@ -6,6 +6,7 @@ export default defineConfig({
   // .tsx (tsconfig jsx=preserve) em testes de render SSR. Não altera o build/runtime produtivo (next build não lê este arquivo).
   oxc: { jsx: { runtime: "automatic" } },
   test: {
+    setupFiles: ["./tests/setup-segredos.ts"],
     environment: "node",
     globals: false,
     // `scripts/**` entra aqui porque o harness de eval tambem precisa de teste. O
@@ -19,8 +20,17 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
-    },
+    alias: [
+      /**
+       * G0.8-PRE §A3 — o SDK REAL nao existe em teste (tests/fakes/provedor-proibido.ts).
+       *
+       * Forma de ARRAY com regex de propósito: alias em objeto casa por PREFIXO, e isso
+       * quebrava `openai/helpers/zod` (virava `<fake>/helpers/zod`). `^openai$` bloqueia o
+       * cliente sem sequestrar os subcaminhos do pacote.
+       */
+      { find: /^@anthropic-ai\/sdk$/, replacement: path.resolve(__dirname, "./tests/fakes/provedor-proibido.ts") },
+      { find: /^openai$/, replacement: path.resolve(__dirname, "./tests/fakes/provedor-proibido.ts") },
+      { find: "@/", replacement: path.resolve(__dirname, "./src") + "/" },
+    ],
   },
 });
