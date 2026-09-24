@@ -69,13 +69,22 @@ async function limpar() {
   }
 }
 
-/** Geração medida em efeito: uso de modelo registrado + resposta gravada. */
+/**
+ * Geração medida em EFEITO: resposta gravada nas conversas DESTE teste.
+ *
+ * Contava linhas globais (`aiUsageLog.count()` e todas as `ASSISTANT`) até a campanha do
+ * §7 mostrar o problema: com os arquivos rodando em paralelo contra o mesmo banco, um
+ * contador global mede o trabalho dos outros arquivos junto. O teste passava em série e
+ * acusava "expected 2 to be 1" em paralelo — ou seja, media ruído.
+ *
+ * Escopo por conversa é o que a asserção sempre quis dizer: "o agente respondeu ESTE
+ * cliente?". Nenhum outro arquivo escreve nestes telefones.
+ */
 async function contarGeracao() {
-  const [uso, respostas] = await Promise.all([
-    prisma.aiUsageLog.count(),
-    prisma.waMessage.count({ where: { role: "ASSISTANT" } }),
-  ]);
-  return { uso, respostas, total: uso + respostas };
+  const respostas = await prisma.waMessage.count({
+    where: { role: "ASSISTANT", conversation: { phone: { in: [TEL_ROTEADO, TEL_FORA] } } },
+  });
+  return { respostas, total: respostas };
 }
 
 async function enviar(telefone: string, texto: string) {

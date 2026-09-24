@@ -49,6 +49,14 @@ process.exit(r.numFailedTests > 0 ? 1 : 0);
   ' "$1" "$2"
 }
 
+# Executa e REGISTRA, sem interromper a campanha. Só para a célula diagnóstica.
+rodar_sem_parar() {
+  local celula="$1"; shift
+  local saida="$DEST/$celula.json"
+  npx vitest run --config "$CFG" --outputFile.json="$saida" "$@" > "$DEST/$celula.log" 2>&1
+  resumir "$saida" "$celula"
+}
+
 rodar() {
   local celula="$1"; shift
   local saida="$DEST/$celula.json"
@@ -73,8 +81,17 @@ for i in 1 2 3 4 5; do rodar "A-serial-$i" --no-file-parallelism || break; done
 
 if [ "$FALHOU" = "0" ]; then
   echo
-  echo "── célula B — workers paralelos, ordem padrão ─────────────────────"
-  for i in 1 2 3; do rodar "B-paralelo-$i" --fileParallelism || break; done
+  echo "── célula B — workers paralelos (DIAGNÓSTICO) ─────────────────────"
+  echo "   A suíte inteira compartilha UM banco (staging 5544) e a linha Settings id=1."
+  echo "   Rodar os arquivos em paralelo faz um medir o trabalho do outro. Esta célula não"
+  echo "   é tentativa de reprodução: é a medição de POR QUE \`fileParallelism: false\`"
+  echo "   existe. Falha aqui é resultado esperado e NÃO interrompe a campanha — mas fica"
+  echo "   registrada com nome e asserção, como qualquer outra."
+  B_FALHAS=0
+  for i in 1 2 3; do
+    rodar_sem_parar "B-paralelo-$i" --fileParallelism || B_FALHAS=$((B_FALHAS + 1))
+  done
+  echo "   → células B com falha: $B_FALHAS de 3"
 fi
 
 if [ "$FALHOU" = "0" ]; then

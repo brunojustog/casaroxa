@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { podeResponder, ativarModo, lerConfigDeRollout } from "@/server/ai/rollout.service";
 import { legadoPodeResponder } from "@/domain/legacy-eligibility";
@@ -52,6 +52,23 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+/**
+ * Cada teste monta o proprio estado de rollout.
+ *
+ * Ate a G0.6 este arquivo era uma NARRATIVA: o teste 2 ativava o modo e os testes 3, 4 e 5
+ * contavam com isso. Funciona porque o vitest roda em ordem de declaracao -- ate alguem
+ * embaralhar. A celula C da campanha do §7 embaralhou, e cinco casos caíram de uma vez,
+ * nenhum deles por mudanca no que mediam.
+ *
+ * Teste que depende do teste anterior nao esta medindo o sistema: esta medindo a ordem.
+ */
+beforeEach(async () => {
+  await prisma.settings.update({
+    where: { id: 1 },
+    data: { aiRolloutMode: null, aiRolloutAllowlist: null, aiActivationAt: null },
+  });
+});
+
 async function limpar() {
   await prisma.waMessage
     .deleteMany({ where: { content: { startsWith: PFX } } })
@@ -77,6 +94,7 @@ describe("ligar o agente AGORA não responde o backlog", () => {
   });
 
   it("as 120 mensagens históricas geram ZERO respostas", async () => {
+    await ativarModo("LOW_RISK_AUTO");
     const msgs = await prisma.waMessage.findMany({
       where: { conversationId: conversaId },
       select: { createdAt: true },
@@ -98,6 +116,7 @@ describe("ligar o agente AGORA não responde o backlog", () => {
   });
 
   it("mensagem NOVA, depois da marca, é atendida normalmente", async () => {
+    await ativarModo("LOW_RISK_AUTO");
     const conv = await prisma.waConversation.findUniqueOrThrow({
       where: { id: conversaId },
       select: { phone: true },
@@ -111,6 +130,7 @@ describe("ligar o agente AGORA não responde o backlog", () => {
   });
 
   it("reativar não reabre o passado — a marca só avança", async () => {
+    await ativarModo("LOW_RISK_AUTO");
     const antes = await lerConfigDeRollout();
     await ativarModo("SHADOW");
     const depois = await lerConfigDeRollout();
@@ -191,6 +211,7 @@ describe("AI-SAFE-001 contra o banco de verdade", () => {
   });
 
   it("telefone na allowlist volta a ser atendido", async () => {
+    await ativarModo("TEST_ALLOWLIST");
     await prisma.settings.update({
       where: { id: 1 },
       data: { aiRolloutAllowlist: "5514996632710" },
