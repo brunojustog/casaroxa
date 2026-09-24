@@ -122,6 +122,17 @@ afterEach(async () => {
   await cleanup();
 });
 afterAll(async () => {
+  // Este arquivo escreve `Settings` (linha única, id=1) e NÃO restaurava. Como a suíte de
+  // segurança inteira compartilha o mesmo banco, isso é estado global vazando entre
+  // arquivos — e foi exatamente assim que `ai-safe-003` ficou vermelho sem que nada do que
+  // ele mede tivesse mudado. Deixar como estava seria manter viva a hipótese mais provável
+  // de falha intermitente da suíte.
+  await prisma.settings
+    .update({
+      where: { id: 1 },
+      data: { aiAttendantEnabled: true, aiAttendantTestPhones: null },
+    })
+    .catch(() => {});
   await prisma.$disconnect();
 });
 

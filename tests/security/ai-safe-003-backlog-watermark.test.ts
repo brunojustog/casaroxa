@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { podeResponder, ativarModo, lerConfigDeRollout } from "@/server/ai/rollout.service";
+import { legadoPodeResponder } from "@/domain/legacy-eligibility";
 
 /**
  * AI-SAFE-003 · ligar o agente não pode responder o passado.
@@ -137,22 +138,56 @@ describe("AI-SAFE-001 contra o banco de verdade", () => {
     expect(d.motivo).toMatch(/allowlist vazia/i);
   });
 
-  it("o mesmo estado no campo LEGADO liberaria todos — é o defeito que ficou para trás", async () => {
-    // Documenta a diferença de contrato, sem depender do código legado.
-    const s = await prisma.settings.findUniqueOrThrow({
+  /**
+   * ATUALIZADO NA G0.6 — e o motivo de ter mudado vale mais que o teste.
+   *
+   * Este caso se chamava "o mesmo estado no campo LEGADO liberaria todos — é o defeito que
+   * ficou para trás", e afirmava `legadoLiberariaTodos === true`. Duas coisas estavam
+   * erradas nele:
+   *
+   *   1. O defeito não ficou para trás: o Bruno autorizou fechá-lo na G0.6, e ele está
+   *      fechado. Um teste que afirma a existência de uma vulnerabilidade corrigida vira
+   *      um obstáculo à correção.
+   *
+   *   2. Mais grave: ele LIA o Settings ambiente e tratava isso como fixture. Passava
+   *      porque outro arquivo por acaso deixava a lista vazia. Quando `ai-03` passou a
+   *      escrever uma lista de teste e não restaurar, este caso virou vermelho sem que
+   *      nada do que ele mede tivesse mudado.
+   *
+   * Depender de estado global deixado por outro arquivo é a forma mais comum de falha
+   * intermitente numa suíte que compartilha banco. Agora ele monta o próprio estado.
+   */
+  it("AI-SAFE-001 fechado: o mesmo estado que liberava todos não libera ninguém", async () => {
+    const antes = await prisma.settings.findUniqueOrThrow({
       where: { id: 1 },
       select: { aiAttendantEnabled: true, aiAttendantTestPhones: true },
     });
-    const legadoLiberariaTodos =
-      s.aiAttendantEnabled && (s.aiAttendantTestPhones ?? "").trim() === "";
-    expect(legadoLiberariaTodos).toBe(true);
+    try {
+      // O estado exato do defeito histórico: atendente ligado, lista de teste vazia.
+      await prisma.settings.update({
+        where: { id: 1 },
+        data: { aiAttendantEnabled: true, aiAttendantTestPhones: "" },
+      });
 
-    // Mesmo estado, contrato novo: ninguém.
-    const d = await podeResponder({
-      telefone: "5511900000000",
-      mensagemEm: new Date(Date.now() + 1000),
-    });
-    expect(d.entregar).toBe(false);
+      // Contrato LEGADO, agora fechado na autoridade canônica.
+      expect(
+        legadoPodeResponder({
+          habilitado: true,
+          telefonesDeTeste: "",
+          telefone: "5511900000000",
+        }),
+        "lista vazia liberava TODOS até a G0.6",
+      ).toBe(false);
+
+      // Contrato NOVO: também ninguém, por outro caminho (allowlist vazia).
+      const d = await podeResponder({
+        telefone: "5511900000000",
+        mensagemEm: new Date(Date.now() + 1000),
+      });
+      expect(d.entregar).toBe(false);
+    } finally {
+      await prisma.settings.update({ where: { id: 1 }, data: antes });
+    }
   });
 
   it("telefone na allowlist volta a ser atendido", async () => {
