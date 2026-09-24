@@ -83,10 +83,25 @@ beforeAll(async () => {
   process.env.WA_INSTANCE_ID = INSTANCE;
   process.env.ANTHROPIC_API_KEY = "sk-ant-teste-fake";
   process.env.WA_WEBHOOK_ALLOW_QUERY_TOKEN = "true";
+  // AI-SAFE-001 (G0.6): este teste usava `aiAttendantTestPhones: ""` e dependia do
+  // FAIL-OPEN para chegar na Anthropic — lista vazia liberava todo mundo. Quando a falha
+  // foi fechada, quatro asserções aqui viraram "0 chamadas onde esperava 1".
+  //
+  // Vale registrar o que isso significava: uma suíte de SEGURANÇA tinha, numa fixture,
+  // dependência da própria vulnerabilidade para exercitar o caminho feliz.
+  //
+  // A correção não enfraquece o teste — fortalece: agora ele AUTORIZA explicitamente os
+  // telefones que vai usar. Como `nextPhone()` é determinístico (`551490` + 100000+k), dá
+  // para pré-autorizar o conjunto inteiro num write só, sem tocar nos 22 pontos de uso.
+  const TELEFONES_AUTORIZADOS = Array.from(
+    { length: 400 },
+    (_, k) => `${PFX}${String(100000 + k + 1).slice(0, 6)}`,
+  ).join(",");
+
   await prisma.settings.upsert({
     where: { id: 1 },
-    create: { id: 1, aiAttendantEnabled: true, aiAttendantTestPhones: "" },
-    update: { aiAttendantEnabled: true, aiAttendantTestPhones: "" },
+    create: { id: 1, aiAttendantEnabled: true, aiAttendantTestPhones: TELEFONES_AUTORIZADOS },
+    update: { aiAttendantEnabled: true, aiAttendantTestPhones: TELEFONES_AUTORIZADOS },
   });
   await cleanup();
 });
