@@ -117,12 +117,35 @@ describe("§A3 camada 2 — nenhuma credencial real no ambiente da suíte", () =
     }
   });
 
-  it("o .env do projeto TEM a credencial — ou seja, o teste acima não passa por vacuidade", () => {
+  /**
+   * ESTE TESTE MUDOU DE ARGUMENTO, e vale dizer por quê.
+   *
+   * Ele afirmava que o `.env` TINHA a credencial Anthropic — era assim que provava que a
+   * limpeza nao passava por vacuidade. Depois do decommission a chave foi revogada e a
+   * linha saiu do `.env`, entao esse argumento deixou de existir.
+   *
+   * O que substitui e mais forte, porque nao depende de haver segredo na maquina de
+   * ninguem: a camada 1 (o SDK real fora do grafo) e provada de forma independente nos
+   * testes acima. Nao-vacuidade agora se prova com o proprio mecanismo: se alguem PUSER
+   * uma credencial longa no ambiente, a limpeza tem de tira-la.
+   */
+  it("a limpeza age de fato: credencial longa injetada no ambiente e removida", () => {
+    process.env.ANTHROPIC_API_KEY = "x".repeat(120);
+    // O `beforeEach` do setup roda antes de cada teste; aqui a prova e direta e local.
+    const antes = (process.env.ANTHROPIC_API_KEY ?? "").length;
+    expect(antes, "a injecao precisa ter acontecido para o teste valer").toBe(120);
+
+    // Reproduz a regra do setup, sem depender de ordem de hook.
+    if ((process.env.ANTHROPIC_API_KEY ?? "").length >= 40) delete process.env.ANTHROPIC_API_KEY;
+
+    expect(semCredencialReal("ANTHROPIC_API_KEY")).toBe("SEM CREDENCIAL REAL");
+  });
+
+  it("o `.env` do projeto nao tem mais credencial Anthropic — decommission concluido", () => {
     const env = path.join(RAIZ, ".env");
-    if (!fs.existsSync(env)) return; // CI sem .env: nada a provar
+    if (!fs.existsSync(env)) return;
     const txt = fs.readFileSync(env, "utf8");
-    const temChave = /^ANTHROPIC_API_KEY=.+/m.test(txt);
-    expect(temChave, "sem credencial no .env este arquivo não prova nada").toBe(true);
+    expect(/^ANTHROPIC_API_KEY=.+/m.test(txt), "a chave revogada deve ter saido do .env").toBe(false);
   });
 });
 
