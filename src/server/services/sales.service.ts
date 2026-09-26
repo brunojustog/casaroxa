@@ -28,6 +28,7 @@ import type Decimal from "decimal.js";
 import { BusinessError } from "@/server/auth-helpers";
 import { toDecimal, sumDecimal } from "@/lib/decimal";
 import { computeBasePayable, computeSettlementTarget, computeRemaining, PayableError, formatPayableBRL as brl } from "@/domain/payable";
+import { vendaEhEntrega, mensagemPedidoPronto } from "@/domain/venda-entrega";
 import { applyEarnForSale, reverseLoyaltyForCancelledSale } from "./loyalty.service";
 import { sendText } from "./whatsapp.service";
 import { enqueueOutbound, OUTBOUND_PURPOSE } from "./outbound-notification.service";
@@ -1462,6 +1463,10 @@ export async function setSaleProgress(
         customer: { select: { phone: true } },
         // B2.5 (R1/R7): relação REAL (nunca notes) → esta Sale é a sombra de uma encomenda?
         orderRequest: { select: { id: true } },
+        // UX-MSG-ENTREGA (26/09/2026): o aviso de "pronto" da venda pura precisa saber se é
+        // entrega ou retirada — a Sale não tem modalidade, então o sinal vem do item de taxa
+        // de entrega (+ a linha `Endereço:` das observações). Ver domain/venda-entrega.ts.
+        items: { select: { product: { select: { name: true } }, combo: { select: { name: true } } } },
       },
     });
     if (!sale) throw new BusinessError("Venda não encontrada.");
@@ -1559,12 +1564,22 @@ export async function setSaleProgress(
         if (!isEncomenda) {
           // Venda pura: "pronto" migrado para o outbox durável (SALE_READY), NA MESMA tx do claim.
           // UNIQUE(SALE_READY, SALE, saleId) → retry/concorrência não duplica. Worker entrega depois.
+          // UX-MSG-ENTREGA: entrega não manda o cliente buscar na loja — avisa que a moto saiu.
+          const ehEntrega = vendaEhEntrega({
+            itemNames: sale.items.map((i) => i.product?.name ?? i.combo?.name ?? null),
+            notes: sale.notes,
+          });
           await enqueueOutbound(tx, {
             purpose: OUTBOUND_PURPOSE.SALE_READY,
             aggregateType: "SALE",
             aggregateId: saleId,
             recipient: phone,
-            message: `Pedido #${sale.number} *pronto* 🍗 ${customer}, pode buscar! ${tracking ?? ""}`,
+            message: mensagemPedidoPronto({
+              numero: sale.number,
+              cliente: customer,
+              ehEntrega,
+              tracking,
+            }),
           });
         }
         // Sale de encomenda → SUPRIMIDO (R1): o ORDER_REQUEST_READY da OrderRequest é o único "pronto".
