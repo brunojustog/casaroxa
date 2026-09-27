@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { contarHoje } from "@/domain/hoje-filtro";
 import { toNumber, toDecimal, roundMoney } from "@/lib/decimal";
 import {
   canonicalId, parseCanonicalId, deriveOrigin, deriveOperationalStatus, type OperationalDivergence,
@@ -435,6 +436,13 @@ export interface TodayResult {
   today: TodayItem[];      // não-terminais, refDate = hoje (fila principal), asc por refDate
   overdue: TodayItem[];    // não-terminais, refDate < hoje (atrasados), asc
   review: TodayItem[];     // F1.1-UX: DIVERGENTES (diagnóstico humano; fora da fila ativa; sem ação automática)
+  /**
+   * ENTREGUES de hoje. Antes só existia o contador; os itens eram descartados.
+   * Passaram a ser devolvidos quando os cartões do `/hoje` viraram FILTRO — um cartão
+   * clicável que não consegue mostrar a própria lista é pior que um cartão estático.
+   */
+  completedToday: TodayItem[];
+  /** Derivado de `completedToday` — nunca contado à parte, para não poder divergir. */
   completedTodayCount: number;
   counts: { revisao: number; aguardando: number; emProducao: number; prontos: number; emEntrega: number; atrasados: number };
   totalOrders: number;     // fila ativa (today + overdue)
@@ -497,7 +505,7 @@ export async function listToday(
   const today: TodayItem[] = [];
   const overdue: TodayItem[] = [];
   const review: TodayItem[] = [];
-  let completedTodayCount = 0;
+  const completedToday: TodayItem[] = [];
   for (const it of all) {
     const bucket = dayBucket(refDate(it), now);
     if (bucket === "future") continue; // defensivo (query já limita a < end)
@@ -506,7 +514,7 @@ export async function listToday(
     if (it.consistency === "DIVERGENT") { review.push(it); continue; }
     const terminal = it.status === "ENTREGUE" || it.status === "CANCELADO";
     if (terminal) {
-      if (bucket === "today" && it.status === "ENTREGUE") completedTodayCount++;
+      if (bucket === "today" && it.status === "ENTREGUE") completedToday.push(it);
       continue;
     }
     (bucket === "today" ? today : overdue).push(it);
@@ -516,17 +524,25 @@ export async function listToday(
   today.sort(byRef);
   overdue.sort(byRef);
   review.sort(byRef);
+  completedToday.sort(byRef);
 
   const queue = [...today, ...overdue];
+  // Os contadores derivam da MESMA função que a tela usa para filtrar
+  // (`src/domain/hoje-filtro.ts`). Antes eram calculados aqui à mão, e isso era uma
+  // segunda definição do que significa "em produção" — o tipo de duplicação que deixa o
+  // placar e a lista discordarem sem ninguém notar.
+  const listas = { today, overdue, review, completedToday };
   return {
-    today, overdue, review, completedTodayCount,
+    today, overdue, review,
+    completedToday,
+    completedTodayCount: completedToday.length,
     counts: {
-      revisao: review.length,
-      aguardando: queue.filter((i) => i.status === "RECEBIDO" || i.status === "CONFIRMADO").length,
-      emProducao: queue.filter((i) => i.status === "EM_PRODUCAO").length,
-      prontos: queue.filter((i) => i.status === "PRONTO").length,
-      emEntrega: queue.filter((i) => i.status === "EM_ENTREGA").length,
-      atrasados: overdue.length,
+      revisao: contarHoje(listas, "revisao"),
+      aguardando: contarHoje(listas, "aguardando"),
+      emProducao: contarHoje(listas, "producao"),
+      prontos: contarHoje(listas, "prontos"),
+      emEntrega: contarHoje(listas, "entrega"),
+      atrasados: contarHoje(listas, "atrasados"),
     },
     totalOrders: queue.length,
     itemTotal: queue.reduce((s, i) => s + i.itemCount, 0),

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { listToday, type OperationalActor } from "@/server/services/operational-order.service";
+import { filtrarHoje } from "@/domain/hoje-filtro";
 
 // B3 — cockpit /hoje (listToday). Postgres staging. now fixo → dia SP [15/03 03:00Z, 16/03 03:00Z).
 const PFX = "b3hoje-";
@@ -57,8 +58,26 @@ describe("B3 listToday — bucketing hoje/atrasados/futuro (SP)", () => {
     }
     // concluídos hoje contam (>=1 do fixture)
     expect(r.completedTodayCount).toBeGreaterThanOrEqual(1);
+    // Os ITENS concluidos passaram a ser devolvidos (antes so havia o contador),
+    // porque os cartoes do /hoje viraram FILTRO e um cartao clicavel precisa da
+    // propria lista. O contador deriva do array, entao nao podem divergir.
+    expect(r.completedToday.length).toBe(r.completedTodayCount);
+    for (const c of r.completedToday) expect(c.status).toBe("ENTREGUE");
     // atrasados count reflete a fila de overdue
     expect(r.counts.atrasados).toBe(r.overdue.length);
+
+    // O INVARIANTE DA TELA, medido contra dados reais: o numero do cartao e o
+    // tamanho da lista que o clique abre. Se divergir, o operador perde a
+    // confianca na tela inteira -- e num domingo de pico nao ha tempo de
+    // descobrir se o errado e o numero ou a lista.
+    const listas = { today: r.today, overdue: r.overdue, review: r.review, completedToday: r.completedToday };
+    expect(filtrarHoje(listas, "aguardando").length).toBe(r.counts.aguardando);
+    expect(filtrarHoje(listas, "producao").length).toBe(r.counts.emProducao);
+    expect(filtrarHoje(listas, "prontos").length).toBe(r.counts.prontos);
+    expect(filtrarHoje(listas, "entrega").length).toBe(r.counts.emEntrega);
+    expect(filtrarHoje(listas, "atrasados").length).toBe(r.counts.atrasados);
+    expect(filtrarHoje(listas, "revisao").length).toBe(r.counts.revisao);
+    expect(filtrarHoje(listas, "concluidos").length).toBe(r.completedTodayCount);
   });
 
   it("capabilities vêm no item (server-side): agendado APROVADA → START_PRODUCTION; atrasado EM_PRODUCAO → MARK_READY", async () => {
