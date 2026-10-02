@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { projectKdsRow } from "./kds";
+import { colunasDoPapel, projectKdsRow } from "./kds";
 import {
   ACOES_DA_COZINHA,
   PROGRESSOS_DA_COZINHA,
@@ -392,5 +392,60 @@ describe('a suposicao "quem nao e ADMIN e OPERADOR" nao sobra em nenhum lugar', 
     expect(src).toMatch(/COZINHA:/);
     // A cozinheira lia "OPERADOR" do lado do proprio nome.
     expect(src).not.toMatch(/=== "ADMIN" \? "ADMIN" : "OPERADOR"/);
+  });
+});
+
+/**
+ * AS COLUNAS DO TABLET (decisao do Bruno em 02/10, olhando o proprio tablet).
+ *
+ * A cozinha fica em pe, com a mao ocupada, num tablet em retrato — cada coluna a mais e
+ * rolagem a mais. "Em entrega" e do balcao, nao dela: sai. "Recebido" fica, mesmo ela nao
+ * podendo confirmar, porque e assim que ela ve o que esta chegando.
+ */
+describe("colunas do painel por papel", () => {
+  it("a cozinha ve Recebido, Confirmado, Preparando e Pronto", () => {
+    expect([...colunasDoPapel("COZINHA")]).toEqual([
+      "NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO",
+    ]);
+  });
+
+  it("a cozinha NAO ve Em entrega", () => {
+    expect(colunasDoPapel("COZINHA")).not.toContain("SAIU_ENTREGA");
+  });
+
+  it("ADMIN e OPERADOR seguem com o quadro completo", () => {
+    for (const papel of ["ADMIN", "OPERADOR"] as const) {
+      expect([...colunasDoPapel(papel)]).toEqual([
+        "NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA",
+      ]);
+    }
+  });
+
+  /**
+   * O ponto fino da decisao: VER e AGIR sao separados. Ela ve o card em "Recebido" e nao
+   * ganha botao de confirmar. Se um dia alguem "consertar" isso dando o botao, cai aqui.
+   */
+  it("ver a coluna NAO vira poder avancar a coluna", () => {
+    expect(colunasDoPapel("COZINHA")).toContain("NOVO");
+    const venda = { id: "s1", status: "ABERTA", progress: "NOVO", openedInPdv: false,
+      onlinePaymentStatus: null, orderRequest: null };
+    expect(projectKdsRow(venda, "COZINHA").nextProgress).toBeNull();
+  });
+
+  it("toda coluna que a cozinha ve e coluna de verdade do painel", () => {
+    const todas = colunasDoPapel("ADMIN");
+    for (const c of colunasDoPapel("COZINHA")) expect(todas).toContain(c);
+  });
+
+  it("o painel consulta a autoridade em vez de ter a propria lista", () => {
+    const src = fs.readFileSync(path.join(RAIZ, "src/components/kds/KdsBoard.tsx"), "utf8");
+    expect(src).toMatch(/colunasDoPapel/);
+    // O contador do topo tem de bater com o que esta na tela (mesma regra do /hoje).
+    expect(src).not.toMatch(/\{orders\.length\} pedido/);
+  });
+
+  it("a tela da cozinha passa o papel para o painel", () => {
+    const src = fs.readFileSync(path.join(RAIZ, "src/app/(app)/cozinha/page.tsx"), "utf8");
+    expect(src).toMatch(/<KdsBoard role=/);
   });
 });

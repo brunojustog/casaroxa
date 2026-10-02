@@ -13,6 +13,7 @@ import {
 import { setSaleProgressAction } from "@/server/actions/sales";
 import { advanceOperationalOrderAction } from "@/server/actions/operational-orders";
 import type { OperationalAction } from "@/schemas/operational-order.schema";
+import { colunasDoPapel, type KdsRole } from "@/domain/kds";
 
 type SaleProgress =
   | "NOVO"
@@ -103,7 +104,12 @@ const COLUMNS: Array<{
   },
 ];
 
-export function KdsBoard() {
+/**
+ * `role` decide QUAIS colunas aparecem (`colunasDoPapel`, em src/domain/kds.ts). A lista
+ * COLUMNS daqui continua sendo so a aparencia de cada coluna — rotulo, icone, cor. Quem
+ * pode ver o que mora no dominio, num lugar so.
+ */
+export function KdsBoard({ role }: { role: KdsRole }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [now, setNow] = useState<number>(Date.now());
   const [loading, setLoading] = useState(true);
@@ -184,18 +190,25 @@ export function KdsBoard() {
   }
 
   // Agrupa pela coluna decidida no servidor (venda pura = progress; vinculada = estado da encomenda)
+  const visiveis = colunasDoPapel(role);
+  const colunas = COLUMNS.filter((c) => visiveis.includes(c.key));
+
   const byCol: Record<string, Order[]> = {};
-  for (const col of COLUMNS) byCol[col.key] = [];
+  for (const col of colunas) byCol[col.key] = [];
   for (const o of orders) {
     const key = o.column ?? o.progress;
     if (byCol[key]) byCol[key].push(o);
   }
+  // O contador tem de bater com o que esta na tela. Antes era `orders.length`, que para a
+  // cozinha incluiria os pedidos em "Em entrega" — coluna que ela nem ve. Placar que nao
+  // corresponde a lista destroi a confianca na tela inteira (mesma regra do /hoje).
+  const naTela = Object.values(byCol).reduce((n, lista) => n + lista.length, 0);
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <p className="text-xs text-slate-500">
-          {orders.length} pedido(s) ativos · atualiza a cada 5s
+          {naTela} pedido(s) ativos · atualiza a cada 5s
         </p>
         <button
           type="button"
@@ -208,8 +221,12 @@ export function KdsBoard() {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3">
-        {COLUMNS.map((col) => {
+      <div
+        className={`grid grid-cols-1 md:grid-cols-3 gap-3 ${
+          colunas.length === 4 ? "lg:grid-cols-4" : "lg:grid-cols-5"
+        }`}
+      >
+        {colunas.map((col) => {
           const colOrders = byCol[col.key] ?? [];
           const Icon = col.icon;
           return (

@@ -53,6 +53,24 @@ const NEXT_PROGRESS: Record<KdsColumn, KdsColumn | "ENTREGUE"> = {
   NOVO: "CONFIRMADO", CONFIRMADO: "PREPARANDO", PREPARANDO: "PRONTO", PRONTO: "SAIU_ENTREGA", SAIU_ENTREGA: "ENTREGUE",
 };
 
+/**
+ * QUAIS COLUNAS o papel ve no painel.
+ *
+ * A cozinha trabalha num tablet de bancada, em pe, quase sempre em retrato: cada coluna a
+ * mais e rolagem a mais com a mao ocupada. "Em entrega" nao e etapa dela — e do balcao —
+ * entao sai. "Recebido" FICA, mesmo ela nao podendo confirmar: e assim que ela enxerga o
+ * que esta chegando e se prepara. Decisao do Bruno em 02/10, olhando o tablet.
+ *
+ * Ver e agir sao coisas separadas aqui, e de proposito: ela ve o card em "Recebido", mas
+ * `proximaEtapaDoPapel` nao lhe da botao para confirmar. Esconder a coluna seria tirar
+ * informacao; dar o botao seria oferecer o que o servidor nega.
+ */
+export function colunasDoPapel(role: KdsRole): readonly KdsColumn[] {
+  return role === "COZINHA"
+    ? (["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO"] as const)
+    : (["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA"] as const);
+}
+
 /** Papel de quem olha o painel. COZINHA entrou aqui em 02/10 com o tablet da bancada. */
 export type KdsRole = "ADMIN" | "OPERADOR" | "COZINHA";
 
