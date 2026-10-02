@@ -6,6 +6,13 @@ import { PushOptIn } from "./PushOptIn";
 import { MobileNav } from "./MobileNav";
 import type { NavRole, NavFeatures } from "./nav-config";
 
+/** Cor do cracha por papel. COZINHA entrou em 02/10 com o tablet da bancada. */
+const CRACHA_DO_PAPEL: Record<string, string> = {
+  ADMIN: "bg-yellow-100 text-yellow-800 ring-yellow-200",
+  OPERADOR: "bg-blue-100 text-blue-800 ring-blue-200",
+  COZINHA: "bg-roxa-100 text-roxa-800 ring-roxa-200",
+};
+
 export async function Header({ role, features }: { role: NavRole; features: NavFeatures }) {
   const session = await auth();
   const settings = await prisma.settings.findUnique({ where: { id: 1 } });
@@ -35,14 +42,12 @@ export async function Header({ role, features }: { role: NavRole; features: NavF
           <div className="text-right hidden sm:block">
             <p className="text-sm font-medium text-slate-900">
               {session.user.name}
-              <span
-                className={
-                  session.user.role === "ADMIN"
-                    ? "ml-2 inline-flex items-center rounded-full bg-yellow-100 px-1.5 py-0.5 text-[10px] font-semibold text-yellow-800 ring-1 ring-inset ring-yellow-200"
-                    : "ml-2 inline-flex items-center rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 ring-1 ring-inset ring-blue-200"
-                }
-              >
-                {session.user.role === "ADMIN" ? "ADMIN" : "OPERADOR"}
+              {/* O cracha mostra o papel REAL. Antes era `role === "ADMIN" ? "ADMIN" :
+                  "OPERADOR"`, entao a cozinheira abria o sistema e lia "OPERADOR" do lado
+                  do proprio nome — a tela mentindo sobre quem ela e, no unico lugar onde
+                  ela poderia conferir se entrou na conta certa. */}
+              <span className={`ml-2 inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${CRACHA_DO_PAPEL[session.user.role] ?? CRACHA_DO_PAPEL.OPERADOR}`}>
+                {session.user.role}
               </span>
             </p>
             <p className="text-[11px] text-slate-500">{session.user.email}</p>

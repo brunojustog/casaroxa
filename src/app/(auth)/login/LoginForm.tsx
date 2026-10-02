@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { landingFor } from "@/components/layout/nav-config";
 
 export function LoginForm({
   callbackUrl,
@@ -37,7 +38,7 @@ export function LoginForm({
       }
       // B3 (doc 101): landing por papel — OPERADOR → /hoje (cockpit); ADMIN → /dashboard.
       const s = await getSession();
-      const landing = s?.user?.role === "OPERADOR" ? "/hoje" : "/dashboard";
+      const landing = s?.user?.role ? landingFor(s.user.role) : "/dashboard";
       router.push(callbackUrl ?? landing);
       router.refresh();
     });

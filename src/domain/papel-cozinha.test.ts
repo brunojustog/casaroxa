@@ -11,6 +11,7 @@ import {
   canSee,
   filterNav,
   homeHrefFor,
+  landingFor,
   NAV_GROUPS,
   QUICK_ACTION,
   quickActionFor,
@@ -344,5 +345,52 @@ describe("painel da cozinha: nenhum botao que o servidor vai negar", () => {
     const r = fs.readFileSync(path.join(RAIZ, "src/app/api/admin/kds/route.ts"), "utf8");
     expect(r).not.toMatch(/=== "ADMIN" \? "ADMIN" : "OPERADOR"/);
     expect(r).toMatch(/const role: KdsRole = session\.user\.role/);
+  });
+});
+
+/**
+ * A MESMA CLASSE DE BUG, procurada de proposito nos outros lugares.
+ *
+ * O defeito do KDS nao era "um esquecimento": era a forma "quem nao e ADMIN e OPERADOR",
+ * que estava escrita em varios lugares e, em cada um, da uma resposta errada sobre a
+ * cozinha em silencio. Depois de corrigir o painel, varri o resto e achei mais dois.
+ */
+describe('a suposicao "quem nao e ADMIN e OPERADOR" nao sobra em nenhum lugar', () => {
+  const ler = (p: string) => fs.readFileSync(path.join(RAIZ, p), "utf8");
+
+  it("entrar no sistema leva cada papel para o lugar onde ele trabalha", () => {
+    expect(landingFor("COZINHA")).toBe("/cozinha");
+    expect(landingFor("OPERADOR")).toBe("/hoje");
+    expect(landingFor("ADMIN")).toBe("/dashboard");
+  });
+
+  /**
+   * `landingFor` e `homeHrefFor` respondem perguntas DIFERENTES e precisam continuar
+   * diferentes: o logo do OPERADOR leva a `/dashboard`, que RENDERIZA o painel dele (nao
+   * redireciona), mas entrar joga ele em `/hoje`. Se alguem "simplificar" unindo as duas,
+   * este teste cai.
+   */
+  it("destino de login e destino do logo divergem no OPERADOR — e isso e correto", () => {
+    expect(landingFor("OPERADOR")).not.toBe(homeHrefFor("OPERADOR"));
+    // Na cozinha as duas coincidem: ela so tem um lugar.
+    expect(landingFor("COZINHA")).toBe(homeHrefFor("COZINHA"));
+  });
+
+  it("as duas telas de login consultam a autoridade, nao o ternario", () => {
+    for (const f of ["src/app/(auth)/login/page.tsx", "src/app/(auth)/login/LoginForm.tsx"]) {
+      const src = ler(f);
+      expect(src, `${f} deve usar landingFor`).toMatch(/landingFor/);
+      expect(src, `${f} ainda decide por "nao e OPERADOR => dashboard"`).not.toMatch(
+        /=== "OPERADOR" \? "\/hoje" : "\/dashboard"/,
+      );
+    }
+  });
+
+  it("o cracha do header mostra o papel real, inclusive COZINHA", () => {
+    const src = ler("src/components/layout/Header.tsx");
+    expect(src).toMatch(/CRACHA_DO_PAPEL/);
+    expect(src).toMatch(/COZINHA:/);
+    // A cozinheira lia "OPERADOR" do lado do proprio nome.
+    expect(src).not.toMatch(/=== "ADMIN" \? "ADMIN" : "OPERADOR"/);
   });
 });

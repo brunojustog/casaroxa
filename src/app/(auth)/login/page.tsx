@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { auth } from "@/server/auth";
 import { LoginForm } from "./LoginForm";
+import { landingFor } from "@/components/layout/nav-config";
 
 export default async function LoginPage({
   searchParams,
@@ -13,7 +14,7 @@ export default async function LoginPage({
   const params = await searchParams;
   // B3 (doc 101): landing operacional do OPERADOR = /hoje; ADMIN mantém Visão Geral (/dashboard).
   if (session?.user)
-    redirect(params.callbackUrl ?? (session.user.role === "OPERADOR" ? "/hoje" : "/dashboard"));
+    redirect(params.callbackUrl ?? landingFor(session.user.role));
 
   return (
     <main className="min-h-screen grid place-items-center bg-gradient-to-br from-roxa-50 via-white to-slate-100 p-6">

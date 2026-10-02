@@ -173,6 +173,25 @@ export function quickActionFor(role: NavRole): NavItem | null {
   return role === "COZINHA" ? null : QUICK_ACTION;
 }
 
+/**
+ * Onde o papel CAI depois de entrar.
+ *
+ * Nao e o mesmo que `homeHrefFor`, e a diferenca e de proposito: o logo do OPERADOR leva
+ * a `/dashboard`, que renderiza o painel dele (nao redireciona) — mas entrar no sistema
+ * joga ele direto em `/hoje`, que e onde ele trabalha. Duas perguntas parecidas com
+ * respostas diferentes; juntar as duas numa funcao so trocaria um bug por outro.
+ *
+ * O que estava errado: o login decidia com `role === "OPERADOR" ? "/hoje" : "/dashboard"`,
+ * ou seja, "quem nao e operador e admin". A cozinha caia em `/dashboard` e so chegava em
+ * `/cozinha` porque o middleware a devolvia — funcionava por acidente, com um salto a
+ * mais e dependendo de uma rede de seguranca para acertar o basico.
+ */
+export function landingFor(role: NavRole): string {
+  if (role === "COZINHA") return "/cozinha";
+  if (role === "OPERADOR") return "/hoje";
+  return "/dashboard";
+}
+
 export function canSee(role: NavRole, item: Pick<NavItem, "roles" | "feature">, features: NavFeatures): boolean {
   // COZINHA é ALLOWLIST: só vê o que cita COZINHA explicitamente.
   //
