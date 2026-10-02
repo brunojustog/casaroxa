@@ -529,3 +529,78 @@ describe("modo parede: o toque errado que sai da casa", () => {
     expect(src).not.toMatch(/grid-cols-\$\{/);
   });
 });
+
+/**
+ * TELA CHEIA NO TABLET DA PAREDE.
+ *
+ * O Bruno montou o tablet e a barra de endereco do Chrome continuava comendo um terco da
+ * tela. Causa: `<link rel="manifest">` so existia nas paginas publicas, entao o Chrome nao
+ * via app nenhum para instalar a partir da /cozinha/parede e o "adicionar a tela inicial"
+ * virava um atalho comum, que abre dentro do navegador.
+ */
+describe("parede sem navegador: app instalavel + tela cheia", () => {
+  const ler = (p: string) => fs.readFileSync(path.join(RAIZ, p), "utf8");
+  const manifestParede = () => JSON.parse(ler("public/parede.webmanifest"));
+  const manifestLoja = () => JSON.parse(ler("public/manifest.webmanifest"));
+
+  it("a parede tem manifest proprio, apontando para ela mesma", () => {
+    const m = manifestParede();
+    expect(m.start_url).toBe("/cozinha/parede");
+    expect(m.id).toBe("/cozinha/parede");
+  });
+
+  it("abre sem navegador e deitado", () => {
+    const m = manifestParede();
+    expect(m.display).toBe("fullscreen");
+    expect(m.orientation).toBe("landscape");
+  });
+
+  /**
+   * Instalar a partir da parede com o manifest da LOJA abriria a loja, em retrato. Os dois
+   * precisam continuar sendo apps distintos — `id` diferente e o que garante isso.
+   */
+  it("nao e o mesmo app da loja", () => {
+    expect(manifestParede().id).not.toBe(manifestLoja().id);
+    expect(manifestParede().start_url).not.toBe(manifestLoja().start_url);
+  });
+
+  /**
+   * Escopo "/" de proposito: quando a sessao expira o app navega para /login. Com escopo
+   * restrito a /cozinha, o Chrome jogaria esse /login de volta para o navegador — e o
+   * tablet da parede apareceria com a barra de volta justamente na hora de reentrar.
+   */
+  it("o escopo cobre o login, senao a sessao expirada joga pra fora do app", () => {
+    expect(manifestParede().scope).toBe("/");
+  });
+
+  it("a pagina da parede linka o manifest dela, nao o da loja", () => {
+    const src = ler("src/app/(parede)/cozinha/parede/page.tsx");
+    expect(src).toMatch(/manifest: "\/parede\.webmanifest"/);
+  });
+
+  /**
+   * Sem service worker com handler de fetch o Chrome nao oferece instalar — fica so o
+   * atalho que abre no navegador. O /sw.js ja tinha o handler; faltava alguem registrar na
+   * parede, porque quem registrava era o PushOptIn, que mora no Header.
+   */
+  it("o service worker e registrado na parede, e sem pedir notificacao", () => {
+    expect(ler("src/app/(parede)/cozinha/parede/page.tsx")).toMatch(/<RegistraSW \/>/);
+    const sw = ler("src/components/kds/RegistraSW.tsx");
+    expect(sw).toMatch(/serviceWorker\.register\("\/sw\.js"\)/);
+    expect(sw).not.toMatch(/requestPermission|Notification/);
+    expect(ler("public/sw.js")).toMatch(/addEventListener\("fetch"/);
+  });
+
+  it("os icones do manifest existem de verdade", () => {
+    for (const i of manifestParede().icons) {
+      expect(fs.existsSync(path.join(RAIZ, "public", i.src)), i.src).toBe(true);
+    }
+  });
+
+  it("ha botao de tela cheia pra quem ainda nao instalou, e ele some depois", () => {
+    const src = ler("src/components/kds/KdsBoard.tsx");
+    expect(src).toMatch(/requestFullscreen\(\{ navigationUI: "hide" \}\)/);
+    expect(src).toMatch(/parede && !cheia/);
+    expect(src).toMatch(/display-mode: fullscreen/);
+  });
+});

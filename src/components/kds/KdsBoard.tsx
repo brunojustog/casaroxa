@@ -9,6 +9,7 @@ import {
   AlertCircle,
   ChevronRight,
   RefreshCw,
+  Maximize2,
 } from "lucide-react";
 import { setSaleProgressAction } from "@/server/actions/sales";
 import { advanceOperationalOrderAction } from "@/server/actions/operational-orders";
@@ -157,6 +158,38 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
   }, []);
 
   /**
+   * Tela cheia de verdade: some a barra de endereco e a barra do Android.
+   *
+   * Existe ALEM do app instalavel (manifest `display: fullscreen`) porque o caminho do
+   * app exige instalar, e isto funciona no primeiro acesso, antes de qualquer coisa. Em
+   * app ja instalado a tela nasce cheia e o botao se esconde sozinho.
+   *
+   * Precisa de um toque do usuario — nenhum navegador deixa a pagina entrar em tela cheia
+   * sozinha, e esta e justamente a protecao que impede uma pagina de sequestrar a tela.
+   */
+  const [cheia, setCheia] = useState(false);
+  useEffect(() => {
+    if (!parede || typeof document === "undefined") return;
+    const sincroniza = () =>
+      setCheia(
+        document.fullscreenElement != null ||
+          window.matchMedia("(display-mode: fullscreen)").matches ||
+          window.matchMedia("(display-mode: standalone)").matches,
+      );
+    sincroniza();
+    document.addEventListener("fullscreenchange", sincroniza);
+    return () => document.removeEventListener("fullscreenchange", sincroniza);
+  }, [parede]);
+
+  async function telaCheia() {
+    try {
+      await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+    } catch {
+      /* navegador que nao suporta ou recusou — o painel segue funcionando com a barra */
+    }
+  }
+
+  /**
    * Tela acesa no modo parede. Um tablet de bancada apaga sozinho em 1-2 min e ai o painel
    * so serve depois que alguem o acorda com a mao suja. Wake Lock e progressivo: navegador
    * que nao suporta, ou aba em segundo plano, simplesmente ignora — nunca quebra a tela.
@@ -275,15 +308,29 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
         <p className={parede ? "text-base font-semibold text-slate-700" : "text-xs text-slate-500"}>
           {naTela} pedido(s) ativos · atualiza a cada 5s
         </p>
-        <button
-          type="button"
-          onClick={() => void fetchOrders()}
-          className="inline-flex items-center gap-1 text-xs text-roxa-700 hover:underline"
-          disabled={pending}
-        >
-          <RefreshCw className={`h-3 w-3 ${pending ? "animate-spin" : ""}`} />
-          atualizar
-        </button>
+        <div className="flex items-center gap-3">
+          {parede && !cheia && (
+            <button
+              type="button"
+              onClick={() => void telaCheia()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-roxa-300 bg-white px-3 py-1.5 text-sm font-semibold text-roxa-800 hover:bg-roxa-50"
+            >
+              <Maximize2 className="h-4 w-4" />
+              tela cheia
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void fetchOrders()}
+            className={`inline-flex items-center gap-1 text-roxa-700 hover:underline ${
+              parede ? "text-sm" : "text-xs"
+            }`}
+            disabled={pending}
+          >
+            <RefreshCw className={`${parede ? "h-4 w-4" : "h-3 w-3"} ${pending ? "animate-spin" : ""}`} />
+            atualizar
+          </button>
+        </div>
       </div>
 
       <div

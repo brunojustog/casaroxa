@@ -41,6 +41,11 @@ const PUBLIC_EXACT = new Set([
   // PWA (app instalável do site público)
   "/sw.js",
   "/manifest.webmanifest",
+  // PWA do painel de parede da cozinha. PRECISA ser público: o navegador busca o
+  // manifest SEM cookie, então um manifest atrás do login simplesmente não é lido e o
+  // app nunca aparece como instalável — o tablet ficaria preso no navegador.
+  // Não vaza nada: é nome, ícone e URL inicial. O painel em si segue exigindo sessão.
+  "/parede.webmanifest",
   "/icon-192.png",
   "/icon-512.png",
   "/icon-maskable-512.png",
