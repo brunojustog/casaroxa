@@ -17,6 +17,9 @@ datasource db {
 enum UserRole {
   ADMIN
   OPERADOR
+  /// Tela da cozinha e nada mais. Acesso por ALLOWLIST: ve so o que for liberado
+  /// explicitamente, nunca "tudo que ninguem restringiu".
+  COZINHA
 }
 
 enum IngredientCategory {

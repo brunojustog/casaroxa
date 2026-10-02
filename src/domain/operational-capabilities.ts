@@ -23,7 +23,7 @@ export interface CapabilityInput {
   /** "PICKUP" | "DELIVERY" (encomenda) | null (venda pura — Sale não modela retirada/entrega). */
   deliveryMode: string | null;
   consistency: OperationalConsistency;
-  role: "ADMIN" | "OPERADOR";
+  role: "ADMIN" | "OPERADOR" | "COZINHA";
 }
 
 export interface OperationalCapabilities {
@@ -38,7 +38,48 @@ export interface OperationalCapabilities {
 
 const NONE: OperationalCapabilities = { primary: null, actions: [], terminal: false, blockedByDivergence: false };
 
+/**
+ * O que a COZINHA pode disparar.
+ *
+ * Ela controla a panela, nao o balcao nem o caixa:
+ *
+ *   START_PRODUCTION  comecou a fazer        SIM
+ *   MARK_READY        acabou de fazer        SIM
+ *   CONFIRM           validar o pedido       NAO -- e decisao comercial
+ *   START_DELIVERY    saiu para entrega      NAO -- e o entregador
+ *   COMPLETE          entregue ao cliente    NAO -- e o balcao
+ *
+ * Ate aqui `role` existia em `CapabilityInput` e NAO era usado por ninguem. Passa a ter
+ * efeito, e so para o papel novo: ADMIN e OPERADOR continuam exatamente como estavam.
+ */
+export const ACOES_DA_COZINHA: OperationalAction[] = ["START_PRODUCTION", "MARK_READY"];
+
+/**
+ * O mesmo recorte, no vocabulario de `SaleProgress` — o KDS avanca venda pura por aqui,
+ * nao pela acao canonica.
+ *
+ * Os dois ficam LADO A LADO de proposito: sao a mesma regra em duas linguagens, e separa-los
+ * em arquivos diferentes e como alguem lembra de fechar um caminho e esquece o outro.
+ * `ENTREGUE` esta fora e e o que mais importa: ele CONCLUI a venda e carimba quem fechou.
+ */
+export const PROGRESSOS_DA_COZINHA = ["PREPARANDO", "PRONTO"] as const;
+
+/**
+ * Recorta as capabilities pelo papel. Se a acao primaria sai, a primaria vira a primeira
+ * que sobrou — nunca um botao que o servidor vai recusar. Botao que aparece e falha e pior
+ * que botao que nao aparece.
+ */
+function recortarPorPapel(c: OperationalCapabilities, role: CapabilityInput["role"]): OperationalCapabilities {
+  if (role !== "COZINHA") return c;
+  const actions = c.actions.filter((a) => ACOES_DA_COZINHA.includes(a));
+  return { ...c, actions, primary: actions.includes(c.primary as OperationalAction) ? c.primary : (actions[0] ?? null) };
+}
+
 export function deriveCapabilities(i: CapabilityInput): OperationalCapabilities {
+  return recortarPorPapel(capabilitiesPorEstado(i), i.role);
+}
+
+function capabilitiesPorEstado(i: CapabilityInput): OperationalCapabilities {
   if (i.status === "ENTREGUE" || i.status === "CANCELADO") {
     // F1.1-UX: terminal DIVERGENTE (ex.: venda ABERTA × progress ENTREGUE) segue sem ação, mas o flag de
     // divergência é preservado para diagnóstico (consistência ≠ capability; nada de reparo automático).

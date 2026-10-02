@@ -144,6 +144,7 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
 export const USER_ROLE_LABEL: Record<UserRole, string> = {
   ADMIN: "Administrador",
   OPERADOR: "Operador",
+  COZINHA: "Cozinha",
 };
 
 export function enumOptions<T extends string>(map: Record<T, string>): { value: T; label: string }[] {

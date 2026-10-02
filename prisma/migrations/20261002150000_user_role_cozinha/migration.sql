@@ -1,0 +1,11 @@
+-- Papel COZINHA: tela de produção e nada mais.
+--
+-- ADITIVA e inerte até alguém ser criado com ela: adicionar um valor ao enum não toca
+-- nenhuma linha existente, não reescreve tabela e não muda o que ADMIN ou OPERADOR veem.
+-- Nenhum usuário nasce COZINHA — o papel só passa a existir como opção.
+--
+-- ROLLBACK: o runtime anterior continua funcionando com este enum ampliado (ele nunca
+-- recebe o valor novo enquanto não houver usuário COZINHA). Remover valor de enum no
+-- Postgres não é operação simples, então o caminho de volta é não usar o papel, não
+-- apagá-lo.
+ALTER TYPE "UserRole" ADD VALUE 'COZINHA';

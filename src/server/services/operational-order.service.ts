@@ -22,7 +22,12 @@ import { deriveCapabilities, type OperationalCapabilities } from "@/domain/opera
  * com a Sale dobrada dentro). Nunca duas linhas para o mesmo atendimento físico.
  */
 
-export type OperationalActor = { userId: string; role: "ADMIN" | "OPERADOR" };
+/**
+ * COZINHA entra aqui de propósito, não por conveniência de tipo: ela PRECISA ler a fila
+ * para trabalhar. O que ela pode FAZER é recortado em `deriveCapabilities` e cobrado de
+ * novo no server action — leitura e ação são autorizações diferentes.
+ */
+export type OperationalActor = { userId: string; role: "ADMIN" | "OPERADOR" | "COZINHA" };
 
 export interface OperationalOrderListItem {
   canonicalId: string;

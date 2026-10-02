@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const USER_ROLES = ["ADMIN", "OPERADOR"] as const;
+export const USER_ROLES = ["ADMIN", "OPERADOR", "COZINHA"] as const;
 
 /** Form de criação: senha obrigatória. */
 export const userCreateSchema = z.object({

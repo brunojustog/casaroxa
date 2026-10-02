@@ -142,6 +142,25 @@ const OPERATOR_ALLOWED_PREFIXES = [
 ];
 
 /**
+ * Rotas permitidas pro perfil COZINHA.
+ *
+ * Lista CURTA de propósito: o tablet fica ligado na bancada o dia inteiro, muitas vezes
+ * destravado. Esconder item de menu não protege nada — quem digita a URL entra. Esta lista
+ * é a guarda de verdade, e ela é ALLOWLIST: rota nova nasce bloqueada para a cozinha, em
+ * vez de nascer liberada e esperar alguém lembrar de restringir.
+ *
+ * `/api/admin` entra porque cada server action faz seu próprio `requireRole` — e o de
+ * avançar pedido recusa, no servidor, qualquer ação fora de produção.
+ */
+const KITCHEN_ALLOWED_PREFIXES = [
+  "/cozinha",
+  "/api/admin",
+  "/api/auth",
+  "/api/push",
+  "/login",
+];
+
+/**
  * Match de prefixo respeitando boundary de segmento — evita `/sorteios`
  * casar com `/sorteio` (singular vs plural) e variações similares.
  * Casa se pathname === prefix OU pathname começa com prefix + "/".
@@ -166,6 +185,10 @@ function isAdminPath(pathname: string): boolean {
 
 function isOperatorAllowed(pathname: string): boolean {
   return OPERATOR_ALLOWED_PREFIXES.some((p) => matchesPrefix(pathname, p));
+}
+
+function isKitchenAllowed(pathname: string): boolean {
+  return KITCHEN_ALLOWED_PREFIXES.some((p) => matchesPrefix(pathname, p));
 }
 
 function getHost(req: Request): string {
@@ -220,6 +243,11 @@ export default auth((req) => {
   // Bloqueio por role: OPERADOR só pode acessar áreas operacionais.
   // Tudo fora da whitelist redireciona pra /hoje (cockpit operacional dele — B3, doc 101).
   const role = (req.auth?.user as { role?: string } | undefined)?.role;
+  if (role === "COZINHA" && !isKitchenAllowed(pathname)) {
+    // Volta para a própria tela, não para /hoje: a cozinha não enxerga /hoje, e mandar
+    // alguém para uma página que ele não pode abrir vira laço de redirect.
+    return NextResponse.redirect(new URL("/cozinha", req.nextUrl.origin));
+  }
   if (role === "OPERADOR" && !isOperatorAllowed(pathname)) {
     return NextResponse.redirect(new URL("/hoje", req.nextUrl.origin));
   }

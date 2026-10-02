@@ -34,6 +34,7 @@ export type UserFormDefaults = Partial<{
 }>;
 
 const ROLE_LABEL: Record<(typeof USER_ROLES)[number], string> = {
+  COZINHA: "Cozinha (só o painel de produção)",
   ADMIN: "Administrador (acesso total)",
   OPERADOR: "Operador (vendas, estoque, dashboard, assistente)",
 };

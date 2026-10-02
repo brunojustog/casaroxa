@@ -15,7 +15,7 @@ import {
  * zero mudança de RBAC. A segurança real continua nas proteções de rota (redirect).
  * `feature`: item só aparece se a flag existente estiver ligada (ex.: fiscalEnabled).
  */
-export type NavRole = "ADMIN" | "OPERADOR";
+export type NavRole = "ADMIN" | "OPERADOR" | "COZINHA";
 export type NavFeature = "fiscal";
 export type NavFeatures = Record<NavFeature, boolean>;
 
@@ -37,6 +37,8 @@ export type NavGroup = {
 };
 
 const A: NavRole[] = ["ADMIN"]; // atalho: ADMIN-only
+/** Atalho: visível também para a cozinha. */
+const C: NavRole[] = ["ADMIN", "OPERADOR", "COZINHA"];
 
 export const NAV_GROUPS: NavGroup[] = [
   {
@@ -58,8 +60,8 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     key: "producao", label: "Produção", section: "primary",
     items: [
-      { href: "/cozinha", label: "Cozinha", icon: ChefHat },
-      { href: "/cozinha/receitas", label: "Receitas", icon: ChefHat },
+      { href: "/cozinha", label: "Cozinha", icon: ChefHat, roles: C },
+      { href: "/cozinha/receitas", label: "Receitas", icon: ChefHat, roles: C },
       { href: "/producao", label: "Produção", icon: ClipboardList, roles: A },
     ],
   },
@@ -151,6 +153,16 @@ export const NAV_GROUPS: NavGroup[] = [
 export const QUICK_ACTION: NavItem = { href: "/pdv", label: "Nova venda (PDV)", icon: Calculator };
 
 export function canSee(role: NavRole, item: Pick<NavItem, "roles" | "feature">, features: NavFeatures): boolean {
+  // COZINHA é ALLOWLIST: só vê o que cita COZINHA explicitamente.
+  //
+  // Para ADMIN e OPERADOR, "item sem `roles`" sempre significou "todo mundo vê" — e
+  // manter essa regra para o papel novo faria cada tela futura nascer visível na
+  // cozinha, por omissão de quem a escreveu. Aqui a omissão FECHA, não abre.
+  if (role === "COZINHA") {
+    if (!item.roles?.includes("COZINHA")) return false;
+    if (item.feature && !features[item.feature]) return false;
+    return true;
+  }
   if (item.roles && !item.roles.includes(role)) return false;
   if (item.feature && !features[item.feature]) return false;
   return true;

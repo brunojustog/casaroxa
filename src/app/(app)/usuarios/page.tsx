@@ -24,6 +24,7 @@ export const dynamic = "force-dynamic";
 const ROLE_LABEL: Record<string, string> = {
   ADMIN: "Administrador",
   OPERADOR: "Operador",
+  COZINHA: "Cozinha",
 };
 
 export default async function UsuariosPage({
@@ -47,7 +48,7 @@ export default async function UsuariosPage({
     <div className="space-y-5">
       <PageHeader
         title="Usuários"
-        description="Quem pode entrar no sistema. ADMIN vê tudo; OPERADOR só áreas operacionais."
+        description="Quem pode entrar no sistema. ADMIN vê tudo; OPERADOR só áreas operacionais; COZINHA só o painel de produção."
         actions={
           <Link
             href="/usuarios/novo"

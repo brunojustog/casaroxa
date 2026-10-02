@@ -6,8 +6,9 @@ import {
   advanceOperationalOrder, type OperationalActionResult,
 } from "@/server/services/operational-order-orchestrator.service";
 import {
-  BusinessError, requireRole, runAction, type ActionResult,
+  BusinessError, ForbiddenError, requireRole, runAction, type ActionResult,
 } from "@/server/auth-helpers";
+import { ACOES_DA_COZINHA } from "@/domain/operational-capabilities";
 
 /**
  * Ação canônica de pedido (B2.5 / doc 98). Único entrypoint para a UI futura avançar o
@@ -19,11 +20,17 @@ export async function advanceOperationalOrderAction(
   raw: unknown,
 ): Promise<ActionResult<OperationalActionResult>> {
   const result = await runAction(async () => {
-    const user = await requireRole(["ADMIN", "OPERADOR"]);
+    const user = await requireRole(["ADMIN", "OPERADOR", "COZINHA"]);
     const parsed = operationalActionSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
     }
+      // COZINHA so avanca PRODUCAO. Esconder o botao nao e autorizar: sem esta linha,
+      // um POST direto do tablet da cozinha concluiria pedido e marcaria saida para
+      // entrega. A MESMA lista que recorta a UI e cobrada aqui, no servidor.
+      if (user.role === "COZINHA" && !ACOES_DA_COZINHA.includes(parsed.data.action)) {
+        throw new ForbiddenError();
+      }
     return await advanceOperationalOrder(parsed.data.canonicalId, parsed.data.action, {
       userId: user.id,
       role: user.role,

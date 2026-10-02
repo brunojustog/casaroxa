@@ -24,11 +24,13 @@ import {
 } from "@/server/services/sales.service";
 import {
   BusinessError,
+  ForbiddenError,
   requireAuth,
   requireRole,
   runAction,
   type ActionResult,
 } from "@/server/auth-helpers";
+import { PROGRESSOS_DA_COZINHA } from "@/domain/operational-capabilities";
 
 function revalidateSales(id?: string) {
   revalidatePath("/vendas");
@@ -208,6 +210,11 @@ export async function setSaleProgressAction(
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
     }
+      // COZINHA so avanca PRODUCAO tambem por aqui. Sem esta guarda o tablet da
+      // cozinha poderia marcar ENTREGUE — que CONCLUI a venda e carimba quem fechou.
+      if (user.role === "COZINHA" && !PROGRESSOS_DA_COZINHA.includes(parsed.data.progress as never)) {
+        throw new ForbiddenError();
+      }
     // F1.1: ator DB-current propagado — ENTREGUE em venda pura conclui com closedById = user.
     await setSaleProgress(saleId, parsed.data, { byUserId: user.id });
   });
