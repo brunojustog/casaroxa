@@ -108,8 +108,15 @@ const COLUMNS: Array<{
  * `role` decide QUAIS colunas aparecem (`colunasDoPapel`, em src/domain/kds.ts). A lista
  * COLUMNS daqui continua sendo so a aparencia de cada coluna — rotulo, icone, cor. Quem
  * pode ver o que mora no dominio, num lugar so.
+ *
+ * `modo="parede"` e o tablet fixado na parede da cozinha, deitado: as colunas ocupam a
+ * tela inteira lado a lado e rolam por dentro (a pagina nao rola), a letra e o botao
+ * crescem para alcance de braco, e a tela nao apaga. E a MESMA tela — mesmo polling,
+ * mesmos cards, mesmas regras de papel — so com outra escala. Fazer um segundo painel
+ * seria a duplicacao que esta semana inteira foi gasta removendo.
  */
-export function KdsBoard({ role }: { role: KdsRole }) {
+export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "normal" | "parede" }) {
+  const parede = modo === "parede";
   const [orders, setOrders] = useState<Order[]>([]);
   const [now, setNow] = useState<number>(Date.now());
   const [loading, setLoading] = useState(true);
@@ -148,6 +155,59 @@ export function KdsBoard({ role }: { role: KdsRole }) {
     const t = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(t);
   }, []);
+
+  /**
+   * Tela acesa no modo parede. Um tablet de bancada apaga sozinho em 1-2 min e ai o painel
+   * so serve depois que alguem o acorda com a mao suja. Wake Lock e progressivo: navegador
+   * que nao suporta, ou aba em segundo plano, simplesmente ignora — nunca quebra a tela.
+   * O lock cai quando a aba perde foco, entao refazemos no `visibilitychange`.
+   */
+  useEffect(() => {
+    if (!parede || typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
+    let lock: { release: () => Promise<void> } | null = null;
+    let vivo = true;
+    const pedir = async () => {
+      try {
+        if (document.visibilityState !== "visible") return;
+        lock = await (navigator as Navigator & {
+          wakeLock: { request: (t: "screen") => Promise<{ release: () => Promise<void> }> };
+        }).wakeLock.request("screen");
+      } catch {
+        /* sem permissao, bateria baixa, navegador antigo — o painel segue funcionando */
+      }
+    };
+    void pedir();
+    const aoVoltar = () => { if (vivo) void pedir(); };
+    document.addEventListener("visibilitychange", aoVoltar);
+    return () => {
+      vivo = false;
+      document.removeEventListener("visibilitychange", aoVoltar);
+      void lock?.release().catch(() => {});
+    };
+  }, [parede]);
+
+  /**
+   * Volta o pedido de Pronto para Preparando.
+   *
+   * O servidor JA permitia (PREPARANDO esta em PROGRESSOS_DA_COZINHA) — so nao havia botao.
+   * Nao existe desfazer de "Iniciar producao", e isso nao e esquecimento: voltar para
+   * CONFIRMADO seria confirmar, decisao comercial que a cozinha nao tem. O estrago desse
+   * toque errado tambem e pequeno: nenhuma mensagem sai quando o pedido entra em producao.
+   *
+   * ATENCAO: desfazer NAO cancela o WhatsApp de "pedido pronto". O aviso entra numa fila
+   * duravel com trava de duplicata por venda (SALE_READY), entao a mensagem ja saiu e
+   * marcar pronto de novo nao manda outra. Por isso o botao de pronto pede dois toques.
+   */
+  function desfazerPronto(order: Order) {
+    startTransition(async () => {
+      const res = await setSaleProgressAction(order.id, { progress: "PREPARANDO" });
+      if (!res.ok) {
+        window.alert(res.error);
+        return;
+      }
+      void fetchOrders();
+    });
+  }
 
   function advance(order: Order) {
     startTransition(async () => {
@@ -192,6 +252,11 @@ export function KdsBoard({ role }: { role: KdsRole }) {
   // Agrupa pela coluna decidida no servidor (venda pura = progress; vinculada = estado da encomenda)
   const visiveis = colunasDoPapel(role);
   const colunas = COLUMNS.filter((c) => visiveis.includes(c.key));
+  // Literal, nunca interpolado: o Tailwind so gera a classe que enxerga escrita no fonte.
+  // Montar o nome da classe concatenando o numero compila sem CSS nenhum, e a parede
+  // viraria uma coluna so no tablet — falha que nenhum teste de logica pega.
+  const COLS_PAREDE =
+    colunas.length === 4 ? "min-[720px]:grid-cols-4" : "min-[720px]:grid-cols-5";
 
   const byCol: Record<string, Order[]> = {};
   for (const col of colunas) byCol[col.key] = [];
@@ -205,9 +270,9 @@ export function KdsBoard({ role }: { role: KdsRole }) {
   const naTela = Object.values(byCol).reduce((n, lista) => n + lista.length, 0);
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-slate-500">
+    <div className={parede ? "flex h-dvh flex-col gap-2 p-2" : "space-y-3"}>
+      <div className="flex items-center justify-between shrink-0">
+        <p className={parede ? "text-base font-semibold text-slate-700" : "text-xs text-slate-500"}>
           {naTela} pedido(s) ativos · atualiza a cada 5s
         </p>
         <button
@@ -222,9 +287,16 @@ export function KdsBoard({ role }: { role: KdsRole }) {
       </div>
 
       <div
-        className={`grid grid-cols-1 md:grid-cols-3 gap-3 ${
-          colunas.length === 4 ? "lg:grid-cols-4" : "lg:grid-cols-5"
-        }`}
+        className={
+          parede
+            ? // Parede: as colunas dividem a tela e rolam POR DENTRO — a pagina nunca rola.
+              // A partir de 720px (qualquer tablet deitado) todas cabem lado a lado; abaixo
+              // disso cai para 2 e depois 1, para o painel nao virar tira ilegivel.
+              `min-h-0 flex-1 grid grid-cols-1 min-[480px]:grid-cols-2 gap-2 ${COLS_PAREDE}`
+            : `grid grid-cols-1 md:grid-cols-3 gap-3 ${
+                colunas.length === 4 ? "lg:grid-cols-4" : "lg:grid-cols-5"
+              }`
+        }
       >
         {colunas.map((col) => {
           const colOrders = byCol[col.key] ?? [];
@@ -232,20 +304,34 @@ export function KdsBoard({ role }: { role: KdsRole }) {
           return (
             <div
               key={col.key}
-              className={`rounded-lg border-2 ${col.color} p-2 min-h-[200px] flex flex-col`}
+              className={`rounded-lg border-2 ${col.color} flex flex-col ${
+                parede ? "min-h-0 p-2" : "p-2 min-h-[200px]"
+              }`}
             >
-              <header className="flex items-center justify-between px-1 py-1 mb-2">
-                <div className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
-                  <Icon className="h-4 w-4" />
+              <header className="flex items-center justify-between px-1 py-1 mb-2 shrink-0">
+                <div
+                  className={`inline-flex items-center gap-1.5 font-semibold text-slate-900 ${
+                    parede ? "text-lg" : ""
+                  }`}
+                >
+                  <Icon className={parede ? "h-5 w-5" : "h-4 w-4"} />
                   {col.label}
                 </div>
-                <span className="rounded-full bg-white border border-slate-300 px-1.5 text-xs tabular-nums">
+                <span
+                  className={`rounded-full bg-white border border-slate-300 tabular-nums ${
+                    parede ? "px-2 text-base font-bold" : "px-1.5 text-xs"
+                  }`}
+                >
                   {colOrders.length}
                 </span>
               </header>
-              <div className="space-y-2 flex-1">
+              <div className={`space-y-2 flex-1 ${parede ? "min-h-0 overflow-y-auto" : ""}`}>
                 {colOrders.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 text-center py-4">
+                  <p
+                    className={`text-slate-400 text-center py-4 ${
+                      parede ? "text-sm" : "text-[11px]"
+                    }`}
+                  >
                     sem pedidos
                   </p>
                 ) : (
@@ -256,7 +342,9 @@ export function KdsBoard({ role }: { role: KdsRole }) {
                       now={now}
                       fallbackLabel={col.nextLabel}
                       onAdvance={advance}
+                      onUndo={parede ? desfazerPronto : undefined}
                       pending={pending}
+                      parede={parede}
                     />
                   ))
                 )}
@@ -274,17 +362,40 @@ function OrderCard({
   now,
   fallbackLabel,
   onAdvance,
+  onUndo,
   pending,
+  parede = false,
 }: {
   order: Order;
   now: number;
   fallbackLabel: string;
   onAdvance: (order: Order) => void;
+  onUndo?: (order: Order) => void;
   pending: boolean;
+  parede?: boolean;
 }) {
   // Botão só quando o servidor ofereceu uma ação que ele mesmo aceitaria (nada de botão "sempre negado").
   const hasAction = order.linked ? order.action != null : order.nextProgress != null;
   const label = order.linked ? (order.actionLabel ?? fallbackLabel) : fallbackLabel;
+
+  /**
+   * "Marcar pronto" FALA COM O CLIENTE: enfileira o WhatsApp de pedido pronto, numa fila
+   * duravel com trava de duplicata por venda. Ou seja: o toque errado manda a mensagem
+   * cedo, desfazer nao a cancela, e marcar pronto de novo nao manda outra. E a unica acao
+   * irreversivel que a cozinha tem na mao — entao ela, e so ela, pede dois toques.
+   *
+   * "Iniciar producao" segue em um toque: nao manda nada pra ninguem.
+   */
+  const ehPronto = order.linked ? order.action === "MARK_READY" : order.nextProgress === "PRONTO";
+  const [confirmando, setConfirmando] = useState(false);
+  useEffect(() => {
+    if (!confirmando) return;
+    const t = setTimeout(() => setConfirmando(false), 3000);
+    return () => clearTimeout(t);
+  }, [confirmando]);
+
+  // Desfazer existe so onde o servidor aceita: Pronto -> Preparando, em venda pura.
+  const podeDesfazer = parede && onUndo != null && !order.linked && order.progress === "PRONTO";
   const since = order.progressUpdatedAt
     ? new Date(order.progressUpdatedAt).getTime()
     : new Date(order.occurredAt).getTime();
@@ -292,9 +403,9 @@ function OrderCard({
   const isLate = elapsedMin > 30;
 
   return (
-    <div className="rounded-md border border-slate-300 bg-white p-2 shadow-sm">
+    <div className={`rounded-md border border-slate-300 bg-white shadow-sm ${parede ? "p-3" : "p-2"}`}>
       <div className="flex items-center justify-between gap-1 mb-1">
-        <span className="font-mono font-bold text-sm text-roxa-900">
+        <span className={`font-mono font-bold text-roxa-900 ${parede ? "text-lg" : "text-sm"}`}>
           #{order.number}
         </span>
         <span
@@ -303,10 +414,10 @@ function OrderCard({
           ⏱ {elapsedMin}m
         </span>
       </div>
-      <p className="text-xs font-medium text-slate-800 truncate">
+      <p className={`font-medium text-slate-800 truncate ${parede ? "text-base" : "text-xs"}`}>
         {order.customerName}
       </p>
-      <ul className="mt-1 space-y-0.5 text-[11px] text-slate-700">
+      <ul className={`mt-1 space-y-0.5 text-slate-700 ${parede ? "text-sm" : "text-[11px]"}`}>
         {order.items.map((it) => (
           <li key={it.id}>
             <span className="font-bold">
@@ -345,12 +456,32 @@ function OrderCard({
       {hasAction && (
         <button
           type="button"
-          onClick={() => onAdvance(order)}
+          onClick={() => {
+            if (ehPronto && !confirmando) {
+              setConfirmando(true);
+              return;
+            }
+            setConfirmando(false);
+            onAdvance(order);
+          }}
           disabled={pending}
-          className="mt-2 inline-flex w-full items-center justify-center gap-1 rounded-md bg-roxa-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-roxa-800 disabled:opacity-50"
+          className={`mt-2 inline-flex w-full items-center justify-center gap-1 rounded-md font-semibold text-white disabled:opacity-50 ${
+            confirmando ? "bg-amber-600 hover:bg-amber-700" : "bg-roxa-700 hover:bg-roxa-800"
+          } ${parede ? "px-3 py-3 text-base" : "px-2 py-1 text-[11px]"}`}
         >
-          {label}
-          <ChevronRight className="h-3 w-3" />
+          {confirmando ? "Confirmar pronto?" : label}
+          <ChevronRight className={parede ? "h-5 w-5" : "h-3 w-3"} />
+        </button>
+      )}
+      {podeDesfazer && (
+        <button
+          type="button"
+          onClick={() => onUndo!(order)}
+          disabled={pending}
+          title="Voltar para Preparando (nao cancela o aviso ja enviado ao cliente)"
+          className="mt-1 inline-flex w-full items-center justify-center gap-1 rounded-md border border-slate-300 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+        >
+          ↩ voltar pra Preparando
         </button>
       )}
     </div>

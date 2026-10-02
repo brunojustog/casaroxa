@@ -449,3 +449,83 @@ describe("colunas do painel por papel", () => {
     expect(src).toMatch(/<KdsBoard role=/);
   });
 });
+
+/**
+ * MODO PAREDE — tablet fixado na parede da cozinha, deitado, o servico inteiro.
+ *
+ * O risco aqui nao e permissao: e toque errado com a mao ocupada, a um metro de distancia.
+ * E so UMA das acoes da cozinha fala com o mundo de fora.
+ */
+describe("modo parede: o toque errado que sai da casa", () => {
+  const ler = (p: string) => fs.readFileSync(path.join(RAIZ, p), "utf8");
+
+  /**
+   * "Marcar pronto" enfileira o WhatsApp de pedido pronto (SALE_READY, fila duravel com
+   * trava de duplicata por venda). Logo: o toque errado avisa o cliente cedo, desfazer NAO
+   * cancela, e marcar de novo nao manda outra. Por isso essa acao — e so ela — pede dois
+   * toques. Se alguem "simplificar" tirando o segundo toque, cai aqui.
+   */
+  it("marcar pronto exige dois toques; iniciar producao nao", () => {
+    const src = ler("src/components/kds/KdsBoard.tsx");
+    expect(src).toMatch(/const ehPronto =/);
+    expect(src).toMatch(/Confirmar pronto\?/);
+    expect(src).toMatch(/if \(ehPronto && !confirmando\)/);
+  });
+
+  it("marcar pronto continua sendo a unica acao que avisa o cliente", () => {
+    // Se um dia PREPARANDO passar a notificar, o segundo toque precisa cobrir ele tambem.
+    const svc = ler("src/server/services/sales.service.ts");
+    const trecho = svc.slice(svc.indexOf("let notify: DirectNotify | null = null"));
+    const gatilhos = [...trecho.slice(0, 2500).matchAll(/input\.progress === "([A-Z_]+)"/g)].map((m) => m[1]);
+    expect([...new Set(gatilhos)].sort()).toEqual(["CONFIRMADO", "PRONTO", "SAIU_ENTREGA"]);
+    // Dos tres, a cozinha so alcanca PRONTO.
+    const dela = [...new Set(gatilhos)].filter((g) =>
+      (PROGRESSOS_DA_COZINHA as readonly string[]).includes(g),
+    );
+    expect(dela).toEqual(["PRONTO"]);
+  });
+
+  it("desfazer so existe onde o servidor aceita: Pronto -> Preparando", () => {
+    const src = ler("src/components/kds/KdsBoard.tsx");
+    expect(src).toMatch(/setSaleProgressAction\(order\.id, \{ progress: "PREPARANDO" \}\)/);
+    expect(src).toMatch(/order\.progress === "PRONTO"/);
+    // PREPARANDO esta na lista dela; CONFIRMADO nao — por isso nao ha desfazer de "iniciar".
+    expect(PROGRESSOS_DA_COZINHA).toContain("PREPARANDO");
+    expect(PROGRESSOS_DA_COZINHA).not.toContain("CONFIRMADO");
+  });
+
+  it("a parede e a MESMA tela, nao um segundo painel", () => {
+    const pagina = ler("src/app/(parede)/cozinha/parede/page.tsx");
+    expect(pagina).toMatch(/<KdsBoard role=\{role\} modo="parede"/);
+    // Nenhum componente de painel paralelo.
+    expect(fs.existsSync(path.join(RAIZ, "src/components/kds/KdsBoardParede.tsx"))).toBe(false);
+  });
+
+  it("a rota da parede e alcancavel pela cozinha (middleware)", () => {
+    const mw = ler("src/middleware.ts");
+    const i = mw.indexOf("KITCHEN_ALLOWED_PREFIXES");
+    const lista = [...mw.slice(i, mw.indexOf("]", i)).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(lista.some((p) => "/cozinha/parede" === p || "/cozinha/parede".startsWith(p + "/"))).toBe(true);
+  });
+
+  it("a parede nao e beco sem saida: tem caminho para Receitas e para fora", () => {
+    const pagina = ler("src/app/(parede)/cozinha/parede/page.tsx");
+    expect(pagina).toMatch(/\/cozinha\/receitas/);
+    expect(pagina).toMatch(/href="\/cozinha"/);
+  });
+
+  it("o layout da parede nao monta menu nem cabecalho", () => {
+    const lay = ler("src/app/(parede)/layout.tsx");
+    expect(lay).not.toMatch(/Sidebar|Header|MobileNav/);
+  });
+
+  /**
+   * `grid-cols-${n}` compila sem CSS nenhum (o Tailwind so gera classe que ve escrita) e a
+   * parede viraria uma coluna so no tablet. Erro que nao aparece em teste de logica.
+   */
+  it("as classes de grade da parede sao literais, nunca interpoladas", () => {
+    const src = ler("src/components/kds/KdsBoard.tsx");
+    expect(src).toMatch(/min-\[720px\]:grid-cols-4/);
+    expect(src).not.toMatch(/grid-cols-\$\{/);
+  });
+});
