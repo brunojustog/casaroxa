@@ -152,6 +152,27 @@ export const NAV_GROUPS: NavGroup[] = [
 /** Rota de acesso rápido (destaque no topo da Sidebar) — PDV não pode ficar enterrado. */
 export const QUICK_ACTION: NavItem = { href: "/pdv", label: "Nova venda (PDV)", icon: Calculator };
 
+/**
+ * Para onde o logo leva, e qual e o acesso rapido, POR PAPEL.
+ *
+ * Isto existe porque o menu e o middleware precisam contar a MESMA historia. O logo
+ * sempre apontou para `/dashboard` e o acesso rapido para `/pdv` - as duas rotas que a
+ * cozinha nao pode abrir. O resultado era um menu com dois botoes que devolviam a
+ * cozinheira para `/cozinha`: nao e falha de seguranca (o middleware barra), e pior na
+ * pratica - ela toca, nada acontece, e conclui que o tablet travou.
+ *
+ * Quem mexer em `KITCHEN_ALLOWED_PREFIXES` no middleware tem de mexer aqui tambem; o
+ * teste `papel-cozinha` cobre justamente essa concordancia.
+ */
+export function homeHrefFor(role: NavRole): string {
+  return role === "COZINHA" ? "/cozinha" : "/dashboard";
+}
+
+/** `null` = o papel nao tem acesso rapido (a cozinha nao abre o PDV). */
+export function quickActionFor(role: NavRole): NavItem | null {
+  return role === "COZINHA" ? null : QUICK_ACTION;
+}
+
 export function canSee(role: NavRole, item: Pick<NavItem, "roles" | "feature">, features: NavFeatures): boolean {
   // COZINHA é ALLOWLIST: só vê o que cita COZINHA explicitamente.
   //

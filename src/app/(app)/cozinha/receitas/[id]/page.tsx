@@ -14,7 +14,7 @@ export default async function ReceitaDoProdutoPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireRole(["ADMIN", "OPERADOR"]);
+  await requireRole(["ADMIN", "OPERADOR", "COZINHA"]);
 
   const { id } = await params;
   const [produto, ingredientes] = await Promise.all([

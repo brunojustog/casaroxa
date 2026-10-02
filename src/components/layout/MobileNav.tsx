@@ -4,7 +4,7 @@ import * as React from "react";
 import { usePathname } from "next/navigation";
 import { Menu, X } from "lucide-react";
 import { NavTree } from "./NavTree";
-import { QUICK_ACTION, type NavRole, type NavFeatures } from "./nav-config";
+import { quickActionFor, type NavRole, type NavFeatures } from "./nav-config";
 import Link from "next/link";
 
 /**
@@ -16,7 +16,8 @@ import Link from "next/link";
 export function MobileNav({ role, features }: { role: NavRole; features: NavFeatures }) {
   const [open, setOpen] = React.useState(false);
   const pathname = usePathname();
-  const Quick = QUICK_ACTION.icon;
+  const quick = quickActionFor(role);
+  const Quick = quick?.icon;
 
   // Fecha ao trocar de rota; trava scroll enquanto aberto.
   React.useEffect(() => setOpen(false), [pathname]);
@@ -56,16 +57,18 @@ export function MobileNav({ role, features }: { role: NavRole; features: NavFeat
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="px-3 pt-3">
-              <Link
-                href={QUICK_ACTION.href}
-                onClick={() => setOpen(false)}
-                className="flex items-center justify-center gap-2 rounded-md bg-roxa-700 px-3 py-2 text-sm font-semibold text-white hover:bg-roxa-800"
-              >
-                <Quick className="h-4 w-4" />
-                {QUICK_ACTION.label}
-              </Link>
-            </div>
+            {quick && Quick && (
+              <div className="px-3 pt-3">
+                <Link
+                  href={quick.href}
+                  onClick={() => setOpen(false)}
+                  className="flex items-center justify-center gap-2 rounded-md bg-roxa-700 px-3 py-2 text-sm font-semibold text-white hover:bg-roxa-800"
+                >
+                  <Quick className="h-4 w-4" />
+                  {quick.label}
+                </Link>
+              </div>
+            )}
             <nav className="flex-1 overflow-y-auto p-3">
               <NavTree role={role} features={features} onNavigate={() => setOpen(false)} />
             </nav>

@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  * O custo o sistema calcula sozinho depois.
  */
 export default async function CozinhaReceitasPage() {
-  await requireRole(["ADMIN", "OPERADOR"]);
+  await requireRole(["ADMIN", "OPERADOR", "COZINHA"]);
 
   const [produtos, progresso] = await Promise.all([
     listarProdutosSemReceita(),

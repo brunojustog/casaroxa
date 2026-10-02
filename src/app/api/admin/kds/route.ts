@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/server/auth";
 import { getKdsOrders } from "@/server/services/sales.service";
-import { projectKdsRow } from "@/domain/kds";
+import { projectKdsRow, type KdsRole } from "@/domain/kds";
 import { ACTION_LABEL } from "@/lib/operational-action-labels";
 
 /**
@@ -16,7 +16,13 @@ export async function GET() {
     return NextResponse.json({ ok: false, error: "Não autenticado." }, { status: 401 });
   }
   try {
-    const role = session.user.role === "ADMIN" ? "ADMIN" : "OPERADOR";
+    // O papel vai CRU para a projecao.
+    //
+    // Antes daqui saia so ADMIN ou OPERADOR: qualquer papel que nao fosse ADMIN era
+    // reescrito como OPERADOR. Isso achatava a COZINHA e fazia o painel da bancada
+    // oferecer etapas que o server action recusa ("saiu para entrega", "entregue").
+    // O recorte por papel agora mora em `projectKdsRow`, com a mesma lista do action.
+    const role: KdsRole = session.user.role;
     const orders = await getKdsOrders();
     const rows = orders.map((o) => {
       const p = projectKdsRow(

@@ -1,12 +1,20 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { projectKdsRow } from "./kds";
 import {
   ACOES_DA_COZINHA,
   PROGRESSOS_DA_COZINHA,
   deriveCapabilities,
 } from "./operational-capabilities";
-import { canSee, filterNav, NAV_GROUPS } from "@/components/layout/nav-config";
+import {
+  canSee,
+  filterNav,
+  homeHrefFor,
+  NAV_GROUPS,
+  QUICK_ACTION,
+  quickActionFor,
+} from "@/components/layout/nav-config";
 
 /**
  * Papel COZINHA — tablet da bancada.
@@ -172,5 +180,169 @@ describe("rota e servidor: as camadas que o menu não cobre", () => {
     const a = ler("src/server/actions/sales.ts");
     expect(a).toMatch(/PROGRESSOS_DA_COZINHA/);
     expect(a).toMatch(/user\.role === "COZINHA"[\s\S]{0,200}ForbiddenError/);
+  });
+});
+
+/**
+ * O BURACO QUE ISTO FECHA (achado em 02/10, ja em producao por ~1h).
+ *
+ * `/cozinha/receitas` aparecia no menu da cozinha e dava 500 ao abrir: o menu dizia
+ * "pode", e a propria pagina chamava `requireRole(["ADMIN","OPERADOR"])` — lista escrita
+ * em 20/09, quando o papel COZINHA ainda nao existia. Duas autoridades sobre a mesma
+ * pergunta, discordando em silencio.
+ *
+ * Esconder botao nao autoriza, e autorizar rota nao autoriza a pagina. Entao o menu nao
+ * pode prometer tela que o gate da tela nega: menu visivel e gate da pagina sao a MESMA
+ * decisao vista de dois lugares, e e isso que estes testes amarram.
+ */
+describe("o menu nao pode prometer tela que a propria tela nega", () => {
+  const ler = (p: string) => fs.readFileSync(path.join(RAIZ, p), "utf8");
+  const visiveis = () => filterNav("COZINHA", SEM_FISCAL).flatMap((g) => g.items.map((i) => i.href));
+
+  /** `/cozinha/receitas` -> `src/app/(app)/cozinha/receitas/page.tsx` */
+  const paginaDe = (href: string) => `src/app/(app)${href}/page.tsx`;
+
+  it("toda tela que a cozinha ve no menu aceita COZINHA no seu proprio gate", () => {
+    for (const href of visiveis()) {
+      const src = ler(paginaDe(href));
+      const gates = [...src.matchAll(/requireRole\(([^)]*)\)/g)].map((m) => m[1]);
+      for (const g of gates) {
+        expect(g, `${href}: o menu mostra, mas a pagina nao aceita COZINHA`).toContain("COZINHA");
+      }
+    }
+  });
+
+  /**
+   * A subpagina de cadastro nao esta no menu — chega-se nela clicando num prato da lista.
+   * Se so o indice aceitasse COZINHA, a cozinheira abriria a lista e tomaria 500 no toque
+   * seguinte, que e pior do que nao ver a tela.
+   */
+  it("a subpagina alcancavel por clique tambem aceita COZINHA", () => {
+    const src = ler("src/app/(app)/cozinha/receitas/[id]/page.tsx");
+    for (const g of [...src.matchAll(/requireRole\(([^)]*)\)/g)].map((m) => m[1])) {
+      expect(g).toContain("COZINHA");
+    }
+  });
+
+  it("o action que salva a receita aceita COZINHA, e o de gestao continua ADMIN", () => {
+    const a = ler("src/server/actions/cozinha.ts");
+    const salvar = a.slice(a.indexOf("salvarReceitaDaCozinhaAction"));
+    expect(salvar.slice(0, 400)).toMatch(/requireRole\(\[[^\]]*"COZINHA"/);
+    // `marcarExigeReceita` e decisao de gestao: continua fora do alcance da cozinha.
+    const marcar = a.slice(a.indexOf("marcarExigeReceitaAction"));
+    expect(marcar.slice(0, 400)).toMatch(/requireRole\("ADMIN"\)/);
+  });
+});
+
+/**
+ * Link morto no menu da cozinha e pior do que link ausente: ela toca, nada acontece, e
+ * conclui que o tablet travou. O logo apontava para `/dashboard` e o acesso rapido para
+ * `/pdv` — as duas rotas que o middleware devolve para `/cozinha`.
+ */
+describe("nada no menu da cozinha pode levar a uma rota que o middleware barra", () => {
+  const ler = (p: string) => fs.readFileSync(path.join(RAIZ, p), "utf8");
+  const allowlist = () => {
+    const mw = ler("src/middleware.ts");
+    const i = mw.indexOf("KITCHEN_ALLOWED_PREFIXES");
+    const bloco = mw.slice(i, mw.indexOf("]", i));
+    return [...bloco.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  };
+  const permitido = (href: string) =>
+    allowlist().some((p) => href === p || href.startsWith(p + "/"));
+
+  it("o logo leva a cozinha para uma rota que ela PODE abrir", () => {
+    expect(permitido(homeHrefFor("COZINHA"))).toBe(true);
+    expect(homeHrefFor("COZINHA")).toBe("/cozinha");
+  });
+
+  it("ADMIN e OPERADOR continuam indo para a Visao Geral", () => {
+    expect(homeHrefFor("ADMIN")).toBe("/dashboard");
+    expect(homeHrefFor("OPERADOR")).toBe("/dashboard");
+  });
+
+  it("a cozinha nao recebe acesso rapido, porque o PDV e barrado", () => {
+    expect(quickActionFor("COZINHA")).toBeNull();
+    expect(permitido(QUICK_ACTION.href)).toBe(false);
+  });
+
+  it("quem tem acesso rapido tem um que funciona", () => {
+    for (const papel of ["ADMIN", "OPERADOR"] as const) {
+      expect(quickActionFor(papel)?.href).toBe("/pdv");
+    }
+  });
+
+  it("todo href do menu da cozinha passa pela allowlist de rota", () => {
+    for (const href of filterNav("COZINHA", SEM_FISCAL).flatMap((g) => g.items.map((i) => i.href))) {
+      expect(permitido(href), `${href} aparece no menu mas o middleware barra`).toBe(true);
+    }
+  });
+
+  it("a Sidebar e o MobileNav usam a autoridade, nao a constante crua", () => {
+    for (const f of ["src/components/layout/Sidebar.tsx", "src/components/layout/MobileNav.tsx"]) {
+      const src = ler(f);
+      expect(src, `${f} deve consultar quickActionFor`).toMatch(/quickActionFor/);
+      expect(src, `${f} nao pode usar QUICK_ACTION.href direto`).not.toMatch(/QUICK_ACTION\.href/);
+    }
+    expect(ler("src/components/layout/Sidebar.tsx")).toMatch(/homeHrefFor/);
+  });
+});
+
+/**
+ * O PAINEL DA BANCADA (achado em 02/10, junto com o 500 das receitas).
+ *
+ * `/api/admin/kds` fazia `role === "ADMIN" ? "ADMIN" : "OPERADOR"` e entregava a COZINHA
+ * uma projecao de OPERADOR. O cabecalho de `kds.ts` promete que nenhum card oferece botao
+ * que o servidor sempre negaria — e era justamente isso que acontecia: a cozinha via "saiu
+ * para entrega" e "entregue", e o server action recusava os dois.
+ */
+describe("painel da cozinha: nenhum botao que o servidor vai negar", () => {
+  const venda = (progress: string) =>
+    ({ id: "s1", status: "ABERTA", progress, openedInPdv: false, onlinePaymentStatus: null, orderRequest: null });
+
+  it("CONFIRMADO -> pode comecar a producao", () => {
+    expect(projectKdsRow(venda("CONFIRMADO"), "COZINHA").nextProgress).toBe("PREPARANDO");
+  });
+
+  it("PREPARANDO -> pode marcar pronto", () => {
+    expect(projectKdsRow(venda("PREPARANDO"), "COZINHA").nextProgress).toBe("PRONTO");
+  });
+
+  it("NOVO -> NAO confirma (e decisao comercial)", () => {
+    expect(projectKdsRow(venda("NOVO"), "COZINHA").nextProgress).toBeNull();
+  });
+
+  it("PRONTO -> NAO manda para entrega", () => {
+    expect(projectKdsRow(venda("PRONTO"), "COZINHA").nextProgress).toBeNull();
+  });
+
+  it("SAIU_ENTREGA -> NAO conclui (ENTREGUE fecha a venda)", () => {
+    expect(projectKdsRow(venda("SAIU_ENTREGA"), "COZINHA").nextProgress).toBeNull();
+  });
+
+  it("a coluna continua aparecendo: ela VE o pedido, so nao avanca", () => {
+    // Esconder o card seria pior: a cozinha precisa saber que o pedido existe.
+    expect(projectKdsRow(venda("PRONTO"), "COZINHA").column).toBe("PRONTO");
+    expect(projectKdsRow(venda("SAIU_ENTREGA"), "COZINHA").column).toBe("SAIU_ENTREGA");
+  });
+
+  it("ADMIN e OPERADOR seguem avancando tudo — zero regressao", () => {
+    for (const papel of ["ADMIN", "OPERADOR"] as const) {
+      expect(projectKdsRow(venda("NOVO"), papel).nextProgress).toBe("CONFIRMADO");
+      expect(projectKdsRow(venda("PRONTO"), papel).nextProgress).toBe("SAIU_ENTREGA");
+      expect(projectKdsRow(venda("SAIU_ENTREGA"), papel).nextProgress).toBe("ENTREGUE");
+    }
+  });
+
+  it("o recorte do painel usa a MESMA lista do server action", () => {
+    const avancaveis = ["NOVO", "CONFIRMADO", "PREPARANDO", "PRONTO", "SAIU_ENTREGA"]
+      .map((c) => projectKdsRow(venda(c), "COZINHA").nextProgress)
+      .filter((x) => x != null);
+    expect([...new Set(avancaveis)].sort()).toEqual([...PROGRESSOS_DA_COZINHA].sort());
+  });
+
+  it("a rota do KDS nao achata mais o papel", () => {
+    const r = fs.readFileSync(path.join(RAIZ, "src/app/api/admin/kds/route.ts"), "utf8");
+    expect(r).not.toMatch(/=== "ADMIN" \? "ADMIN" : "OPERADOR"/);
+    expect(r).toMatch(/const role: KdsRole = session\.user\.role/);
   });
 });

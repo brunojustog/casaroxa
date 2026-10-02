@@ -38,7 +38,7 @@ export async function salvarReceitaDaCozinhaAction(
   raw: unknown,
 ): Promise<ActionResult<{ id: string }>> {
   const result = await runAction(async () => {
-    await requireRole(["ADMIN", "OPERADOR"]);
+    await requireRole(["ADMIN", "OPERADOR", "COZINHA"]);
 
     const parsed = receitaDaCozinhaSchema.safeParse(raw);
     if (!parsed.success) {
