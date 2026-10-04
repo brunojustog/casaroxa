@@ -12,46 +12,19 @@ import {
   Maximize2,
 } from "lucide-react";
 import { setSaleProgressAction } from "@/server/actions/sales";
+import {
+  DESCRICAO_DA_FONTE,
+  ehSuposicao,
+  minutosParaEntrega,
+  ordenarPorEntrega,
+} from "@/domain/entrega-prevista";
+import type { Order, SaleProgress, KdsColumn } from "./tipos";
+import { DetalheDoPedido } from "./DetalheDoPedido";
+import { BotaoDeAvancar } from "./BotaoDeAvancar";
+import { ResumoDoPedido } from "./ResumoDoPedido";
 import { advanceOperationalOrderAction } from "@/server/actions/operational-orders";
-import type { OperationalAction } from "@/schemas/operational-order.schema";
 import { colunasDoPapel, type KdsRole } from "@/domain/kds";
-
-type SaleProgress =
-  | "NOVO"
-  | "CONFIRMADO"
-  | "PREPARANDO"
-  | "PRONTO"
-  | "SAIU_ENTREGA"
-  | "ENTREGUE";
-
-type KdsColumn = Exclude<SaleProgress, "ENTREGUE">;
-
-/**
- * Card do KDS (UX-KDS-02b). O servidor decide coluna e ação:
- *  - venda pura: `column` = progress, `nextProgress` = próxima etapa (setSaleProgressAction);
- *  - vinculada a encomenda: `column`/`action` derivadas do OperationalOrder (OrderRequest.status é a fonte),
- *    executadas pelo orchestrator (`advanceOperationalOrderAction`), com autoridade server-side.
- * Sem ação (`action`/`nextProgress` null) → sem botão. `review` → registro em revisão (nota, sem ação).
- */
-type Order = {
-  id: string;
-  number: number;
-  progress: SaleProgress;
-  column: KdsColumn;
-  linked: boolean;
-  canonicalId: string;
-  action: OperationalAction | null;
-  actionLabel: string | null;
-  nextProgress: SaleProgress | null;
-  review: string | null;
-  progressUpdatedAt: string | null;
-  progressEstimateMinutes: number | null;
-  occurredAt: string;
-  customerName: string;
-  notes: string | null;
-  paid: boolean;
-  items: Array<{ id: string; name: string; quantity: number; notes: string | null }>;
-};
+import { fmtTime } from "@/lib/pedido-format";
 
 const POLL_MS = 5000;
 
@@ -123,6 +96,9 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  /** Pedido aberto em tela cheia (id). Guardamos o ID, não o objeto: o polling de 5s troca
+   *  os objetos a cada ciclo, e segurar uma cópia congelaria a tela aberta no passado. */
+  const [abertoId, setAbertoId] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const fetchOrders = useCallback(async () => {
@@ -297,6 +273,13 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
     const key = o.column ?? o.progress;
     if (byCol[key]) byCol[key].push(o);
   }
+  // Fila por HORA DE ENTREGA, não por hora de entrada (pedido do Bruno em 04/10): o que sai
+  // antes aparece primeiro. A hora e o critério de desempate vêm do domínio, e o desempate
+  // estável importa porque a tela recarrega a cada 5s — pedidos trocando de lugar sozinhos
+  // fariam a cozinheira perder a linha de onde estava.
+  for (const k of Object.keys(byCol)) {
+    byCol[k] = ordenarPorEntrega(byCol[k], (o) => new Date(o.entregaEm), (o) => o.id);
+  }
   // O contador tem de bater com o que esta na tela. Antes era `orders.length`, que para a
   // cozinha incluiria os pedidos em "Em entrega" — coluna que ela nem ve. Placar que nao
   // corresponde a lista destroi a confianca na tela inteira (mesma regra do /hoje).
@@ -390,6 +373,7 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
                       fallbackLabel={col.nextLabel}
                       onAdvance={advance}
                       onUndo={parede ? desfazerPronto : undefined}
+                      onAbrir={() => setAbertoId(o.id)}
                       pending={pending}
                       parede={parede}
                     />
@@ -400,8 +384,46 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
           );
         })}
       </div>
+
+      {/* Sempre a versão FRESCA do pedido: procuramos pelo id na lista que o polling acabou
+          de trazer. Se o pedido sumir do painel (alguém avançou pelo balcão), a tela fecha
+          sozinha em vez de mostrar um estado que já não existe. */}
+      {(() => {
+        const aberto = abertoId ? orders.find((o) => o.id === abertoId) ?? null : null;
+        if (abertoId && !aberto) {
+          return <FechaSozinho aoFechar={() => setAbertoId(null)} />;
+        }
+        if (!aberto) return null;
+        const temAcao = aberto.linked ? aberto.action != null : aberto.nextProgress != null;
+        const rotulo =
+          (aberto.linked ? aberto.actionLabel : null) ??
+          COLUMNS.find((c) => c.key === aberto.column)?.nextLabel ??
+          "Avançar";
+        return (
+          <DetalheDoPedido
+            order={aberto}
+            agora={now}
+            rotuloAcao={rotulo}
+            temAcao={temAcao}
+            aoAvancar={() => {
+              advance(aberto);
+              setAbertoId(null);
+            }}
+            aoFechar={() => setAbertoId(null)}
+            pendente={pending}
+          />
+        );
+      })()}
     </div>
   );
+}
+
+/** Pedido aberto deixou de existir no painel — fecha sem piscar conteúdo velho. */
+function FechaSozinho({ aoFechar }: { aoFechar: () => void }) {
+  useEffect(() => {
+    aoFechar();
+  }, [aoFechar]);
+  return null;
 }
 
 function OrderCard({
@@ -410,6 +432,7 @@ function OrderCard({
   fallbackLabel,
   onAdvance,
   onUndo,
+  onAbrir,
   pending,
   parede = false,
 }: {
@@ -418,6 +441,7 @@ function OrderCard({
   fallbackLabel: string;
   onAdvance: (order: Order) => void;
   onUndo?: (order: Order) => void;
+  onAbrir?: () => void;
   pending: boolean;
   parede?: boolean;
 }) {
@@ -425,105 +449,100 @@ function OrderCard({
   const hasAction = order.linked ? order.action != null : order.nextProgress != null;
   const label = order.linked ? (order.actionLabel ?? fallbackLabel) : fallbackLabel;
 
-  /**
-   * "Marcar pronto" FALA COM O CLIENTE: enfileira o WhatsApp de pedido pronto, numa fila
-   * duravel com trava de duplicata por venda. Ou seja: o toque errado manda a mensagem
-   * cedo, desfazer nao a cancela, e marcar pronto de novo nao manda outra. E a unica acao
-   * irreversivel que a cozinha tem na mao — entao ela, e so ela, pede dois toques.
-   *
-   * "Iniciar producao" segue em um toque: nao manda nada pra ninguem.
-   */
-  const ehPronto = order.linked ? order.action === "MARK_READY" : order.nextProgress === "PRONTO";
-  const [confirmando, setConfirmando] = useState(false);
-  useEffect(() => {
-    if (!confirmando) return;
-    const t = setTimeout(() => setConfirmando(false), 3000);
-    return () => clearTimeout(t);
-  }, [confirmando]);
-
   // Desfazer existe so onde o servidor aceita: Pronto -> Preparando, em venda pura.
   const podeDesfazer = parede && onUndo != null && !order.linked && order.progress === "PRONTO";
-  const since = order.progressUpdatedAt
+
+  /**
+   * DUAS CONTAGENS DE TEMPO, e elas respondem perguntas diferentes:
+   *
+   *   entrega  — falta quanto para a hora de SAIR. É o que manda na fila.
+   *   parado   — há quanto tempo está nesta coluna. Denuncia o pedido esquecido mesmo
+   *              quando a hora de entrega ainda está longe.
+   *
+   * Juntar as duas num número só esconderia um dos dois problemas.
+   */
+  const entrega = new Date(order.entregaEm);
+  const faltam = minutosParaEntrega(entrega, new Date(now));
+  const atrasado = faltam < 0;
+  const suposicao = ehSuposicao(order.entregaFonte);
+
+  const desde = order.progressUpdatedAt
     ? new Date(order.progressUpdatedAt).getTime()
     : new Date(order.occurredAt).getTime();
-  const elapsedMin = Math.floor((now - since) / 60000);
-  const isLate = elapsedMin > 30;
+  const paradoMin = Math.floor((now - desde) / 60000);
 
   return (
-    <div className={`rounded-md border border-slate-300 bg-white shadow-sm ${parede ? "p-3" : "p-2"}`}>
-      <div className="flex items-center justify-between gap-1 mb-1">
-        <span className={`font-mono font-bold text-roxa-900 ${parede ? "text-lg" : "text-sm"}`}>
-          #{order.number}
+    <div
+      onClick={onAbrir}
+      role={onAbrir ? "button" : undefined}
+      tabIndex={onAbrir ? 0 : undefined}
+      onKeyDown={onAbrir ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onAbrir(); } } : undefined}
+      className={`rounded-md border bg-white shadow-sm ${
+        atrasado ? "border-2 border-red-400" : "border-slate-300"
+      } ${parede ? "p-3" : "p-2"} ${onAbrir ? "cursor-pointer hover:border-roxa-400 hover:shadow" : ""}`}
+    >
+      {/* HORA DE ENTREGA em primeiro lugar: é a pergunta que a cozinha faz o dia todo.
+          O "~" marca hora que o sistema chutou (sem agendamento nem estimativa) — sem ele,
+          suposição viraria compromisso aos olhos de quem lê. */}
+      <div className="mb-1 flex items-baseline justify-between gap-2">
+        <span
+          className={`font-bold tabular-nums ${atrasado ? "text-red-700" : "text-slate-900"} ${
+            parede ? "text-2xl" : "text-base"
+          }`}
+          title={DESCRICAO_DA_FONTE[order.entregaFonte]}
+        >
+          {suposicao ? "~" : ""}
+          {fmtTime(entrega)}
         </span>
         <span
-          className={`text-[10px] font-mono tabular-nums ${isLate ? "text-red-600 font-bold" : "text-slate-500"}`}
+          className={`font-semibold tabular-nums ${atrasado ? "text-red-700" : "text-slate-500"} ${
+            parede ? "text-base" : "text-[11px]"
+          }`}
         >
-          ⏱ {elapsedMin}m
+          {atrasado ? `${Math.abs(faltam)} min atrasado` : `faltam ${faltam} min`}
         </span>
       </div>
-      <p className={`font-medium text-slate-800 truncate ${parede ? "text-base" : "text-xs"}`}>
+
+      <div className="mb-1 flex items-baseline justify-between gap-2">
+        <span className={`font-mono font-bold text-roxa-900 ${parede ? "text-base" : "text-xs"}`}>
+          #{order.number}
+        </span>
+        <span className={`font-mono tabular-nums text-slate-400 ${parede ? "text-xs" : "text-[10px]"}`}>
+          ⏱ parado {paradoMin}m
+        </span>
+      </div>
+
+      <p className={`mb-1 font-medium text-slate-800 truncate ${parede ? "text-base" : "text-xs"}`}>
         {order.customerName}
       </p>
-      <ul className={`mt-1 space-y-0.5 text-slate-700 ${parede ? "text-sm" : "text-[11px]"}`}>
-        {order.items.map((it) => (
-          <li key={it.id}>
-            <span className="font-bold">
-              {it.quantity % 1 === 0 ? it.quantity : it.quantity.toFixed(2)}×
-            </span>{" "}
-            {it.name}
-            {it.notes && (
-              <span className="block ml-3 text-[10px] italic text-slate-500">
-                📝 {it.notes}
-              </span>
-            )}
-          </li>
-        ))}
-      </ul>
-      {order.notes && (
-        <p className="mt-1 text-[10px] italic text-slate-500 border-t border-slate-100 pt-1">
-          📝 {order.notes}
-        </p>
-      )}
-      {!order.paid && (
-        <p className="mt-1 text-[10px] font-semibold text-amber-700">
-          ⚠ Aguardando pagamento
-        </p>
-      )}
-      {order.linked && (
-        <p className="mt-1 text-[10px] font-semibold text-roxa-700">📦 Encomenda</p>
-      )}
-      {order.review && (
-        <p
-          className="mt-1 text-[10px] text-amber-800 border-t border-amber-100 pt-1"
-          title={order.review}
-        >
-          ⚠ Em revisão — sem ação automática
-        </p>
-      )}
+
+      <ResumoDoPedido order={order} escala="card" />
+
+      <div className={`mt-1 flex flex-wrap gap-x-2 font-semibold ${parede ? "text-xs" : "text-[10px]"}`}>
+        {order.linked && <span className="text-roxa-700">📦 Encomenda</span>}
+        {!order.paid && <span className="text-amber-700">⚠ Aguardando pagamento</span>}
+        {order.review && (
+          <span className="text-amber-800" title={order.review}>
+            ⚠ Em revisão — sem ação automática
+          </span>
+        )}
+      </div>
+
       {hasAction && (
-        <button
-          type="button"
-          onClick={() => {
-            if (ehPronto && !confirmando) {
-              setConfirmando(true);
-              return;
-            }
-            setConfirmando(false);
-            onAdvance(order);
-          }}
-          disabled={pending}
-          className={`mt-2 inline-flex w-full items-center justify-center gap-1 rounded-md font-semibold text-white disabled:opacity-50 ${
-            confirmando ? "bg-amber-600 hover:bg-amber-700" : "bg-roxa-700 hover:bg-roxa-800"
-          } ${parede ? "px-3 py-3 text-base" : "px-2 py-1 text-[11px]"}`}
-        >
-          {confirmando ? "Confirmar pronto?" : label}
-          <ChevronRight className={parede ? "h-5 w-5" : "h-3 w-3"} />
-        </button>
+        <div className="mt-2">
+          <BotaoDeAvancar
+            order={order}
+            rotulo={label}
+            aoAvancar={() => onAdvance(order)}
+            pendente={pending}
+            escala={parede ? "parede" : "card"}
+          />
+        </div>
       )}
       {podeDesfazer && (
         <button
           type="button"
-          onClick={() => onUndo!(order)}
+          onClick={(e) => { e.stopPropagation(); onUndo!(order); }}
           disabled={pending}
           title="Voltar para Preparando (nao cancela o aviso ja enviado ao cliente)"
           className="mt-1 inline-flex w-full items-center justify-center gap-1 rounded-md border border-slate-300 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"

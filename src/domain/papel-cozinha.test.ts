@@ -466,7 +466,9 @@ describe("modo parede: o toque errado que sai da casa", () => {
    * toques. Se alguem "simplificar" tirando o segundo toque, cai aqui.
    */
   it("marcar pronto exige dois toques; iniciar producao nao", () => {
-    const src = ler("src/components/kds/KdsBoard.tsx");
+    // A regra mudou de casa em 04/10 (saiu do KdsBoard para o BotaoDeAvancar, compartilhado
+    // com a tela cheia). A GARANTIA e a mesma; so o endereco mudou.
+    const src = ler("src/components/kds/BotaoDeAvancar.tsx");
     expect(src).toMatch(/const ehPronto =/);
     expect(src).toMatch(/Confirmar pronto\?/);
     expect(src).toMatch(/if \(ehPronto && !confirmando\)/);
@@ -602,5 +604,95 @@ describe("parede sem navegador: app instalavel + tela cheia", () => {
     expect(src).toMatch(/requestFullscreen\(\{ navigationUI: "hide" \}\)/);
     expect(src).toMatch(/parede && !cheia/);
     expect(src).toMatch(/display-mode: fullscreen/);
+  });
+});
+
+/**
+ * AJUSTES DO PAINEL (pedido do Bruno em 04/10): evidenciar o que foi pedido, mostrar hora
+ * de entrega, mostrar observacao, abrir o pedido em tela cheia e ordenar pela entrega.
+ */
+describe("painel da cozinha: o que a pessoa pediu, e quando tem de sair", () => {
+  const ler = (p: string) => fs.readFileSync(path.join(RAIZ, p), "utf8");
+
+  it("a hora de entrega e calculada NO SERVIDOR, nao no relogio do tablet", () => {
+    const rota = ler("src/app/api/admin/kds/route.ts");
+    expect(rota).toMatch(/calcularEntregaPrevista/);
+    expect(rota).toMatch(/entregaEm:/);
+    expect(rota).toMatch(/entregaFonte:/);
+  });
+
+  it("o painel busca a hora combinada da encomenda", () => {
+    const svc = ler("src/server/services/sales.service.ts");
+    const sel = svc.slice(svc.indexOf("export async function getKdsOrders"));
+    expect(sel.slice(0, 2500)).toMatch(/requestedFor: true/);
+  });
+
+  it("a fila e ordenada por entrega, com desempate estavel", () => {
+    const b = ler("src/components/kds/KdsBoard.tsx");
+    expect(b).toMatch(/ordenarPorEntrega\(byCol\[k\]/);
+  });
+
+  /**
+   * A hora chutada tem de aparecer diferente da combinada. Sem isso a cozinha trata
+   * suposicao como compromisso, e vira correria por nada — ou, pior, confianca numa hora
+   * que ninguem prometeu ao cliente.
+   */
+  it("hora suposta aparece marcada, nao como compromisso", () => {
+    const b = ler("src/components/kds/KdsBoard.tsx");
+    expect(b).toMatch(/ehSuposicao/);
+    expect(b).toMatch(/suposicao \? "~" : ""/);
+  });
+
+  it("as duas contagens de tempo continuam separadas", () => {
+    // "falta quanto para sair" e "ha quanto tempo parado" respondem perguntas diferentes.
+    const b = ler("src/components/kds/KdsBoard.tsx");
+    expect(b).toMatch(/minutosParaEntrega/);
+    expect(b).toMatch(/parado \{paradoMin\}m/);
+  });
+
+  it("o card e a tela cheia mostram o pedido pelo MESMO componente", () => {
+    const resumo = "ResumoDoPedido";
+    expect(ler("src/components/kds/KdsBoard.tsx")).toMatch(new RegExp(`<${resumo} `));
+    expect(ler("src/components/kds/DetalheDoPedido.tsx")).toMatch(new RegExp(`<${resumo} `));
+  });
+
+  it("a montagem (o que foi TIRADO) ganha bloco proprio, nao some no meio da observacao", () => {
+    const r = ler("src/components/kds/ResumoDoPedido.tsx");
+    expect(r).toMatch(/lerMontagemMarmita/);
+    expect(r).toMatch(/Montagem/);
+    expect(r).toMatch(/Observa/);
+  });
+
+  /**
+   * O FURO QUE ISTO FECHA: com um botao de avancar em cada tela, bastaria esquecer a regra
+   * numa delas para existir um caminho de UM toque ate o WhatsApp do cliente — e seria
+   * justamente o caminho novo, menos testado. O botao e um so.
+   */
+  it("existe UM botao de avancar, e os dois toques moram dentro dele", () => {
+    const btn = ler("src/components/kds/BotaoDeAvancar.tsx");
+    expect(btn).toMatch(/const ehPronto =/);
+    expect(btn).toMatch(/Confirmar pronto\?/);
+    for (const f of ["src/components/kds/KdsBoard.tsx", "src/components/kds/DetalheDoPedido.tsx"]) {
+      expect(ler(f), `${f} deve usar o botao compartilhado`).toMatch(/<BotaoDeAvancar/);
+      expect(ler(f), `${f} nao pode ter copia da confirmacao`).not.toMatch(/setConfirmando/);
+    }
+  });
+
+  it("o detalhe e sobreposicao, nao rota — o tablet em tela cheia nao pode ficar preso", () => {
+    const d = ler("src/components/kds/DetalheDoPedido.tsx");
+    expect(d).toMatch(/fixed inset-0/);
+    expect(d).toMatch(/aria-modal="true"/);
+    expect(d).toMatch(/Fechar/);
+    expect(d).not.toMatch(/useRouter|next\/link/);
+  });
+
+  it("o detalhe acompanha o polling em vez de congelar no passado", () => {
+    const b = ler("src/components/kds/KdsBoard.tsx");
+    expect(b).toMatch(/orders\.find\(\(o\) => o\.id === abertoId\)/);
+  });
+
+  it("tocar no botao nao abre o detalhe junto", () => {
+    expect(ler("src/components/kds/BotaoDeAvancar.tsx")).toMatch(/stopPropagation/);
+    expect(ler("src/components/kds/KdsBoard.tsx")).toMatch(/e\.stopPropagation\(\); onUndo/);
   });
 });

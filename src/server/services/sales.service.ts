@@ -251,7 +251,9 @@ export async function getKdsOrders() {
       onlinePayment: { select: { status: true } },
       // UX-KDS-02b: para venda vinculada, a encomenda é a fonte operacional (coluna e ação do card).
       openedInPdv: true,
-      orderRequest: { select: { id: true, status: true, deliveryMode: true } },
+      // `requestedFor` = hora COMBINADA com o cliente. Sem ela o painel so teria a hora de
+      // entrada, e a fila da cozinha nao conseguiria distinguir compromisso de suposicao.
+      orderRequest: { select: { id: true, status: true, deliveryMode: true, requestedFor: true } },
     },
   });
 }

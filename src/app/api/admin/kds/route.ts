@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/server/auth";
 import { getKdsOrders } from "@/server/services/sales.service";
 import { projectKdsRow, type KdsRole } from "@/domain/kds";
+import { calcularEntregaPrevista } from "@/domain/entrega-prevista";
 import { ACTION_LABEL } from "@/lib/operational-action-labels";
 
 /**
@@ -38,9 +39,19 @@ export async function GET() {
         },
         role,
       );
+      // Hora de entrega calculada NO SERVIDOR, com a fonte junto (agendada/estimada/padrao).
+      // No cliente ela dependeria do relogio do tablet, que ninguem garante estar certo —
+      // e um tablet atrasado 10 min reordenaria a fila da cozinha sozinho.
+      const entrega = calcularEntregaPrevista({
+        requestedFor: o.orderRequest?.requestedFor ?? null,
+        occurredAt: o.occurredAt,
+        progressEstimateMinutes: o.progressEstimateMinutes,
+      });
       return {
         id: o.id,
         number: o.number,
+        entregaEm: entrega.quando.toISOString(),
+        entregaFonte: entrega.fonte,
         progress: o.progress,
         column: p.column,
         linked: p.linked,
