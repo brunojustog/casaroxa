@@ -58,7 +58,7 @@ describe("§3 — continuidade: entrada == primeiro estado comprável", () => {
 
   it.each([
     ["costela", "R$ 84,90"],
-    ["coxa", "R$ 56,90"],
+    ["coxa", "R$ 72,00"],
     ["frango", "R$ 99,90"],
   ])("%s: o rótulo do card é %s", (tipo, esperado) => {
     const e = precoDeEntradaDoCombo(VITRINE_COMPLETA, tipo as never)!;
@@ -108,7 +108,7 @@ describe("§3 — continuidade: entrada == primeiro estado comprável", () => {
       return [entrada.cents, noMontador];
     };
     expect(par("costela", "Costela 500g")).toEqual([8490, 8490]);
-    expect(par("coxa", "Coxa e Sobrecoxa — 4 un.")).toEqual([5690, 5690]);
+    expect(par("coxa", "Coxa e Sobrecoxa — 4 un.")).toEqual([7200, 7200]);
     expect(par("frango", "Frango Assado Inteiro")).toEqual([9990, 9990]);
   });
 });
@@ -129,7 +129,7 @@ describe("§1 — preço exato quando só há um comprável; 'A partir de' quand
   it("o rótulo segue o CATÁLOGO, não a família: com só uma Coxa na vitrine vira exato", () => {
     const e = precoDeEntradaDoCombo(["Coxa e Sobrecoxa — 4 un."], "coxa")!;
     expect(e.exato).toBe(true);
-    expect(rotuloDePrecoDeEntrada(e, fmt)).toBe("R$ 56,90");
+    expect(rotuloDePrecoDeEntrada(e, fmt)).toBe("R$ 72,00");
   });
 
   it("família ausente da vitrine não tem preço de entrada", () => {

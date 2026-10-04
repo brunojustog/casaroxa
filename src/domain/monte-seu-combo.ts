@@ -62,16 +62,19 @@ export const MSC_CARNES: Record<string, MscCarne> = {
   },
   // Coxa e Sobrecoxa (RC3-B). Só 4 e 6 unidades entram no montador: o SKU de 2 un é
   // à-la-carte, porque os acompanhamentos padrão servem 2–3 pessoas e ele serve 1
-  // (RC3-B0 §5). Preços congelados no RC3-B0.1 — não recalcular aqui.
+  // (RC3-B0 §5). Preço revisado em 04/10/2026 pelo Bruno: 56,90→72,00 (4 un.) e 69,90→86,90
+  // (6 un.). O preço antigo dava ~28% de desconto sobre o avulso, contra ~9% de todos os
+  // outros combos — o cliente levava R$ 52,80 de acompanhamento por R$ 30. Agora fica na
+  // mesma régua (~9,5%). Pedidos já feitos NÃO mudam: o preço vai gravado no item.
   "Coxa e Sobrecoxa — 4 un.": {
     tipo: "coxa",
-    comboCents: 5690,
+    comboCents: 7200,
     label: "4 unidades",
     padrao: { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 180g", maionese: "Maionese 350g" },
   },
   "Coxa e Sobrecoxa — 6 un.": {
     tipo: "coxa",
-    comboCents: 6990,
+    comboCents: 8690,
     label: "6 unidades",
     padrao: { arroz: "Arroz Branco", mandioca: "Mandioca Cozida com Bacon e Alho 500g", farofa: "Farofa da Casa 280g", maionese: "Maionese 350g" },
   },

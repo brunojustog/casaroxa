@@ -28,8 +28,8 @@ describe("famílias do montador (RC3-B §3/§4)", () => {
   });
 
   it("os preços de combo são os congelados no RC3-B0.1", () => {
-    expect(MSC_CARNES[COXA4].comboCents).toBe(5690);
-    expect(MSC_CARNES[COXA6].comboCents).toBe(6990);
+    expect(MSC_CARNES[COXA4].comboCents).toBe(7200);
+    expect(MSC_CARNES[COXA6].comboCents).toBe(8690);
   });
 
   it("os acompanhamentos padrão são os contratados (farofa escala com o tamanho)", () => {

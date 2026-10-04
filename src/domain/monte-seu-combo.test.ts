@@ -32,8 +32,8 @@ describe("precoCombo — preço fechado por carne (combo completo com os sugerid
     ["Costela 1kg", "Farofa da Casa 180g", 13270, 11990],
     ["Costela 1,5kg", "Farofa da Casa 280g", 17570, 15990],
     ["Frango Assado Inteiro", "Farofa da Casa 280g", 11070, 9990],
-    ["Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g", 7970, 5690],
-    ["Coxa e Sobrecoxa — 6 un.", "Farofa da Casa 280g", 9570, 6990],
+    ["Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g", 7970, 7200],
+    ["Coxa e Sobrecoxa — 6 un.", "Farofa da Casa 280g", 9570, 8690],
   ])("%s sai pelo preço de combo", (carne, farofa, avulso, combo) => {
     const p = precoCombo({ carneName: carne, lados: padrao(farofa), precoDe });
     expect(p.avulsoCents).toBe(avulso);
@@ -79,13 +79,13 @@ describe("distribuirDesconto", () => {
 });
 
 describe("Coxa no montador (RC3-B)", () => {
-  it("o preço de combo é o congelado no RC3-B0.1 — 56,90 e 69,90", () => {
+  it("o preço de combo é o revisado em 04/10/2026 — 72,00 e 86,90", () => {
     expect(
       precoCombo({ carneName: "Coxa e Sobrecoxa — 4 un.", lados: padrao("Farofa da Casa 180g"), precoDe }).totalCents,
-    ).toBe(5690);
+    ).toBe(7200);
     expect(
       precoCombo({ carneName: "Coxa e Sobrecoxa — 6 un.", lados: padrao("Farofa da Casa 280g"), precoDe }).totalCents,
-    ).toBe(6990);
+    ).toBe(8690);
   });
 
   it("tirar um acompanhamento derruba a elegibilidade — sem exceção para a Coxa", () => {
@@ -121,8 +121,8 @@ describe("Coxa no montador (RC3-B)", () => {
 
   it("o desconto distribuído nas linhas soma exatamente o total autoritativo", () => {
     for (const [carne, farofa, alvo] of [
-      ["Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g", 5690],
-      ["Coxa e Sobrecoxa — 6 un.", "Farofa da Casa 280g", 6990],
+      ["Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g", 7200],
+      ["Coxa e Sobrecoxa — 6 un.", "Farofa da Casa 280g", 8690],
     ] as const) {
       const lados = padrao(farofa);
       const p = precoCombo({ carneName: carne, lados, precoDe });
