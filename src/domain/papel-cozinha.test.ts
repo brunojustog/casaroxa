@@ -696,3 +696,33 @@ describe("painel da cozinha: o que a pessoa pediu, e quando tem de sair", () => 
     expect(ler("src/components/kds/KdsBoard.tsx")).toMatch(/e\.stopPropagation\(\); onUndo/);
   });
 });
+
+/**
+ * INCIDENTE 04/10 — deploy com a tela aberta. O painel precisa perceber sozinho que a versao
+ * mudou, porque tablet de parede nunca e fechado e ninguem recarrega o que esta funcionando
+ * ate parar de funcionar.
+ */
+describe("deploy com a tela aberta nao pode quebrar a cozinha", () => {
+  const ler = (p: string) => fs.readFileSync(path.join(RAIZ, p), "utf8");
+
+  it("o servidor informa qual versao esta servindo", () => {
+    expect(ler("src/app/api/admin/kds/route.ts")).toMatch(/build: process\.env\.GIT_COMMIT/);
+    // ...e so chega ao runtime se o Dockerfile exportar como ENV, nao so como LABEL.
+    expect(ler("Dockerfile")).toMatch(/ENV GIT_COMMIT=/);
+  });
+
+  it("o painel compara a versao a cada ciclo e se recarrega quando ela muda", () => {
+    const b = ler("src/components/kds/KdsBoard.tsx");
+    expect(b).toMatch(/buildRef/);
+    expect(b).toMatch(/buildRef\.current !== json\.build/);
+    expect(b).toMatch(/window\.location\.reload\(\)/);
+  });
+
+  it("toda acao do painel passa pela guarda que impede a tela de morrer", () => {
+    const b = ler("src/components/kds/KdsBoard.tsx");
+    // Nenhuma chamada direta de action fora do `executar` — era isso que derrubava a pagina.
+    expect(b).toMatch(/executar\(\(\) =>/);
+    expect(b).not.toMatch(/await setSaleProgressAction/);
+    expect(b).not.toMatch(/await advanceOperationalOrderAction/);
+  });
+});
