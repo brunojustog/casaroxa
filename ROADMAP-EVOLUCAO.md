@@ -95,6 +95,64 @@ Lista intencionalmente sem prioridade — vai se reorganizar conforme o que Brun
 - `ProductionPlan` persistido com tasks marcáveis
 - Templates oficiais Meta (Cloud API) pra campanhas em massa
 - Análise de churn de cliente
+- **`/hoje` em colunas por status + ordem de entrega** — proposta do Bruno em 10/10; detalhe abaixo
+
+---
+
+## `/hoje` em colunas (proposto 10/10/2026, pra executar depois das 14h)
+
+**O que o Bruno pediu:** hoje os pedidos do dia ficam empilhados numa lista só. Separar em
+colunas por status, ordenadas por horário de entrega. Colunas sugeridas por ele:
+`NOVO / COZINHA / PRONTO / SAIU PRA ENTREGA / ENTREGUE`, com a dúvida de juntar as duas
+primeiras.
+
+**Concordo com o quadro, com quatro ressalvas que mudam o desenho:**
+
+1. **Não construir um segundo quadro.** `/cozinha` já é exatamente isso: colunas por status,
+   ordenadas por entrega. O que muda em `/hoje` é QUEM olha — o operador vê dinheiro,
+   pagamento, confirmar/cancelar; a cozinha não vê nada disso. Então é o MESMO `KdsBoard`
+   com outro conjunto de colunas e de ações, via `colunasDoPapel` + `deriveCapabilities`,
+   que já existem e já são por papel. Fazer um quadro paralelo garante que um dia os dois
+   divergem — foi a duplicação removida em 02–04/10 (lista de colunas, botão de avançar,
+   contadores).
+
+2. **"Entregue" não pode ser coluna.** Num domingo cheio ela acumula o dia inteiro e passa a
+   dominar a tela, empurrando o trabalho vivo pra margem. Hoje "Concluídos" é contador
+   clicável, e isso está certo: fica contador/filtro, não coluna.
+
+3. **"Atrasados" e "Revisão" não são status — são baldes.** Um pedido está atrasado E em
+   produção ao mesmo tempo; divergência é consistência, não etapa. Não viram coluna: seguem
+   como chips de filtro acima do quadro (a regra e o teste já existem em
+   `src/domain/hoje-filtro.ts` — somar os sete cartões nunca deu o total, de propósito).
+
+4. **No celular, colunas viram pilha.** A tela atual (cartões de filtro + uma lista) é melhor
+   no telefone do que quatro colunas espremidas. Quadro em tela larga; abaixo do limiar,
+   manter o que existe. Senão a gente melhora o desktop piorando o celular.
+
+**Sobre juntar as duas primeiras — resposta direta:** eu juntaria outras duas. Para o Bruno,
+a divisão que importa não é `RECEBIDO` × `CONFIRMADO` × `EM_PRODUCAO`, é **"espera uma
+decisão minha" × "já está com a cozinha"**. Proposta:
+
+| coluna | estados | pergunta que responde |
+|---|---|---|
+| **A confirmar** | `RECEBIDO` | precisa de você agora |
+| **Na cozinha** | `CONFIRMADO` + `EM_PRODUCAO` | liberado, não é mais sua vez |
+| **Pronto** | `PRONTO` | esperando sair ou ser retirado |
+| **Saiu** | `EM_ENTREGA` | está na rua |
+| _(contador)_ | `ENTREGUE` | fechados hoje |
+
+Alternativa, se ele quiser enxergar a fila da cozinha: separar `CONFIRMADO` de `EM_PRODUCAO`
+(5 colunas — cabe no desktop). **Decisão dele.**
+
+**Ordem dentro da coluna:** `src/domain/entrega-prevista.ts`, a MESMA do painel da cozinha
+(combinada > estimada > padrão 30 min), com o `~` marcando hora suposta. Isso de quebra
+elimina a inconsistência atual: hoje `/hoje` ordena por hora de ENTRADA e `/cozinha` por
+ENTREGA, então os mesmos pedidos aparecem em ordens diferentes nas duas telas.
+
+**Pré-requisito:** o bug de 04/10 em que mudar status por `/vendas/[id]` apaga
+`progressEstimateMinutes` (`SaleProgressBar` manda a estimativa junto do clique). Se o
+horário de entrega vira o eixo de organização de `/hoje` também, esse bug passa a corromper
+em silêncio o critério de ordenação das duas telas. Corrigir antes ou junto.
 
 ## Definition of Done (mantido)
 
