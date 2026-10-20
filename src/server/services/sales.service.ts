@@ -1473,8 +1473,25 @@ export async function setSaleProgress(
     });
     if (!sale) throw new BusinessError("Venda não encontrada.");
 
-    // Idempotência: já está no progresso destino → no-op (NÃO reenvia).
+    // Idempotência: já está no progresso destino → NÃO transiciona e NÃO reenvia aviso.
+    //
+    // Mas a estimativa, se veio explícita, AINDA é gravada. A guarda existe para não repetir
+    // transição nem mensagem; silenciar junto uma edição deliberada de horário era efeito
+    // colateral, e tornava o botão "Salvar estimativa" da tela da venda puramente decorativo
+    // — ele manda a etapa ATUAL, caía aqui e nunca gravava nada (descoberto em 20/10/2026).
+    //
+    // Na prática os horários só existiam de carona: quem digitava o número e clicava numa
+    // etapa DIFERENTE gravava os dois juntos. Essa carona foi removida no mesmo dia (mudar
+    // etapa não pode mais mexer no horário), então sem isto aqui não sobraria nenhuma forma
+    // de definir horário pela tela da venda.
     if (sale.progress === input.progress) {
+      if (input.estimateMinutes !== undefined) {
+        const soEstimativa = await tx.sale.update({
+          where: { id: saleId },
+          data: { progressEstimateMinutes: input.estimateMinutes },
+        });
+        return { updated: soEstimativa, didTransition: false, notify: null as DirectNotify | null };
+      }
       return { updated: sale, didTransition: false, notify: null as DirectNotify | null };
     }
 

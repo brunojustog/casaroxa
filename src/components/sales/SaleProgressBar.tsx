@@ -34,13 +34,18 @@ export function SaleProgressBar({
     estimateMinutes !== null ? String(estimateMinutes) : "",
   );
 
+  /**
+   * Avançar etapa NÃO toca na estimativa.
+   *
+   * Antes mandava `estimateMinutes: estimate || null` junto do clique, e `estimate` é o que
+   * estava na tela quando ela foi carregada. Tela aberta antes de o horário ser gravado
+   * devolvia vazio e apagava o horário de quem clicasse em qualquer etapa. Mudar status e
+   * editar estimativa são dois gestos, e agora são duas chamadas.
+   */
   function update(progress: SaleProgress) {
     setError(null);
     startTransition(async () => {
-      const res = await setSaleProgressAction(saleId, {
-        progress,
-        estimateMinutes: estimate || null,
-      });
+      const res = await setSaleProgressAction(saleId, { progress });
       if (!res.ok) setError(res.error);
       else router.refresh();
     });

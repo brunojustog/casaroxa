@@ -34,7 +34,7 @@ vi.mock("@/lib/analytics-events", () => ({ trackLead: vi.fn() }));
 
 import { render, screen, fireEvent } from "@testing-library/react";
 import { MonteSeuComboClient } from "@/components/public/encomenda/MonteSeuComboClient";
-import { precoCombo, type SideKey } from "@/domain/monte-seu-combo";
+import { MSC_CARNES, precoCombo, type SideKey } from "@/domain/monte-seu-combo";
 
 const opt = (id: string, name: string, priceCents: number, available = true) => ({
   id,
@@ -66,29 +66,44 @@ const SUGESTAO_180 = {
 };
 const SUGESTAO_280 = { ...SUGESTAO_180, farofa: "f280" };
 
-const carne = (
-  id: string,
-  name: string,
-  comboCents: number,
-  sugestao: Record<string, string>,
-) => ({
+/**
+ * O preço de combo vem da TABELA REAL (`MSC_CARNES`), não de um número repetido aqui.
+ *
+ * Antes esta fixture tinha a própria cópia dos preços, e em 04/10/2026 ela ficou para trás
+ * quando o Bruno revisou o combo de coxa (56,90→72,00 e 69,90→86,90): o commit do preço
+ * atualizou três arquivos de teste e não este. A suíte de componentes foi para produção
+ * vermelha e ninguém viu por 16 dias. Lendo da tabela, a fixture não tem como divergir.
+ */
+const carne = (id: string, name: string, sugestao: Record<string, string>) => ({
   id,
   name,
   meta: null,
   priceCents: TABELA[name],
-  comboCents,
+  comboCents: MSC_CARNES[name].comboCents,
   imageUrl: null,
   available: true,
   sugestao,
 });
 
+/** Preço de combo formatado como a tela mostra — some com número mágico nas expectativas. */
+const brl = (cents: number) => `R$ ${(cents / 100).toFixed(2).replace(".", ",")}`;
+const precoDeCombo = (name: string) => brl(MSC_CARNES[name].comboCents);
+/** Soma à-la-carte da carne + acompanhamentos padrão daquela carne. */
+const avulsoDe = (name: string) =>
+  TABELA[name] +
+  Object.values(MSC_CARNES[name].padrao)
+    .filter((n): n is string => typeof n === "string")
+    .reduce((t, n) => t + TABELA[n], 0);
+/** Economia = o que a tela mostra como diferença entre avulso e combo. */
+const economiaDe = (name: string) => brl(avulsoDe(name) - MSC_CARNES[name].comboCents);
+
 const DADOS = {
   carnes: {
-    costela: [carne("c1", "Costela 1kg", 11990, SUGESTAO_180)],
-    frango: [carne("f1", "Frango Assado Inteiro", 9990, SUGESTAO_280)],
+    costela: [carne("c1", "Costela 1kg", SUGESTAO_180)],
+    frango: [carne("f1", "Frango Assado Inteiro", SUGESTAO_280)],
     coxa: [
-      carne("x4", "Coxa e Sobrecoxa — 4 un.", 5690, SUGESTAO_180),
-      carne("x6", "Coxa e Sobrecoxa — 6 un.", 6990, SUGESTAO_280),
+      carne("x4", "Coxa e Sobrecoxa — 4 un.", SUGESTAO_180),
+      carne("x6", "Coxa e Sobrecoxa — 6 un.", SUGESTAO_280),
     ],
   },
   lados: {
@@ -138,10 +153,11 @@ const padrao = (farofa: string): Record<SideKey, string | null> => ({
 
 describe("total visível = total pagável, nas três famílias (§3/§8)", () => {
   it.each([
-    ["coxa", "Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g", "R$ 56,90"],
-    ["costela", "Costela 1kg", "Farofa da Casa 180g", "R$ 119,90"],
-    ["frango", "Frango Assado Inteiro", "Farofa da Casa 280g", "R$ 99,90"],
-  ])("%s: logo após escolher a carne o rodapé já mostra o preço de combo", async (familia, nome, farofa, esperado) => {
+    ["coxa", "Coxa e Sobrecoxa — 4 un.", "Farofa da Casa 180g"],
+    ["costela", "Costela 1kg", "Farofa da Casa 180g"],
+    ["frango", "Frango Assado Inteiro", "Farofa da Casa 280g"],
+  ])("%s: logo após escolher a carne o rodapé já mostra o preço de combo", async (familia, nome, farofa) => {
+    const esperado = precoDeCombo(nome);
     irPara(`/encomenda/combos?combo=${familia}`);
     render(<MonteSeuComboClient data={DADOS} />);
     await screen.findAllByText(nome);
@@ -150,19 +166,19 @@ describe("total visível = total pagável, nas três famílias (§3/§8)", () =>
     expect(`R$ ${(autoritativo(nome, padrao(farofa)) / 100).toFixed(2).replace(".", ",")}`).toBe(esperado);
   });
 
-  it("Coxa 6 un mostra R$ 69,90", async () => {
+  it("Coxa 6 un mostra o preço de combo da tabela", async () => {
     irPara("/encomenda/combos?combo=coxa");
     render(<MonteSeuComboClient data={DADOS} />);
     await screen.findAllByText("Coxa e Sobrecoxa — 6 un.");
     fireEvent.click(screen.getAllByText("Coxa e Sobrecoxa — 6 un.")[0]);
-    expect(totalVisivel()).toBe("R$ 69,90");
+    expect(totalVisivel()).toBe(precoDeCombo("Coxa e Sobrecoxa — 6 un."));
   });
 
   it("a economia acompanha o preço final no rodapé, em UMA linha (§14)", async () => {
     irPara("/encomenda/combos?combo=coxa");
     render(<MonteSeuComboClient data={DADOS} />);
     await screen.findAllByText("Coxa e Sobrecoxa — 4 un.");
-    expect(linhaSecundaria()).toBe("Economia R$ 22,80");
+    expect(linhaSecundaria()).toBe(`Economia ${economiaDe("Coxa e Sobrecoxa — 4 un.")}`);
   });
 
   it("o resumo lateral (desktop, com espaço) mostra avulso E economia", async () => {
@@ -171,9 +187,9 @@ describe("total visível = total pagável, nas três famílias (§3/§8)", () =>
     await screen.findAllByText("Coxa e Sobrecoxa — 4 un.");
     const aside = document.querySelector('[class*="summary-aside"]');
     const txt = (aside?.textContent ?? "").replace(/\s+/g, " ");
-    expect(txt).toContain("R$ 56,90");
-    expect(txt).toContain("Avulso R$ 79,70");
-    expect(txt).toContain("Economia R$ 22,80");
+    expect(txt).toContain(precoDeCombo("Coxa e Sobrecoxa — 4 un."));
+    expect(txt).toContain(`Avulso ${brl(avulsoDe("Coxa e Sobrecoxa — 4 un."))}`);
+    expect(txt).toContain(`Economia ${economiaDe("Coxa e Sobrecoxa — 4 un.")}`);
   });
 
   it("não usa linguagem de promoção (§3)", async () => {
@@ -190,7 +206,7 @@ describe("estado não elegível (§4)", () => {
     irPara("/encomenda/combos?combo=coxa");
     render(<MonteSeuComboClient data={DADOS} />);
     await screen.findAllByText("Coxa e Sobrecoxa — 4 un.");
-    expect(totalVisivel()).toBe("R$ 56,90");
+    expect(totalVisivel()).toBe(precoDeCombo("Coxa e Sobrecoxa — 4 un."));
 
     // vai direto para a etapa da maionese e escolhe "Não quero"
     irPara("/encomenda/combos?combo=coxa&etapa=maionese");
@@ -215,14 +231,17 @@ describe("troca de acompanhamento (§5)", () => {
     window.dispatchEvent(new Event("__navsync"));
     fireEvent.click(await screen.findByText("Maionese 500g"));
 
-    // 56,90 + (20,00 − 17,90) = 59,00
-    expect(totalVisivel()).toBe("R$ 59,00");
+    // combo + a diferença entre as maioneses — derivado, para não envelhecer com o preço
+    const comUpgrade = brl(
+      MSC_CARNES["Coxa e Sobrecoxa — 4 un."].comboCents + (TABELA["Maionese 500g"] - TABELA["Maionese 350g"]),
+    );
+    expect(totalVisivel()).toBe(comUpgrade);
     expect(
       autoritativo("Coxa e Sobrecoxa — 4 un.", {
         ...padrao("Farofa da Casa 180g"),
         maionese: "Maionese 500g",
       }),
-    ).toBe(5900);
+    ).toBe(MSC_CARNES["Coxa e Sobrecoxa — 4 un."].comboCents + (TABELA["Maionese 500g"] - TABELA["Maionese 350g"]));
   });
 });
 
@@ -236,7 +255,7 @@ describe("paridade com a revisão (§11/§12)", () => {
     window.dispatchEvent(new Event("__navsync"));
     await screen.findByText("Confira seu combo");
     expect(totalVisivel()).toBe(naMontagem);
-    expect(naMontagem).toBe("R$ 56,90");
+    expect(naMontagem).toBe(precoDeCombo("Coxa e Sobrecoxa — 4 un."));
   });
 });
 
@@ -295,7 +314,9 @@ describe("§4 — explicação quando o combo padrão é alterado", () => {
     irPara("/encomenda/combos?combo=coxa&etapa=maionese");
     window.dispatchEvent(new Event("__navsync"));
     fireEvent.click(await screen.findByText("Maionese 500g"));
-    expect(totalVisivel()).toBe("R$ 59,00");
+    expect(totalVisivel()).toBe(
+      brl(MSC_CARNES["Coxa e Sobrecoxa — 4 un."].comboCents + (TABELA["Maionese 500g"] - TABELA["Maionese 350g"])),
+    );
     expect(document.body.textContent).not.toContain(CURTA);
     expect(document.body.textContent).not.toContain(LONGA);
   });

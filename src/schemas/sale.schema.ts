@@ -144,11 +144,29 @@ export const concludeSaleInputSchema = z.object({
 
 export const saleProgressUpdateSchema = z.object({
   progress: z.nativeEnum(SaleProgress),
+  /**
+   * AUSENTE = NÃO MEXER. Explicitamente vazio/nulo = APAGAR.
+   *
+   * Esta distinção é o bug de 04/10 (três pedidos perderam o horário no mesmo minuto, em
+   * serviço). Antes, `.nullish()` dobrava as duas coisas em `null`: quem mandava só
+   * `{ progress }` — o painel da cozinha faz exatamente isso — recebia `estimateMinutes:
+   * null` do schema, e o serviço, cuja condição é `!== undefined`, gravava null e apagava a
+   * estimativa. O diagnóstico inicial culpou só a tela da venda; o schema apagava para
+   * TODAS as telas, incluindo a da cozinha.
+   *
+   * Isso corrói justamente o eixo do painel: sem estimativa, o pedido cai no padrão de 30
+   * min e a fila passa a ser ordenada por uma hora que ninguém combinou — em silêncio, e
+   * logo na primeira vez que alguém avança o status.
+   *
+   * `undefined` precisa SOBREVIVER ao transform, e por isso ele é devolvido explicitamente:
+   * o transform roda mesmo quando a chave não veio.
+   */
   estimateMinutes: z
     .union([z.string(), z.number(), z.null()])
-    .nullish()
+    .optional()
     .transform((v) => {
-      if (v === null || v === undefined || v === "") return null;
+      if (v === undefined) return undefined;
+      if (v === null || v === "") return null;
       const n = typeof v === "string" ? parseInt(v, 10) : Math.floor(v);
       return Number.isFinite(n) && n >= 0 ? n : null;
     }),

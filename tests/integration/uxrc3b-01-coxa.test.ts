@@ -30,6 +30,16 @@ import { MSC_CARNES, carnesDaFamilia } from "@/domain/monte-seu-combo";
 const COXA2 = "Coxa e Sobrecoxa — 2 un.";
 const COXA4 = "Coxa e Sobrecoxa — 4 un.";
 const COXA6 = "Coxa e Sobrecoxa — 6 un.";
+
+/**
+ * Preço de combo lido da TABELA REAL, nunca repetido aqui.
+ *
+ * Em 04/10/2026 o Bruno revisou o combo de coxa (56,90→72,00 e 69,90→86,90). O commit do
+ * preço atualizou três arquivos de teste e deixou este e o de componentes para trás — as
+ * duas suítes foram para produção vermelhas e ficaram assim 16 dias. Derivando da tabela,
+ * o próximo ajuste de preço não quebra mais o teste.
+ */
+const comboCents = (nome: string) => MSC_CARNES[nome].comboCents;
 const RECHEADA = "Coxa e Sobrecoxa Recheada Assada";
 
 const PRECOS: Record<string, string> = {
@@ -177,24 +187,24 @@ describe("RC3-B · preço é do servidor (§5/§24)", () => {
     );
   };
 
-  it("Coxa 4 un com o padrão sai por R$ 56,90 — calculado no servidor", async () => {
+  it("Coxa 4 un com o padrão sai pelo preço de combo da tabela — calculado no servidor", async () => {
     const r = await createPublicOrderRequest(
       pedido({
         submissionId: "rc3b-4un",
         monteSeuCombo: [{ carneId: ids.get(COXA4)!, lados: lados("Farofa da Casa 180g") }],
       }),
     );
-    expect(await totalDe(r.id)).toBe(5690);
+    expect(await totalDe(r.id)).toBe(comboCents(COXA4));
   });
 
-  it("Coxa 6 un com o padrão sai por R$ 69,90", async () => {
+  it("Coxa 6 un com o padrão sai pelo preço de combo da tabela", async () => {
     const r = await createPublicOrderRequest(
       pedido({
         submissionId: "rc3b-6un",
         monteSeuCombo: [{ carneId: ids.get(COXA6)!, lados: lados("Farofa da Casa 280g") }],
       }),
     );
-    expect(await totalDe(r.id)).toBe(6990);
+    expect(await totalDe(r.id)).toBe(comboCents(COXA6));
   });
 
   it("o cliente não tem NEM COMO mandar preço: o combo só carrega ids", async () => {
@@ -206,7 +216,7 @@ describe("RC3-B · preço é do servidor (§5/§24)", () => {
     const r = await createPublicOrderRequest(
       pedido({ submissionId: "rc3b-sem-preco", monteSeuCombo: [combo] }),
     );
-    expect(await totalDe(r.id)).toBe(5690);
+    expect(await totalDe(r.id)).toBe(comboCents(COXA4));
   });
 
   it("campo de preço injetado no payload é simplesmente ignorado pelo servidor", async () => {
@@ -227,7 +237,7 @@ describe("RC3-B · preço é do servidor (§5/§24)", () => {
         ],
       }),
     );
-    expect(await totalDe(r.id)).toBe(6990);
+    expect(await totalDe(r.id)).toBe(comboCents(COXA6));
   });
 
   it("tirar um acompanhamento derruba o preço de combo — vira soma avulsa", async () => {
@@ -275,7 +285,7 @@ describe("RC3-B · preço é do servidor (§5/§24)", () => {
     const itens = await prisma.orderRequestItem.findMany({ where: { orderRequestId: r.id } });
     expect(itens).toHaveLength(5);
     expect(itens.every((i) => Number(i.unitPriceSnapshot) >= 0)).toBe(true);
-    expect(await totalDe(r.id)).toBe(6990);
+    expect(await totalDe(r.id)).toBe(comboCents(COXA6));
   });
 });
 
