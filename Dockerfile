@@ -33,6 +33,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 # --- PROVENIÊNCIA (SUPPLY-03): carimba commit, lock e data do build ---
 ARG GIT_COMMIT="unknown"
+# Em ENV tambem, nao so no LABEL/arquivo: o runtime precisa dizer ao navegador QUAL versao
+# esta servindo. Sem isso, uma tela aberta desde antes do deploy segue mandando acoes da
+# versao antiga e o servidor responde "acao nao encontrada" — foi o erro da cozinha em
+# 04/10, duas horas depois do deploy.
+ENV GIT_COMMIT=${GIT_COMMIT}
 ARG LOCK_SHA="unknown"
 ARG BUILD_DATE="unknown"
 LABEL org.opencontainers.image.revision="${GIT_COMMIT}" \

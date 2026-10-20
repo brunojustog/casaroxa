@@ -21,6 +21,7 @@ import {
 import type { Order, SaleProgress, KdsColumn } from "./tipos";
 import { DetalheDoPedido } from "./DetalheDoPedido";
 import { BotaoDeAvancar } from "./BotaoDeAvancar";
+import { executar } from "./executar";
 import { ResumoDoPedido } from "./ResumoDoPedido";
 import { advanceOperationalOrderAction } from "@/server/actions/operational-orders";
 import { colunasDoPapel, type KdsRole } from "@/domain/kds";
@@ -99,6 +100,8 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
   /** Pedido aberto em tela cheia (id). Guardamos o ID, não o objeto: o polling de 5s troca
    *  os objetos a cada ciclo, e segurar uma cópia congelaria a tela aberta no passado. */
   const [abertoId, setAbertoId] = useState<string | null>(null);
+  /** Versão que o servidor dizia estar servindo quando esta página carregou. */
+  const buildRef = useRef<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const fetchOrders = useCallback(async () => {
@@ -108,6 +111,26 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
       if (!json.ok) {
         setError(json.error ?? "Erro ao carregar");
         return;
+      }
+      /**
+       * DEPLOY ENQUANTO A TELA ESTÁ ABERTA — o incidente de 04/10.
+       *
+       * Os botões que gravam no servidor carregam um identificador próprio de cada versão
+       * do sistema. Uma tela aberta desde antes do deploy continua mandando o identificador
+       * antigo, e o servidor responde que a ação não existe: a cozinha tocou em "Iniciar
+       * produção" DUAS HORAS depois do deploy e levou tela de erro, com o pedido parado.
+       *
+       * Um tablet de parede nunca é fechado, então "é só recarregar" não é solução: ninguém
+       * recarrega o que está funcionando até parar de funcionar. Aqui a própria tela percebe
+       * que a versão mudou e se recarrega — ela é só leitura, não há nada para perder.
+       */
+      if (typeof json.build === "string") {
+        if (buildRef.current == null) {
+          buildRef.current = json.build;
+        } else if (buildRef.current !== json.build) {
+          window.location.reload();
+          return;
+        }
       }
       setOrders(json.orders);
       setError(null);
@@ -209,7 +232,7 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
    */
   function desfazerPronto(order: Order) {
     startTransition(async () => {
-      const res = await setSaleProgressAction(order.id, { progress: "PREPARANDO" });
+      const res = await executar(() => setSaleProgressAction(order.id, { progress: "PREPARANDO" }));
       if (!res.ok) {
         window.alert(res.error);
         return;
@@ -220,13 +243,15 @@ export function KdsBoard({ role, modo = "normal" }: { role: KdsRole; modo?: "nor
 
   function advance(order: Order) {
     startTransition(async () => {
-      const res = order.linked
-        ? order.action
-          ? await advanceOperationalOrderAction({ canonicalId: order.canonicalId, action: order.action })
-          : ({ ok: false, error: "Sem ação disponível." } as const)
-        : order.nextProgress
-          ? await setSaleProgressAction(order.id, { progress: order.nextProgress })
-          : ({ ok: false, error: "Sem ação disponível." } as const);
+      const res = await executar(() =>
+        order.linked
+          ? order.action
+            ? advanceOperationalOrderAction({ canonicalId: order.canonicalId, action: order.action })
+            : Promise.resolve({ ok: false, error: "Sem ação disponível." } as const)
+          : order.nextProgress
+            ? setSaleProgressAction(order.id, { progress: order.nextProgress })
+            : Promise.resolve({ ok: false, error: "Sem ação disponível." } as const),
+      );
       if (!res.ok) {
         window.alert(res.error);
         return;

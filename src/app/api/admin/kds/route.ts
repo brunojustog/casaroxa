@@ -78,7 +78,15 @@ export async function GET() {
       };
     });
     // Sem coluna = não pertence ao painel (ex.: vinculada cuja encomenda já está terminal) — nunca renderizar.
-    return NextResponse.json({ ok: true, now: new Date().toISOString(), orders: rows.filter((r) => r.column) });
+    // `build` = versao que esta servindo. O painel compara a cada ciclo: se mudar, a pagina
+    // aberta ficou velha e precisa recarregar ANTES que alguem toque num botao que nao
+    // existe mais no servidor.
+    return NextResponse.json({
+      ok: true,
+      now: new Date().toISOString(),
+      build: process.env.GIT_COMMIT ?? "dev",
+      orders: rows.filter((r) => r.column),
+    });
   } catch (e) {
     console.error("[/api/admin/kds]", e);
     return NextResponse.json(
