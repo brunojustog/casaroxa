@@ -13,6 +13,7 @@ import {
   runAction,
   type ActionResult,
 } from "@/server/auth-helpers";
+import { PAPEIS_DO_CATALOGO } from "@/domain/papeis-do-catalogo";
 
 function revalidateAfterRecipeChange(productId: string) {
   revalidatePath(`/fichas-tecnicas/${productId}`);
@@ -25,7 +26,7 @@ function revalidateAfterRecipeChange(productId: string) {
 
 export async function saveRecipeAction(raw: unknown): Promise<ActionResult<{ id: string }>> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     const parsed = saveRecipeSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
@@ -45,7 +46,7 @@ export async function setRecipeReviewedAction(
   reviewed: boolean,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    const user = await requireRole("ADMIN");
+    const user = await requireRole(PAPEIS_DO_CATALOGO);
     await setRecipeReviewed(productId, reviewed, user.id);
   });
   if (result.ok) revalidateAfterRecipeChange(productId);
@@ -57,7 +58,7 @@ export async function saveRecipeVersionAction(
   raw: unknown,
 ): Promise<ActionResult<{ version: number }>> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     const parsed = saveRecipeVersionSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");

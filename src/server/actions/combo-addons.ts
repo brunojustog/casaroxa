@@ -13,6 +13,7 @@ import {
   runAction,
   type ActionResult,
 } from "@/server/auth-helpers";
+import { PAPEIS_DO_CATALOGO } from "@/domain/papeis-do-catalogo";
 
 function revalidateComboAddons(comboId: string) {
   revalidatePath(`/combos/${comboId}`);
@@ -25,7 +26,7 @@ export async function createComboAddonAction(
   raw: unknown,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     const parsed = comboAddonSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(
@@ -44,7 +45,7 @@ export async function updateComboAddonAction(
   raw: unknown,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     const parsed = comboAddonSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(
@@ -62,7 +63,7 @@ export async function deleteComboAddonAction(
   comboId: string,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     await deleteComboAddon(id);
   });
   if (result.ok) revalidateComboAddons(comboId);

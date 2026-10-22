@@ -17,12 +17,13 @@ import {
   runAction,
   type ActionResult,
 } from "@/server/auth-helpers";
+import { PAPEIS_DO_CATALOGO } from "@/domain/papeis-do-catalogo";
 
 export async function createProductAction(
   raw: unknown,
 ): Promise<ActionResult<{ id: string }>> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     const parsed = productFormSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
@@ -39,7 +40,7 @@ export async function updateProductAction(
   raw: unknown,
 ): Promise<ActionResult<{ id: string }>> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     const parsed = productFormSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BusinessError(parsed.error.errors[0]?.message ?? "Dados inválidos");
@@ -60,7 +61,7 @@ export async function setProductActiveAction(
   active: boolean,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     await setProductActive(id, active);
   });
   if (result.ok) {
@@ -75,7 +76,7 @@ export async function setProductShowInMenuAction(
   show: boolean,
 ): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     await setProductShowInMenu(id, show);
   });
   if (result.ok) {
@@ -89,7 +90,7 @@ export async function setProductShowInMenuAction(
 
 export async function deleteProductAction(id: string): Promise<ActionResult> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     await deleteProduct(id);
   });
   if (result.ok) revalidatePath("/produtos");
@@ -100,7 +101,7 @@ export async function duplicateProductAction(
   id: string,
 ): Promise<ActionResult<{ id: string }>> {
   const result = await runAction(async () => {
-    await requireRole("ADMIN");
+    await requireRole(PAPEIS_DO_CATALOGO);
     const copy = await duplicateProduct(id);
     return { id: copy.id };
   });

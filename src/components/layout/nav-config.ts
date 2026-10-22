@@ -5,6 +5,7 @@ import {
   Megaphone, Smartphone, Tag, Gift, Bot, Sparkles, Settings as SettingsIcon,
   Users, Upload, FileText, ListChecks, Sun,
 } from "lucide-react";
+import { PAPEIS_DO_CATALOGO } from "@/domain/papeis-do-catalogo";
 
 /**
  * Configuração DECLARATIVA da navegação (Fase A / doc 90). Única fonte de verdade —
@@ -68,9 +69,13 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     key: "catalogo", label: "Catálogo", section: "primary",
     items: [
-      { href: "/produtos", label: "Produtos", icon: Package, roles: A },
-      { href: "/combos", label: "Combos", icon: Boxes, roles: A },
-      { href: "/fichas-tecnicas", label: "Fichas técnicas", icon: ClipboardList, roles: A },
+      // 22/10/2026: catálogo liberado para o OPERADOR (ver e editar). A lista de papéis
+      // vem do domínio, a mesma que as ações de escrita consultam — menu e servidor não
+      // podem discordar sobre quem pode o quê.
+      { href: "/produtos", label: "Produtos", icon: Package, roles: PAPEIS_DO_CATALOGO },
+      { href: "/combos", label: "Combos", icon: Boxes, roles: PAPEIS_DO_CATALOGO },
+      { href: "/fichas-tecnicas", label: "Fichas técnicas", icon: ClipboardList, roles: PAPEIS_DO_CATALOGO },
+      // Segue ADMIN: decide QUAIS produtos exigem ficha, é política e não operação.
       { href: "/produtos/exigem-receita", label: "Quem exige receita", icon: ClipboardList, roles: A },
     ],
   },

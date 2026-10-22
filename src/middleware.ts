@@ -1,6 +1,7 @@
 import NextAuth from "next-auth";
 import { NextResponse } from "next/server";
 import { authConfig } from "@/server/auth.config";
+import { TELAS_DO_CATALOGO, TELAS_DO_CATALOGO_SO_ADMIN } from "@/domain/papeis-do-catalogo";
 
 // Usa apenas a config Edge-safe (sem Prisma/bcrypt) para o middleware.
 const { auth } = NextAuth(authConfig);
@@ -139,6 +140,9 @@ const OPERATOR_ALLOWED_PREFIXES = [
   "/caixa",
   "/cozinha",
   "/encomendas",
+  // 22/10/2026: catálogo liberado para o OPERADOR (ver e editar). Os prefixos vêm do
+  // domínio, junto com as exceções — menu, rota e ação consultam a MESMA decisão.
+  ...TELAS_DO_CATALOGO,
   "/api/pdv", // impressão de comanda/cupom das superfícies acima (read-only)
   "/api/admin",
   "/api/auth",
@@ -188,7 +192,14 @@ function isAdminPath(pathname: string): boolean {
   return ADMIN_PREFIXES.some((p) => matchesPrefix(pathname, p));
 }
 
+/**
+ * A allowlist é por PREFIXO, então liberar `/produtos` libera tudo que vem embaixo — e nem
+ * tudo que vem embaixo é do operador. As exceções são checadas ANTES e vencem: assim a rota
+ * BARRA (redireciona) em vez de deixar a página responder com tela de erro, que foi o que
+ * aconteceu em 02/10 com `/cozinha/receitas`.
+ */
 function isOperatorAllowed(pathname: string): boolean {
+  if (TELAS_DO_CATALOGO_SO_ADMIN.some((p) => matchesPrefix(pathname, p))) return false;
   return OPERATOR_ALLOWED_PREFIXES.some((p) => matchesPrefix(pathname, p));
 }
 

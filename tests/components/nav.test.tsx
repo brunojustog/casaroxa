@@ -32,8 +32,11 @@ describe("nav-config — filtragem por papel/feature (puro)", () => {
   it("OPERADOR não vê itens/grupos ADMIN-only", () => {
     const g = filterNav("OPERADOR", NO_FISCAL);
     const keys = g.map((x) => x.key);
-    // grupos puramente ADMIN somem por ficarem vazios
-    expect(keys).not.toContain("catalogo");
+    // grupos puramente ADMIN somem por ficarem vazios.
+    // "catalogo" SAIU desta lista em 22/10/2026: o Bruno liberou produtos, combos e fichas
+    // tecnicas para o OPERADOR (ver e editar). A garantia continua valendo para os grupos
+    // que de fato seguem ADMIN — ver `papeis-do-catalogo.test.ts` para o que mudou e, mais
+    // importante, para o que NAO mudou (quem exige receita, ingredientes).
     expect(keys).not.toContain("relatorios");
     expect(keys).not.toContain("marketing");
     expect(keys).not.toContain("config");
@@ -45,7 +48,11 @@ describe("nav-config — filtragem por papel/feature (puro)", () => {
     expect(keys).not.toContain("ia");
     // links proibidos ausentes; permitidos presentes
     const allHrefs = g.flatMap((x) => x.items.map((i) => i.href));
-    expect(allHrefs).not.toContain("/produtos");
+    // /produtos saiu dos proibidos em 22/10/2026 — agora o operador abre e edita.
+    expect(allHrefs).toContain("/produtos");
+    // mas a tela de politica continua fora do alcance dele:
+    expect(allHrefs).not.toContain("/produtos/exigem-receita");
+    expect(allHrefs).not.toContain("/ingredientes");
     expect(allHrefs).not.toContain("/pre-vendas");
     expect(allHrefs).not.toContain("/compras");
     expect(allHrefs).toEqual(expect.arrayContaining(["/pdv", "/vendas", "/encomendas", "/cozinha", "/estoque", "/clientes", "/caixa"]));
@@ -53,7 +60,9 @@ describe("nav-config — filtragem por papel/feature (puro)", () => {
 
   it("cada item ADMIN-only realmente carrega roles=['ADMIN']", () => {
     // /pre-vendas saiu do menu na B2 (acesso contextual ADMIN via Agenda) → não é mais item de nav.
-    const adminOnly = ["/produtos", "/combos", "/fichas-tecnicas", "/producao", "/compras", "/fornecedores", "/ingredientes", "/viagens", "/avaliacoes", "/resultado", "/custos-fixos", "/simulador", "/cenarios", "/relatorios", "/metricas", "/campanhas", "/atendente", "/aprovacoes-ia", "/configuracoes", "/usuarios", "/importar", "/fiscal", "/notificacoes", "/cupons", "/sorteios", "/carrinhos-abandonados"];
+    // produtos/combos/fichas sairam daqui em 22/10/2026 (liberados ao OPERADOR); a tela de
+    // politica `/produtos/exigem-receita` entrou, porque continua sendo decisao de gestao.
+    const adminOnly = ["/produtos/exigem-receita", "/producao", "/compras", "/fornecedores", "/ingredientes", "/viagens", "/avaliacoes", "/resultado", "/custos-fixos", "/simulador", "/cenarios", "/relatorios", "/metricas", "/campanhas", "/atendente", "/aprovacoes-ia", "/configuracoes", "/usuarios", "/importar", "/fiscal", "/notificacoes", "/cupons", "/sorteios", "/carrinhos-abandonados"];
     const all = NAV_GROUPS.flatMap((g) => g.items);
     for (const href of adminOnly) {
       const item = all.find((i) => i.href === href)!;
