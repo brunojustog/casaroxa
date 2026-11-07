@@ -53,6 +53,8 @@ type Defaults = {
   instagramUrl: string | null;
   facebookUrl: string | null;
   emporioWhatsappGroupUrl: string | null;
+  promoWhatsappGroupUrl: string | null;
+  promoGroupOgImageUrl: string | null;
   pickupEnabled: boolean;
   deliveryEnabled: boolean;
   deliveryFeeNote: string | null;
@@ -118,6 +120,8 @@ const FACTORY_DEFAULTS: Defaults = {
   instagramUrl: null,
   facebookUrl: null,
   emporioWhatsappGroupUrl: null,
+  promoWhatsappGroupUrl: null,
+  promoGroupOgImageUrl: null,
   pickupEnabled: true,
   deliveryEnabled: true,
   deliveryFeeNote: null,
@@ -179,6 +183,8 @@ function toState(d: Defaults) {
     instagramUrl: d.instagramUrl ?? "",
     facebookUrl: d.facebookUrl ?? "",
     emporioWhatsappGroupUrl: d.emporioWhatsappGroupUrl ?? "",
+    promoWhatsappGroupUrl: d.promoWhatsappGroupUrl ?? "",
+    promoGroupOgImageUrl: d.promoGroupOgImageUrl ?? "",
     pickupEnabled: d.pickupEnabled,
     deliveryEnabled: d.deliveryEnabled,
     deliveryFeeNote: d.deliveryFeeNote ?? "",
@@ -409,6 +415,29 @@ export function SettingsForm({ initial }: { initial: Defaults }) {
               value={state.emporioWhatsappGroupUrl}
               onChange={(e) => set("emporioWhatsappGroupUrl", e.currentTarget.value)}
               placeholder="https://chat.whatsapp.com/..."
+            />
+          </Field>
+          {/* Grupo SEPARADO do empório. São dois grupos diferentes no WhatsApp: este é o de
+              sorteios e promoções, destino da campanha no Meta; o de cima é o das viagens a
+              Minas. Trocar um pelo outro manda o tráfego do anúncio pro grupo errado. */}
+          <Field
+            label="Grupo de WhatsApp de sorteios e promoções (link de convite)"
+            hint="Destino da página /grupo. Vazio = a página avisa que está em manutenção, sem botão quebrado."
+          >
+            <Input
+              value={state.promoWhatsappGroupUrl}
+              onChange={(e) => set("promoWhatsappGroupUrl", e.currentTarget.value)}
+              placeholder="https://chat.whatsapp.com/..."
+            />
+          </Field>
+          <Field
+            label="Imagem do grupo ao compartilhar (/grupo)"
+            hint="Foto que aparece quando o link é compartilhado ou impulsionado. Vazio = logo da casa."
+          >
+            <Input
+              value={state.promoGroupOgImageUrl}
+              onChange={(e) => set("promoGroupOgImageUrl", e.currentTarget.value)}
+              placeholder="/menu/uploads/grupo.jpg"
             />
           </Field>
 

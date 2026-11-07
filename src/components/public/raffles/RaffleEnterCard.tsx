@@ -22,6 +22,7 @@ import {
   isInAppBrowser,
   subscribeCustomerPushDetailed,
 } from "@/lib/push-client";
+import { BotaoEntrarNoGrupo } from "@/components/public/grupo/BotaoEntrarNoGrupo";
 
 type NumbersState = {
   totalNumbers: number;
@@ -541,6 +542,16 @@ export function RaffleEnterCard({
               </div>
             </div>
           )}
+
+          {/* O resultado do sorteio sai no grupo. Este é o momento em que a pessoa mais
+              quer saber se ganhou — e por isso o único lugar da tela onde o convite não
+              atrapalha: ela já pegou o número, a tarefa dela acabou. */}
+          <BotaoEntrarNoGrupo
+            origem="sorteio"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700"
+          >
+            Entre no grupo para ver o resultado e os próximos sorteios
+          </BotaoEntrarNoGrupo>
         </div>
       )}
 

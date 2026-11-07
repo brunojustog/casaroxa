@@ -1,4 +1,4 @@
-import { History } from "lucide-react";
+import { History, MessageCircle } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { SettingsForm } from "@/components/settings/SettingsForm";
@@ -8,13 +8,15 @@ import {
 } from "@/server/services/settings.service";
 import { parseKitchenHours } from "@/lib/kitchen-schedule";
 import { formatDateTime } from "@/lib/format";
+import { lerRelatorioDeCliques } from "@/server/services/grupo-clicks.service";
 
 export const dynamic = "force-dynamic";
 
 export default async function ConfiguracoesPage() {
-  const [settings, history] = await Promise.all([
+  const [settings, history, cliques] = await Promise.all([
     getSettings(),
     getSettingsHistory(20),
+    lerRelatorioDeCliques(),
   ]);
 
   const kh = parseKitchenHours(settings.kitchenHours);
@@ -58,6 +60,8 @@ export default async function ConfiguracoesPage() {
               instagramUrl: settings.instagramUrl,
               facebookUrl: settings.facebookUrl,
               emporioWhatsappGroupUrl: settings.emporioWhatsappGroupUrl,
+              promoWhatsappGroupUrl: settings.promoWhatsappGroupUrl,
+              promoGroupOgImageUrl: settings.promoGroupOgImageUrl,
               pickupEnabled: settings.pickupEnabled,
               deliveryEnabled: settings.deliveryEnabled,
               deliveryFeeNote: settings.deliveryFeeNote,
@@ -94,7 +98,67 @@ export default async function ConfiguracoesPage() {
           />
         </div>
 
-        <aside>
+        <aside className="space-y-6">
+          {/* Cliques no grupo — serve para dividir o gasto do anúncio pelo número de
+              entradas. A contagem vem do SERVIDOR (tabela GroupLinkClick), não do Pixel nem
+              do Umami: bloqueador de anúncio derruba os dois, e pagar por um clique que o
+              próprio relatório não enxerga seria o pior dos mundos. */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <MessageCircle className="h-4 w-4 text-emerald-600" />
+                Entradas no grupo
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+                  <p className="text-xl font-bold tabular-nums text-slate-900">{cliques.total7}</p>
+                  <p className="text-[11px] text-slate-500">últimos 7 dias</p>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+                  <p className="text-xl font-bold tabular-nums text-slate-900">{cliques.total30}</p>
+                  <p className="text-[11px] text-slate-500">últimos 30 dias</p>
+                </div>
+              </div>
+
+              {cliques.total30 === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Nenhum clique ainda. Assim que a campanha rodar, a contagem aparece aqui.
+                </p>
+              ) : (
+                <>
+                  <div>
+                    <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Por origem (30 dias)
+                    </p>
+                    <ul className="space-y-1">
+                      {cliques.porOrigem30.map((l) => (
+                        <li key={l.chave} className="flex justify-between gap-2 text-xs">
+                          <span className="truncate text-slate-700">{l.chave}</span>
+                          <span className="font-semibold tabular-nums text-slate-900">{l.total}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Por utm_source (30 dias)
+                    </p>
+                    <ul className="space-y-1">
+                      {cliques.porUtmSource30.map((l) => (
+                        <li key={l.chave} className="flex justify-between gap-2 text-xs">
+                          <span className="truncate text-slate-700">{l.chave}</span>
+                          <span className="font-semibold tabular-nums text-slate-900">{l.total}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-sm">

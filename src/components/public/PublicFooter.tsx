@@ -81,6 +81,11 @@ export function PublicFooter({ settings }: { settings: PublicSiteSettings }) {
                 </a>
               </p>
             )}
+            <p className="pt-2">
+              <Link href="/grupo" className="hover:text-white">
+                Grupo de promoções no WhatsApp
+              </Link>
+            </p>
             <div className="pt-2 text-xs text-roxa-300">
               <Link href="/login" className="hover:text-white">
                 Acesso interno

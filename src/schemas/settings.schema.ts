@@ -82,6 +82,8 @@ export const settingsFormSchema = z.object({
   openingHours: optionalString(200),
   instagramUrl: optionalString(300),
   emporioWhatsappGroupUrl: optionalString(300),
+  promoWhatsappGroupUrl: optionalString(300),
+  promoGroupOgImageUrl: optionalString(300),
   facebookUrl: optionalString(300),
   pickupEnabled: z.coerce.boolean().default(true),
   deliveryEnabled: z.coerce.boolean().default(true),

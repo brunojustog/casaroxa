@@ -537,6 +537,10 @@ export type PublicSiteSettings = {
   siteSlogan: string | null;
   whatsappNumber: string | null;
   emporioWhatsappGroupUrl: string | null;
+  /** Grupo de sorteios/promoções — destino de /grupo. SEPARADO do grupo do empório. */
+  promoWhatsappGroupUrl: string | null;
+  /** Imagem do cartão social da /grupo. Vazio = logo. */
+  promoGroupOgImageUrl: string | null;
   address: string | null;
   addressNeighborhood: string | null;
   openingHours: string | null;
@@ -581,6 +585,8 @@ export async function getSiteSettings(): Promise<PublicSiteSettings> {
       siteSlogan: true,
       whatsappNumber: true,
       emporioWhatsappGroupUrl: true,
+      promoWhatsappGroupUrl: true,
+      promoGroupOgImageUrl: true,
       address: true,
       addressNeighborhood: true,
       openingHours: true,
@@ -611,6 +617,8 @@ export async function getSiteSettings(): Promise<PublicSiteSettings> {
     siteSlogan: s?.siteSlogan ?? null,
     whatsappNumber: s?.whatsappNumber ?? null,
     emporioWhatsappGroupUrl: s?.emporioWhatsappGroupUrl ?? null,
+    promoWhatsappGroupUrl: s?.promoWhatsappGroupUrl ?? null,
+    promoGroupOgImageUrl: s?.promoGroupOgImageUrl ?? null,
     address: s?.address ?? null,
     addressNeighborhood: s?.addressNeighborhood ?? null,
     openingHours: s?.openingHours ?? null,

@@ -127,6 +127,11 @@ export default async function PdvCupomPage({
       <p className="center">*** SEM VALOR FISCAL ***</p>
       <p className="center bold">Obrigado! Volte sempre &lt;3</p>
       <p className="center">casaroxa.com.br</p>
+      {/* 42 colunas e o teto do papel de 80 mm. "Entre no nosso grupo:
+          casaroxa.com.br/grupo" dá 43 numa linha só e seria cortado na direita —
+          por isso vai em duas, com o endereço inteiro na segunda. */}
+      <p className="center">Entre no nosso grupo:</p>
+      <p className="center bold">casaroxa.com.br/grupo</p>
 
       <div className="noprint">
         <button id="btn-print" type="button">

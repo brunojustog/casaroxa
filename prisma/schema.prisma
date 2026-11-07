@@ -808,6 +808,21 @@ model Settings {
   facebookUrl             String?
   /// Link de convite do grupo de WhatsApp do empório (avisos de viagens).
   emporioWhatsappGroupUrl String?
+  /// Link de convite do grupo de SORTEIOS E PROMOÇÕES (destino de /grupo e /grupo/entrar).
+  ///
+  /// SEPARADO de `emporioWhatsappGroupUrl` de propósito: aquele é o grupo das viagens a
+  /// Minas, e as telas do empório falam de "próxima viagem". São dois grupos diferentes no
+  /// WhatsApp; reaproveitar o campo mandaria o tráfego do anúncio para o grupo errado.
+  ///
+  /// Vazio = a página /grupo avisa que está em manutenção e NÃO mostra botão quebrado.
+  promoWhatsappGroupUrl   String?
+  /// Imagem do cartão social (Open Graph) da página /grupo — a foto que aparece quando o
+  /// link é compartilhado ou impulsionado no Meta.
+  ///
+  /// Campo PRÓPRIO, e não `heroPromoImageUrl`: aquele é o banner da home e muda por outros
+  /// motivos. Compartilhados, o cartão do grupo mudaria sozinho quando a home trocasse de
+  /// promoção. Vazio = cai no logo, que é o padrão do site.
+  promoGroupOgImageUrl    String?
   /// Habilita opção de retirada no checkout público.
   pickupEnabled           Boolean  @default(true)
   /// Habilita opção de delivery no checkout público.
@@ -2797,4 +2812,39 @@ model MarketingSpend {
 
   @@unique([date, platform, campaign])
   @@index([date])
+}
+
+/// Clique em "Entrar no grupo" (rota `/grupo/entrar`), para medir o custo do anúncio.
+///
+/// POR QUE TABELA E NÃO UMAMI — a decisão foi tomada em 07/11/2026 e vale registrar:
+///
+///   1. `/grupo/entrar` responde um 302 NO SERVIDOR. O Umami é script de navegador: ele
+///      nunca roda numa resposta de redirecionamento. Usar Umami obrigaria a trocar o
+///      redirecionamento por uma página que pisca e só então navega — pior para quem clica,
+///      e silenciosamente zerado para quem está sem JavaScript.
+///   2. O relatório pedido mora no ADMIN, separado por origem e por utm_source. Os dados do
+///      Umami vivem no banco do Umami; trazê-los para cá exigiria integrar a API dele —
+///      outra dependência e outra credencial para uma contagem que podemos ter exata.
+///
+/// O evento de Umami e o Lead do Pixel continuam disparando no clique do botão (lado do
+/// cliente), porque servem a outra coisa: otimização de anúncio no Meta. Esta tabela é a
+/// fonte da verdade do relatório; eles são sinal para fora.
+///
+/// SEM DADO PESSOAL, de propósito: nada de IP, telefone, user agent ou identificador de
+/// pessoa. Só quando e de onde veio. O limite por IP existe, mas vive no armazenamento do
+/// `rate-limit.service` e não encosta aqui.
+model GroupLinkClick {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+
+  /// De qual botão veio: "topo", "final", "sorteio", "rodape"… (querystring `origem`).
+  origem String?
+
+  /// UTMs da campanha, como vieram na URL. Texto livre — é o que o Meta manda.
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+
+  @@index([createdAt])
+  @@index([createdAt, origem])
 }

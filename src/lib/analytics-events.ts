@@ -199,7 +199,10 @@ export function trackPurchase(orderId: string, value: number) {
  * via API de Conversões — o Meta deduplica os dois.
  */
 export function trackLead(
-  label: "encomenda" | "encomenda_emporio",
+  // "grupo_whatsapp" entrou em 07/11/2026: o clique em "Entrar no grupo" é a conversão que
+  // a campanha do Meta otimiza. Sem id de pedido, então sem eventID — não há nada para
+  // deduplicar com a API de Conversões neste caso.
+  label: "encomenda" | "encomenda_emporio" | "grupo_whatsapp",
   value: number,
   orderRequestId?: string,
 ) {

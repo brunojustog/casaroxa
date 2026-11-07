@@ -27,6 +27,9 @@ const PUBLIC_PREFIXES = [
   "/meus-pedidos",
   "/politica-de-devolucao",
   "/menu",
+  // Página do grupo de sorteios/promoções: destino da campanha no Meta. Pública (sem
+  // login) e pertence ao SITE, então é servida no domínio público como as demais.
+  "/grupo",
   "/_next",
 ];
 
@@ -70,6 +73,7 @@ const SITE_PREFIXES = [
   "/politica-de-devolucao",
   "/api/public",
   "/menu",
+  "/grupo",
 ];
 const SITE_EXACT = new Set(["/", "/logo.png", "/logo.jpg", "/logo.webp", "/logo.svg"]);
 
