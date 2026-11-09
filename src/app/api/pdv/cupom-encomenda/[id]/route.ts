@@ -146,6 +146,12 @@ export async function GET(
   }
   L.push(center("*** SEM VALOR FISCAL ***"));
   L.push(center("Obrigado! Volte sempre <3"));
+  L.push("");
+  // Mesmo convite do cupom de venda. Duas linhas porque "Entre no nosso grupo:
+  // casaroxa.com.br/grupo" da 43 colunas e o papel tem 42 — numa linha so, o endereco
+  // sairia cortado justamente no fim, que e a parte que a pessoa precisa digitar.
+  L.push(center("Entre no nosso grupo:"));
+  L.push(center("casaroxa.com.br/grupo"));
 
   return new NextResponse(L.join("\n"), {
     headers: { "Content-Type": "text/plain; charset=utf-8" },

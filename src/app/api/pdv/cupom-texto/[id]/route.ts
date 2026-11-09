@@ -145,6 +145,12 @@ export async function GET(
   L.push(center("Baixe nosso app e concorra a"));
   L.push(center("sorteios toda semana!"));
   L.push(center("casaroxa.com.br"));
+  L.push("");
+  // Em DUAS linhas: "Entre no nosso grupo: casaroxa.com.br/grupo" dá 43 colunas e o papel
+  // tem 42 — numa linha só, o endereço sairia cortado justamente no fim, que é a parte
+  // que a pessoa precisa digitar.
+  L.push(center("Entre no nosso grupo:"));
+  L.push(center("casaroxa.com.br/grupo"));
 
   return new NextResponse(L.join("\n"), {
     headers: { "Content-Type": "text/plain; charset=utf-8" },
