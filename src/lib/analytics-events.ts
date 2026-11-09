@@ -194,6 +194,23 @@ export function trackPurchase(orderId: string, value: number) {
 }
 
 /**
+ * Nome do evento no Umami, por tipo de Lead.
+ *
+ * O Meta trata tudo como "Lead" porque é a conversão que ele otimiza. O Umami é o painel
+ * que o Bruno lê, e lá "encomenda enviada" e "entrou no grupo" são coisas diferentes:
+ * misturar as duas infla o número de encomendas com gente que só entrou num grupo de
+ * WhatsApp — e esse é justamente o número usado para medir venda.
+ *
+ * Pego ao CLICAR no botão em 09/11/2026, não lendo o código: reusar `trackLead` para o
+ * grupo mandava "encomenda-enviada" junto, sem ninguém notar.
+ */
+const EVENTO_UMAMI_POR_LEAD = {
+  encomenda: "encomenda-enviada",
+  encomenda_emporio: "encomenda-enviada",
+  grupo_whatsapp: "entrou-no-grupo",
+} as const;
+
+/**
  * Encomenda enviada (vira venda só depois da aprovação — por isso Lead).
  * orderRequestId gera o eventID `lead-<id>`, o mesmo que o servidor manda
  * via API de Conversões — o Meta deduplica os dois.
@@ -221,7 +238,7 @@ export function trackLead(
     value,
     lead_source: label,
   });
-  umamiTrack("encomenda-enviada", { tipo: label, valor: value });
+  umamiTrack(EVENTO_UMAMI_POR_LEAD[label], { tipo: label, valor: value });
 }
 
 /** Cliques em CTAs de WhatsApp e ativação do app (chamado pelos componentes). */
