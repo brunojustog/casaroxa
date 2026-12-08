@@ -1,12 +1,15 @@
 name: Build & push image
 
-# Roda em todo push pra main + botão manual no Actions.
+# Roda em push pra main e pras branches de trabalho + botão manual no Actions.
 # A imagem sai com 2 tags:
-#   - :latest        — sempre aponta pro último build verde de main
-#   - :sha-<curto>   — rastreável, usado se precisar fazer rollback no servidor
+#   - :latest        — SÓ em main (é o último build verde do tronco)
+#   - :sha-<curto>   — rastreável, e é o que se usa pra subir uma branch no servidor
+# Branch de trabalho gera imagem mas NAO mexe em :latest — por isso dá pra
+# buildar e subir um painel sem passar por main (que pode estar atrasada em
+# relação a producao).
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**', 'fix/**']
   workflow_dispatch:
 
 # Permissão pra publicar no GHCR (registry do próprio GitHub).
@@ -37,6 +40,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Dados de proveniencia do build
+        id: info
+        run: |
+          echo "sha_curto=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "lock_sha=$(sha256sum package-lock.json | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "data=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+
       - name: Gerar tags da imagem
         id: meta
         uses: docker/metadata-action@v5
@@ -56,6 +66,12 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Sem isso /app/COMMIT sai "unknown" e o painel da cozinha perde a
+          # referencia que usa pra notar que subiu versao nova.
+          build-args: |
+            GIT_COMMIT=${{ steps.info.outputs.sha_curto }}
+            LOCK_SHA=${{ steps.info.outputs.lock_sha }}
+            BUILD_DATE=${{ steps.info.outputs.data }}
           # Cache do BuildKit guardado no próprio runner do GHA — builds
           # subsequentes só refazem layers que mudaram (npm ci, next build).
           cache-from: type=gha
