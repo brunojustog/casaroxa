@@ -53,6 +53,22 @@ export function janelaDeNatal(ano: number): { de: string; ate: string } {
 }
 
 /**
+ * Desde quando uma encomenda PODE ser de Natal.
+ *
+ * A segunda porta da busca olha o item encomendado, e um produto do cardápio de Natal
+ * pode muito bem ser item do ano todo que também está no panfleto — o pudim pequeno é o
+ * caso real: 42 vendas e 5 encomendas de histórico. Sem este piso, marcar um produto
+ * desses traz TODA a venda antiga dele de volta como encomenda de Natal, e as que estão
+ * ENTREGUE entram no total previsto. Ou seja: inflava a previsão em silêncio.
+ *
+ * Novembro é folgado de propósito — os prazos são 15 e 20/12, e o cliente encomenda com
+ * semanas de antecedência. O piso existe para barrar histórico, não para apertar o prazo.
+ */
+export function temporadaDeNatal(ano: number): string {
+  return `${ano}-11-01`;
+}
+
+/**
  * Quantos dias faltam, contados em dias de São Paulo — não em horas. Se hoje é dia 8 e o
  * prazo é dia 15, faltam 7, independentemente de serem 9h ou 23h. Negativo = já passou.
  */

@@ -3,6 +3,7 @@ import { fimDoDiaSP, inicioDoDiaSP } from "@/domain/dia-sao-paulo";
 import {
   MARCA_CARDAPIO_NATAL,
   janelaDeNatal,
+  temporadaDeNatal,
   type EncomendaDeNatal,
   type ItemDeEncomenda,
 } from "@/domain/natal";
@@ -12,8 +13,8 @@ import {
  *
  * Duas portas, de propósito — uma só deixaria buraco nos dois sentidos:
  *   • retirada DENTRO da janela de Natal (pega a costela comum encomendada pra ceia);
- *   • encomenda que tem item do cardápio de Natal, em QUALQUER data (pega o pavê que o
- *     cliente pediu pra buscar no dia 12).
+ *   • encomenda da temporada (de novembro em diante) que tem item do cardápio de Natal,
+ *     em qualquer data de retirada (pega o pavê que o cliente pediu pra buscar no dia 12).
  *
  * Perder uma encomenda de Natal é exatamente o que este painel existe para evitar, então
  * o filtro erra para o lado de mostrar demais, nunca de esconder.
@@ -25,7 +26,15 @@ export async function listarEncomendasDeNatal(ano: number): Promise<EncomendaDeN
     where: {
       OR: [
         { requestedFor: { gte: inicioDoDiaSP(de), lte: fimDoDiaSP(ate) } },
-        { items: { some: { product: { notes: MARCA_CARDAPIO_NATAL } } } },
+        {
+          // A segunda porta precisa do piso da temporada: um produto do cardápio de
+          // Natal pode ser item do ano todo (o pudim é), e aí o histórico inteiro dele
+          // voltaria aqui como encomenda de Natal.
+          AND: [
+            { createdAt: { gte: inicioDoDiaSP(temporadaDeNatal(ano)) } },
+            { items: { some: { product: { notes: MARCA_CARDAPIO_NATAL } } } },
+          ],
+        },
       ],
     },
     orderBy: [{ requestedFor: "asc" }, { createdAt: "asc" }],

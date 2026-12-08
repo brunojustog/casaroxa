@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect } from "vitest";
 import {
   aindaVaiProduzir,
@@ -6,6 +8,7 @@ import {
   prazosDeNatal,
   producaoPorDia,
   quantidadeLegivel,
+  temporadaDeNatal,
   totalDaEncomenda,
   totalPrevisto,
   type EncomendaDeNatal,
@@ -167,5 +170,43 @@ describe("agrupamento por dia", () => {
       enc({ retiradaEm: new Date("2026-12-25T02:00:00Z"), itens: [item("Pudim Grande", 1, 70)] }),
     ]);
     expect(dias[0].dia).toBe("2026-12-24");
+  });
+});
+
+/**
+ * INCIDENTE 08/12 — achado em producao no mesmo dia do deploy.
+ *
+ * O "Pudim de Leite Condensado" foi renomeado para "Pudim Pequeno" (e o preco subiu pra
+ * 35,00) porque ele E o pequeno do panfleto de Natal. No caminho, ganhou a marca do
+ * cardapio de Natal. So que ele e item do ano todo: tinha 42 vendas e 5 encomendas de
+ * historico. A segunda porta da busca, que procura pelo ITEM em qualquer data, trouxe
+ * cinco encomendas de setembro e outubro de volta como se fossem de Natal — e tres delas
+ * estavam ENTREGUE, entao entraram no total previsto. A previsao inflava em silencio.
+ *
+ * A marca foi removida do pudim, mas o buraco era da consulta: marcar qualquer produto do
+ * ano todo refaria o estrago. Dai o piso da temporada.
+ */
+describe("marcar produto do ano todo nao pode ressuscitar historico", () => {
+  it("a temporada comeca antes dos prazos, com folga", () => {
+    const inicio = temporadaDeNatal(2026);
+    expect(inicio).toBe("2026-11-01");
+    // Precisa abrir antes dos dois prazos, senao o piso barraria encomenda legitima.
+    for (const prazo of prazosDeNatal(2026)) {
+      expect(inicio < prazo.ate).toBe(true);
+    }
+    // E depois do pico anterior, senao nao barra historico nenhum.
+    expect(inicio > "2026-10-31").toBe(true);
+  });
+
+  it("a segunda porta da consulta exige o piso da temporada", () => {
+    const servico = fs.readFileSync(
+      path.join(process.cwd(), "src/server/services/natal.service.ts"),
+      "utf8",
+    );
+    // O item do cardapio de Natal nunca vem sozinho: vem sempre com o piso de createdAt.
+    expect(servico).toMatch(/temporadaDeNatal/);
+    const porta = servico.slice(servico.indexOf("AND: ["), servico.indexOf("AND: [") + 320);
+    expect(porta).toMatch(/createdAt.*gte.*temporadaDeNatal/s);
+    expect(porta).toMatch(/MARCA_CARDAPIO_NATAL/);
   });
 });
