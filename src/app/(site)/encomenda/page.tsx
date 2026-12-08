@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Beef, CalendarClock, Package, Snowflake, UtensilsCrossed, Users } from "lucide-react";
+import { Beef, CalendarClock, Package, Snowflake, TreePine, UtensilsCrossed, Users } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { getPublicMenu, getSiteSettings } from "@/server/services/public-menu.service";
 import { kitchenConfigFromSettings } from "@/lib/kitchen-schedule";
@@ -9,6 +9,7 @@ import { MARMITA_PRODUTOS } from "@/domain/monte-sua-marmita";
 import { PRODUTOS_DE_MONTADOR } from "@/domain/montadores";
 import { avisoDeDias, diasDisponiveis } from "@/domain/kitchen-copy";
 import { encomendaAssadosCatalog } from "@/domain/merchandising";
+import { diaLegivel, prazoFechado, prazosDeNatal } from "@/domain/natal";
 import { leadTimeMinimumText } from "@/domain/lead-time";
 import { HubPortaCard } from "@/components/public/encomenda/HubPortaCard";
 import { PedidoEventoForm } from "@/components/public/encomenda/PedidoEventoForm";
@@ -74,6 +75,19 @@ export default async function EncomendaHubPage({
   const temCongelados = catalogo.foraDoFluxo.prateleira.length > 0;
   const antecedencia = leadTimeMinimumText(settingsRow?.orderLeadTimeHours ?? 0);
 
+  // Porta do Natal: aparece só enquanto algum prazo do panfleto ainda está aberto. Depois
+  // de 20/12 ela sai do hub sozinha — oferecer um caminho que só sabe dizer "encerrado"
+  // é fazer o cliente clicar pra levar não.
+  const ANO_NATAL = 2026;
+  const prazosNatal = prazosDeNatal(ANO_NATAL);
+  const natalAberto = prazosNatal.some((p) => !prazoFechado(p.chave, new Date(), ANO_NATAL));
+  const avisoNatal = natalAberto
+    ? `Encomende até ${prazosNatal
+        .filter((p) => !prazoFechado(p.chave, new Date(), ANO_NATAL))
+        .map((p) => `${diaLegivel(p.ate)} (${p.titulo.toLowerCase()})`)
+        .join(" · ")}`
+    : null;
+
   return (
     <div className="space-y-8">
       <header className="space-y-3 rounded-xl border-2 border-roxa-200 bg-roxa-50/60 p-5">
@@ -97,6 +111,17 @@ export default async function EncomendaHubPage({
       </header>
 
       <div className="grid gap-4 md:grid-cols-2">
+        {natalAberto && (
+          <HubPortaCard
+            href="/encomenda/natal"
+            icone={TreePine}
+            titulo="Encomendas de Natal"
+            descricao="Tortas salgadas, doces na travessa, frangos desossados, rocamboles e a costela no bafo."
+            destino="natal"
+            cta="Ver o cardápio de Natal"
+            aviso={avisoNatal}
+          />
+        )}
         <HubPortaCard
           href="/encomenda/combos"
           icone={UtensilsCrossed}

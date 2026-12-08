@@ -21,6 +21,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { toDecimal, sumDecimal } from "@/lib/decimal";
 import { disponivelNoDia, nomeDosDias } from "@/lib/weekday";
+import { problemasDaEncomendaDeNatal } from "@/domain/natal";
 import {
   isValidKitchenSlot,
   kitchenConfigFromSettings,
@@ -95,7 +96,8 @@ export async function getPublicOrderRequestTracking(id: string) {
           quantity: true,
           unitPriceSnapshot: true,
           listPriceSnapshot: true,
-          product: { select: { name: true } },
+          // portionLabel: decide se a quantidade se escreve "2,5 kg" ou "2×".
+          product: { select: { name: true, portionLabel: true } },
           combo: { select: { name: true } },
         },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -446,6 +448,21 @@ export async function createPublicOrderRequest(input: PublicOrderRequestData) {
         `${it.name} só fica disponível: ${nomeDosDias(it.availableDays)}. Escolha uma data nesse dia da semana pra esse item.`,
       );
     }
+  }
+
+  // NATAL — prazo por família e dias em que a casa não atende.
+  //
+  // Esta checagem vale AQUI, no servidor, e não só na página: o endpoint é público, e
+  // uma regra que só existe no formulário é decoração. O prazo só dispara para item do
+  // panfleto; a conferência do DIA só vale quando a data é escolha do cliente.
+  const problemasDeNatal = problemasDaEncomendaDeNatal({
+    produtos: items.map((it) => it.name),
+    agora: new Date(),
+    retirada: requestedFor,
+    conferirDia: input.kind !== "EMPORIO",
+  });
+  if (problemasDeNatal.length > 0) {
+    throw new BusinessError(problemasDeNatal.map((p) => p.mensagem).join(" "));
   }
 
   // Ponto parceiro não tem cozinha quente — na encomenda semanal só

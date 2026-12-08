@@ -1,4 +1,4 @@
-import { toNumber, type DecimalLike } from "./decimal";
+import { toDecimal, toNumber, type DecimalLike } from "./decimal";
 
 const BRL = new Intl.NumberFormat("pt-BR", {
   style: "currency",
@@ -53,4 +53,25 @@ export function formatDateTime(value: Date | string | null | undefined): string 
   if (!value) return "—";
   const d = typeof value === "string" ? new Date(value) : value;
   return DATETIME.format(d);
+}
+
+/**
+ * Quantidade de um item de pedido, escrita como o cliente lê.
+ *
+ * Item por quilo e item por peça NÃO se escrevem igual: "2.5× Rocambole" faz quem lê
+ * pensar em duas peças e meia, e o separador decimal com ponto piora. Vira "2,5 kg".
+ * Peça continua inteira, sem unidade.
+ */
+export function formatQuantidadeItem(
+  quantidade: DecimalLike,
+  porQuilo: boolean,
+): string {
+  const n = toDecimal(quantidade).toDecimalPlaces(3);
+  const texto = n.toString().replace(".", ",");
+  return porQuilo ? `${texto} kg` : texto;
+}
+
+/** `Product.portionLabel` que marca venda por quilo. */
+export function ehPorQuilo(portionLabel: string | null | undefined): boolean {
+  return (portionLabel ?? "").trim().toLowerCase() === "por kg";
 }

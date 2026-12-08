@@ -15,7 +15,10 @@ import {
   totalDaEncomenda,
   totalPrevisto,
 } from "@/domain/natal";
-import { listarEncomendasDeNatal } from "@/server/services/natal.service";
+import {
+  cardapioPublicoDeNatal,
+  listarEncomendasDeNatal,
+} from "@/server/services/natal.service";
 
 export const dynamic = "force-dynamic";
 
@@ -67,7 +70,12 @@ export default async function PainelDeNatalPage() {
   const agora = new Date();
   const ano = Number(chaveDoDiaSP(agora).slice(0, 4));
 
-  const encomendas = await listarEncomendasDeNatal(ano);
+  const [encomendas, cardapio] = await Promise.all([
+    listarEncomendasDeNatal(ano),
+    // Só para o aviso: item do panfleto que perdeu o vínculo com o catálogo sai da página
+    // do cliente em silêncio. Aqui ele aparece, porque é venda que deixou de existir.
+    cardapioPublicoDeNatal(ano),
+  ]);
   const producao = producaoPorDia(encomendas);
   const total = totalPrevisto(encomendas);
   const pendentes = encomendas.filter((e) => e.status === "PENDENTE").length;
@@ -87,6 +95,37 @@ export default async function PainelDeNatalPage() {
           </Link>
         }
       />
+
+      {cardapio.faltando.length > 0 && (
+        <Card className="border-red-300 bg-red-50">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base text-red-900">
+              <TriangleAlert className="h-4 w-4" aria-hidden />
+              {cardapio.faltando.length === 1
+                ? "1 item do panfleto não está sendo oferecido no site"
+                : `${cardapio.faltando.length} itens do panfleto não estão sendo oferecidos no site`}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2 text-sm text-red-900">
+            <p>
+              O panfleto na rua oferece estes itens, mas o catálogo não tem produto ativo
+              com preço para eles — então eles <strong>não aparecem</strong> na página de
+              Natal. Costuma ser produto renomeado, desativado ou sem preço de venda.
+            </p>
+            <ul className="list-disc space-y-0.5 pl-5">
+              {cardapio.faltando.map((nome) => (
+                <li key={nome} className="font-semibold">
+                  {nome}
+                </li>
+              ))}
+            </ul>
+            <p>
+              O nome tem que bater exatamente com o do cardápio de Natal no código
+              (<code className="rounded bg-red-100 px-1">src/domain/natal-cardapio.ts</code>).
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* PRAZOS — o número que mais importa na semana do Natal. */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

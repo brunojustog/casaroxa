@@ -25,6 +25,22 @@ export function chaveDoDiaSP(instante: Date): string {
   return FMT_DIA.format(instante);
 }
 
+const FMT_HORA = new Intl.DateTimeFormat("en-GB", {
+  timeZone: FUSO_CASA,
+  hour: "2-digit",
+  hour12: false,
+});
+
+/**
+ * A hora (0–23) em que o instante caiu, vista de São Paulo.
+ *
+ * `instante.getHours()` devolveria a hora do fuso da MÁQUINA — no servidor, que roda em
+ * UTC, uma retirada marcada pra 16h de São Paulo apareceria como 19h.
+ */
+export function horaDoDiaSP(instante: Date): number {
+  return Number(FMT_HORA.format(instante));
+}
+
 /** Quantos minutos São Paulo está atrás de UTC naquele instante (180 fora do horário de verão). */
 function offsetMinutosSP(instante: Date): number {
   // Formata o mesmo instante nos dois fusos e mede a diferença: sobrevive a mudança de

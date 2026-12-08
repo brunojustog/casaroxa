@@ -2,11 +2,18 @@ import { prisma } from "@/lib/prisma";
 import { fimDoDiaSP, inicioDoDiaSP } from "@/domain/dia-sao-paulo";
 import {
   MARCA_CARDAPIO_NATAL,
+  diaLegivel,
   janelaDeNatal,
+  prazosDeNatal,
   temporadaDeNatal,
   type EncomendaDeNatal,
   type ItemDeEncomenda,
 } from "@/domain/natal";
+import {
+  CARDAPIO_DE_NATAL,
+  produtosDoPanfleto,
+  type PrazoChave,
+} from "@/domain/natal-cardapio";
 
 /**
  * Encomendas do Natal.
@@ -86,4 +93,81 @@ export async function listarProdutosDeNatal() {
       showInMenu: true,
     },
   });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Cardápio público de Natal                                                  */
+/* -------------------------------------------------------------------------- */
+
+export type ItemPublicoDeNatal = {
+  produtoId: string;
+  rotulo: string;
+  /** Nome completo do catálogo — o cliente vê no carrinho e na comanda. */
+  nome: string;
+  precoCentavos: number;
+  porQuilo: boolean;
+};
+
+export type SecaoPublicaDeNatal = {
+  chave: string;
+  titulo: string;
+  nota: string | null;
+  prazo: PrazoChave;
+  /** "15/12" — o prazo desta família, já legível. */
+  prazoAte: string;
+  itens: ItemPublicoDeNatal[];
+};
+
+/**
+ * O panfleto resolvido contra o catálogo.
+ *
+ * O vínculo é por NOME (`Product.name`), que é o que o panfleto tem. Renomear um produto
+ * no admin quebra o vínculo — por isso `faltando` sai junto: some da página do cliente,
+ * mas aparece como aviso pro Bruno em vez de desaparecer calado.
+ *
+ * Preço e medida vêm do CATÁLOGO, nunca do panfleto em código: se o Bruno reajustar um
+ * preço no sistema, a página acompanha no mesmo instante.
+ */
+export async function cardapioPublicoDeNatal(ano: number): Promise<{
+  secoes: SecaoPublicaDeNatal[];
+  faltando: string[];
+}> {
+  const nomes = produtosDoPanfleto();
+  const produtos = await prisma.product.findMany({
+    where: { name: { in: nomes }, active: true },
+    select: { id: true, name: true, salePrice: true, portionLabel: true },
+  });
+  const porNome = new Map(produtos.map((p) => [p.name, p]));
+  const faltando: string[] = [];
+
+  const secoes = CARDAPIO_DE_NATAL.map((secao) => {
+    const prazo = prazosDeNatal(ano).find((p) => p.chave === secao.prazo);
+    const itens: ItemPublicoDeNatal[] = [];
+    for (const item of secao.itens) {
+      const p = porNome.get(item.produto);
+      // Sem preço não se vende: oferecer item sem preço é convidar a encomenda que
+      // ninguém sabe cobrar.
+      if (!p || p.salePrice == null) {
+        faltando.push(item.produto);
+        continue;
+      }
+      itens.push({
+        produtoId: p.id,
+        rotulo: item.rotulo,
+        nome: p.name,
+        precoCentavos: Math.round(Number(p.salePrice) * 100),
+        porQuilo: (p.portionLabel ?? "").trim().toLowerCase() === "por kg",
+      });
+    }
+    return {
+      chave: secao.chave,
+      titulo: secao.titulo,
+      nota: secao.nota,
+      prazo: secao.prazo,
+      prazoAte: diaLegivel(prazo!.ate),
+      itens,
+    };
+  }).filter((s) => s.itens.length > 0);
+
+  return { secoes, faltando };
 }

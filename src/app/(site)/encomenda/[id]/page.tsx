@@ -11,6 +11,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { getPublicOrderRequestTracking } from "@/server/services/order-request.service";
+import { ehPorQuilo, formatQuantidadeItem } from "@/lib/format";
 import { DepositPaymentSection } from "@/components/public/encomenda/DepositPaymentSection";
 import { hasOrderRequestAccessRSC, shouldOfferLoginRSC } from "@/server/services/guest-access-rsc.service";
 import { LegacyAccessPrompt } from "@/components/public/auth/LegacyAccessPrompt";
@@ -228,10 +229,15 @@ export default async function EncomendaTrackingPage({
             const name = it.product?.name ?? it.combo?.name ?? "Item";
             const qty = Number(it.quantity);
             const unit = Number(it.listPriceSnapshot ?? it.unitPriceSnapshot);
+            // Por quilo escreve "2,5 kg"; por peça, "2×". "2.5× Rocambole" lê como duas
+            // peças e meia — e é exatamente o item em que o cliente pediu quilos.
+            const porQuilo = ehPorQuilo(it.product?.portionLabel);
             return (
               <li key={it.id} className="flex justify-between gap-2 py-2 text-sm">
                 <span>
-                  {qty}× {name}
+                  {porQuilo
+                    ? `${formatQuantidadeItem(qty, true)} de ${name}`
+                    : `${qty}× ${name}`}
                 </span>
                 <span className="tabular-nums text-slate-700">
                   {fmtCurrency(Math.round(qty * unit * 100))}
