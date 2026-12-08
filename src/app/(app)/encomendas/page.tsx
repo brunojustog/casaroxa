@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Plus, ClipboardList } from "lucide-react";
+import { Plus, ClipboardList, TreePine } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -58,12 +58,20 @@ export default async function EncomendasPage() {
         title="Encomendas"
         description="Pedidos com data/hora futura — cliente liga ou pede pelo site, você aprova e produz no dia."
         actions={
-          <Link
-            href="/encomendas/nova"
-            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-roxa-700 px-3 text-sm font-semibold text-white hover:bg-roxa-800"
-          >
-            <Plus className="h-3.5 w-3.5" /> Nova encomenda
-          </Link>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/encomendas/natal"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-roxa-300 bg-white px-3 text-sm font-semibold text-roxa-800 hover:bg-roxa-50"
+            >
+              <TreePine className="h-3.5 w-3.5" /> Painel de Natal
+            </Link>
+            <Link
+              href="/encomendas/nova"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-roxa-700 px-3 text-sm font-semibold text-white hover:bg-roxa-800"
+            >
+              <Plus className="h-3.5 w-3.5" /> Nova encomenda
+            </Link>
+          </div>
         }
       />
 
