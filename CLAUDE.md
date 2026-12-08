@@ -137,3 +137,42 @@ O cardápio público é **sempre visível** (o toggle `Settings.cardapioClosed` 
 - The `(app)` route group holds all authenticated pages (sidebar+header layout); `(auth)` holds the login page.
 - `targetCmv` is stored as a fraction (`0.50` = 50%). All UI conversion to/from percent happens at form boundaries.
 - Export endpoints `/api/export/{csv,pdf}?type=…` accept the same query-string filters as the report UI; both require auth.
+
+## Deploy (GitHub Actions → GHCR → servidor)
+
+O host de produção é `srv-apps`. O caminho é **buildar no GitHub e o servidor puxar**, não
+`docker save` + `scp`: a imagem tem ~440 MB e a linha de saída de casa nem sempre aguenta.
+
+1. Commitar numa branch `feat/**` ou `fix/**` e dar push. O workflow
+   [build-and-push.yml](.github/workflows/build-and-push.yml) dispara nessas branches além
+   de `main`, e publica `ghcr.io/brunojustog/casa-roxa-gestao:sha-<curto>`.
+   A tag `:latest` é **exclusiva de `main`** — branch de trabalho nunca move o tronco.
+   (Isso existe porque `main` costuma estar ATRASADA em relação a produção: buildar a
+   partir dela para subir uma correção seria regressão.)
+2. No servidor: `docker pull` da tag, `docker tag` para um nome local descritivo,
+   **copiar `docker-compose.yml` para um `.bak-<commit-anterior>-<timestamp>`**, trocar a
+   imagem com `sed` e `docker compose up -d app`.
+3. Conferir: `docker exec casaroxa-app-1 cat /app/COMMIT` (tem que bater com o commit),
+   `RestartCount` = 0, log sem erro, e as rotas por HTTPS.
+
+Rollback = voltar o `.bak` e `docker compose up -d app`. As imagens anteriores continuam
+carregadas no servidor. **Rollback só é cego-seguro quando o passo não teve migration** —
+migration é sempre aditiva, mas código antigo pode não saber lidar com dado novo.
+
+### Detalhes que quebram o deploy se ignorados
+
+- **O pacote do GHCR é PRIVADO.** O servidor tem credencial de leitura gravada em
+  `/root/.docker/config.json` (PAT com escopo `read:packages`). Se esse token vencer, o
+  `docker pull` falha na hora de subir — o app em execução não cai. Conserto:
+  `docker login ghcr.io -u <usuário>` no servidor com token novo.
+- **A porta 22 é allowlist de IP na Hetzner** e o IP de casa é dinâmico. Sintoma: pacote
+  dropado em silêncio na 22 enquanto 443 responde. Destravar é somar o IP atual no console
+  (projeto Simplifica-infra → Firewalls).
+- **O workflow passa `GIT_COMMIT`/`LOCK_SHA`/`BUILD_DATE` como build-args.** Sem isso
+  `/app/COMMIT` sai `"unknown"`, e é esse valor que
+  [kds/route.ts](src/app/api/admin/kds/route.ts) serve para o painel da cozinha notar
+  deploy novo e se recarregar sozinho.
+- **Comparar o `lock_sha256` do `/app/COMMIT` antes e depois.** Igual = nenhuma dependência
+  mudou. Isso passou a importar depois do incidente de malware de 2026.
+- **Comando remoto longo com aspas: mandar script via `bash -s`** (convertendo CRLF→LF),
+  não inline no PowerShell.
