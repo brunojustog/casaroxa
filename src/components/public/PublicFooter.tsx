@@ -1,10 +1,12 @@
 import Link from "next/link";
-import { Clock, Instagram, Facebook, MapPin, MessageCircle } from "lucide-react";
+import { Clock, Instagram, Facebook, MapPin, MessageCircle, Phone } from "lucide-react";
+import { telLink } from "@/lib/phone";
 import { whatsappLink } from "@/lib/whatsapp";
 import type { PublicSiteSettings } from "@/server/services/public-menu.service";
 
 export function PublicFooter({ settings }: { settings: PublicSiteSettings }) {
   const wa = whatsappLink(settings.whatsappNumber);
+  const tel = telLink(settings.phoneNumber);
   const fullAddress = [settings.address, settings.addressNeighborhood]
     .filter(Boolean)
     .join(" — ");
@@ -46,6 +48,14 @@ export function PublicFooter({ settings }: { settings: PublicSiteSettings }) {
                 >
                   <MessageCircle className="h-4 w-4 text-roxa-200" />
                   <span>Falar pelo WhatsApp</span>
+                </a>
+              </p>
+            )}
+            {tel && (
+              <p>
+                <a href={tel} className="inline-flex items-center gap-2 hover:text-white">
+                  <Phone className="h-4 w-4 text-roxa-200" />
+                  <span>{settings.phoneNumber}</span>
                 </a>
               </p>
             )}

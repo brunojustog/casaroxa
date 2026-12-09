@@ -54,6 +54,7 @@ export default async function ConfiguracoesPage() {
               porkLoinLossPercent: Number(settings.porkLoinLossPercent),
               siteSlogan: settings.siteSlogan,
               whatsappNumber: settings.whatsappNumber,
+              phoneNumber: settings.phoneNumber,
               address: settings.address,
               addressNeighborhood: settings.addressNeighborhood,
               openingHours: settings.openingHours,

@@ -1,3 +1,4 @@
+import { toE164BR } from "@/lib/phone";
 import type { PublicSiteSettings } from "@/server/services/public-menu.service";
 
 /**
@@ -30,11 +31,10 @@ export function RestaurantJsonLd({ settings }: { settings: PublicSiteSettings })
     };
   }
 
-  if (settings.whatsappNumber) {
-    // Formata para padrão E.164 (com +)
-    const digits = settings.whatsappNumber.replace(/\D/g, "");
-    data.telephone = digits ? `+${digits}` : undefined;
-  }
+  // `telephone` é o número para LIGAR: o fixo tem precedência sobre o WhatsApp.
+  // Só cai no WhatsApp quando não há fixo cadastrado (comportamento anterior).
+  const telephone = toE164BR(settings.phoneNumber) ?? toE164BR(settings.whatsappNumber);
+  if (telephone) data.telephone = telephone;
 
   if (settings.openingHours) {
     // Texto livre — Google entende razoavelmente bem.

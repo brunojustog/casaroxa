@@ -177,8 +177,9 @@ export default async function PoliticaDevolucaoPage() {
             </li>
           )}
           {settings.whatsappNumber && (
-            <li>Telefone/WhatsApp: {settings.whatsappNumber}</li>
+            <li>WhatsApp: {settings.whatsappNumber}</li>
           )}
+          {settings.phoneNumber && <li>Telefone: {settings.phoneNumber}</li>}
           {endereco && <li>Pessoalmente: {endereco}</li>}
         </ul>
         <p>

@@ -47,6 +47,7 @@ type Defaults = {
   // Cardápio online
   siteSlogan: string | null;
   whatsappNumber: string | null;
+  phoneNumber: string | null;
   address: string | null;
   addressNeighborhood: string | null;
   openingHours: string | null;
@@ -114,6 +115,7 @@ const FACTORY_DEFAULTS: Defaults = {
   porkLoinLossPercent: 0.25,
   siteSlogan: null,
   whatsappNumber: null,
+  phoneNumber: null,
   address: null,
   addressNeighborhood: null,
   openingHours: null,
@@ -177,6 +179,7 @@ function toState(d: Defaults) {
     porkLoinLossPercent: String(d.porkLoinLossPercent * 100),
     siteSlogan: d.siteSlogan ?? "",
     whatsappNumber: d.whatsappNumber ?? "",
+    phoneNumber: d.phoneNumber ?? "",
     address: d.address ?? "",
     addressNeighborhood: d.addressNeighborhood ?? "",
     openingHours: d.openingHours ?? "",
@@ -365,6 +368,16 @@ export function SettingsForm({ initial }: { initial: Defaults }) {
                 value={state.whatsappNumber}
                 onChange={(e) => set("whatsappNumber", e.currentTarget.value)}
                 placeholder="5511999999999"
+              />
+            </Field>
+            <Field
+              label="Telefone fixo"
+              hint="Para o cliente ligar. Escreva como deve aparecer. Ex.: (14) 3323-1012."
+            >
+              <Input
+                value={state.phoneNumber}
+                onChange={(e) => set("phoneNumber", e.currentTarget.value)}
+                placeholder="(14) 3323-1012"
               />
             </Field>
           </div>

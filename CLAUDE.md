@@ -22,7 +22,7 @@ npx tsc --noEmit               # type check (no built-in script — call directl
 npm run build                  # production build
 ```
 
-There is **no test runner configured** — don't invent `npm test`. Validation gates are `npx tsc --noEmit` and `npm run lint`.
+Validation gates are `npx tsc --noEmit`, `npm run lint` **and `npm test`** (vitest — 57 arquivos / 865 testes em 2026-12-09). `npm run test:integration` usa config própria e exige banco.
 
 Default seed login: `admin@casaroxa.local` / `casa-roxa-2026` (override via `SEED_ADMIN_EMAIL`/`SEED_ADMIN_PASSWORD`).
 

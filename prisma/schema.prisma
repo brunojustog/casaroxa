@@ -796,6 +796,9 @@ model Settings {
   siteSlogan              String?
   /// Número WhatsApp completo (E.164 ou só dígitos, ex: 5511999999999).
   whatsappNumber          String?
+  /// Telefone fixo da loja, como deve aparecer ao cliente (ex: "(14) 3323-1012").
+  /// Separado do WhatsApp: é o número para ligar, não para conversar.
+  phoneNumber             String?
   /// Endereço completo (rua, número, complemento).
   address                 String?
   /// Bairro / Cidade.

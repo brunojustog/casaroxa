@@ -77,6 +77,7 @@ export const settingsFormSchema = z.object({
   // Cardápio online
   siteSlogan: optionalString(200),
   whatsappNumber: optionalString(40),
+  phoneNumber: optionalString(40),
   address: optionalString(300),
   addressNeighborhood: optionalString(200),
   openingHours: optionalString(200),

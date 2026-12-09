@@ -536,6 +536,8 @@ export type PublicSiteSettings = {
   businessName: string;
   siteSlogan: string | null;
   whatsappNumber: string | null;
+  /** Telefone fixo, para ligar. Vazio = nao mostrar a linha. */
+  phoneNumber: string | null;
   emporioWhatsappGroupUrl: string | null;
   /** Grupo de sorteios/promoções — destino de /grupo. SEPARADO do grupo do empório. */
   promoWhatsappGroupUrl: string | null;
@@ -584,6 +586,7 @@ export async function getSiteSettings(): Promise<PublicSiteSettings> {
       businessName: true,
       siteSlogan: true,
       whatsappNumber: true,
+      phoneNumber: true,
       emporioWhatsappGroupUrl: true,
       promoWhatsappGroupUrl: true,
       promoGroupOgImageUrl: true,
@@ -616,6 +619,7 @@ export async function getSiteSettings(): Promise<PublicSiteSettings> {
     businessName: s?.businessName ?? "Casa Roxa Assados",
     siteSlogan: s?.siteSlogan ?? null,
     whatsappNumber: s?.whatsappNumber ?? null,
+    phoneNumber: s?.phoneNumber ?? null,
     emporioWhatsappGroupUrl: s?.emporioWhatsappGroupUrl ?? null,
     promoWhatsappGroupUrl: s?.promoWhatsappGroupUrl ?? null,
     promoGroupOgImageUrl: s?.promoGroupOgImageUrl ?? null,
